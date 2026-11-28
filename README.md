@@ -49,6 +49,7 @@ point it at the board you actually want this repo writing to.
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
+| `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
@@ -91,6 +92,29 @@ You see the overview first when a log is filed, and at the top of the log in the
   ask: "add an overview to LOG-123".
 - **It needs a logbook server that supports overviews.** Against one that does not, the
   plugin files logs exactly as it did before and says nothing about it.
+
+---
+
+## The map
+
+`/logbook:map` keeps a picture of the codebase in the repo itself: the screens, routes,
+modules, jobs, tables, stores, libraries and outside services, as nodes in a few columns,
+with the edges between them, the risks worth knowing, and the three to eight flows a new
+person most needs to follow. It lives in `.logbook/map/` as one small JSON file per node,
+so it is branched, reviewed and merged with the code, and parallel pull requests rarely
+conflict over it. Flight Deck's Map tab is being built to draw it.
+
+- `/logbook:map init` reads the repo and writes the first map. It works in any stack.
+- `/logbook:map refresh` brings an existing map back in line with the code, keeping ids
+  and positions where people learned them.
+- `/logbook:map check` runs a deterministic check, no model involved: errors in the map,
+  files no node claims, paths that match nothing, flows that skip an edge, and coverage.
+  Add `--ref origin/main` to check a branch you are not on.
+
+**Opt-in.** Nothing changes for a repo without `.logbook/map/`, and no other command reads
+or writes the map yet. The check is a plain Node script with no packages
+(`skills/map/scripts/map-check.mjs`); its tests run with
+`node --test 'skills/map/scripts/test/*.test.mjs'`.
 
 ---
 
