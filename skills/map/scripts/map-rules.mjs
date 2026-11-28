@@ -1,0 +1,488 @@
+// The map check's rules, as pure functions: no git, no disk, no clock.
+//
+// `checkMap` takes the repo's file list and the raw text of every map file and
+// returns { errors, drift, info, coverage }. The command line in map-check.mjs
+// only gathers that input. Keeping the two apart lets the same rules be
+// reimplemented elsewhere (Flight Deck) against the cases in test/.
+
+export const MAP_ROOT = ".logbook/map";
+
+export const BAND_MIN = 3;
+export const BAND_MAX = 7;
+export const TOP_LEVEL_PER_BAND_MAX = 12;
+export const TOP_LEVEL_MAX = 40;
+export const CHILDREN_MAX = 12;
+export const SUMMARY_MAX = 80;
+
+export const KINDS = ["surface", "route", "module", "job", "table", "store", "library", "service"];
+export const HOWS = ["calls", "reads", "writes", "renders", "emits", "imports"];
+export const LEVELS = ["info", "watch", "high"];
+
+const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// ---------------------------------------------------------------------------
+// Globs
+//
+// `*` matches any run of characters within one path segment (including none).
+// `**` as a whole segment matches any number of segments, including none.
+// A pattern ending in `/` matches everything under that directory: at least
+// one more segment. Every other character is literal. Matching is
+// case-sensitive and works on `/`-separated repo-relative paths.
+
+// Why a pattern is malformed, or null when it is fine.
+export function globProblem(pattern) {
+  if (typeof pattern !== "string" || pattern.length === 0) return "empty pattern";
+  if (pattern.startsWith("/")) return "must be relative to the repo root (no leading /)";
+  const body = pattern.endsWith("/") ? pattern.slice(0, -1) : pattern;
+  for (const seg of body.split("/")) {
+    if (seg === "") return "empty path segment (//)";
+    if (seg === "." || seg === "..") return `"${seg}" segments are not allowed`;
+  }
+  return null;
+}
+
+// Does `seg` match the single-segment pattern `pat` (where `*` is a wildcard)?
+function matchSegment(pat, seg) {
+  // Classic two-pointer wildcard match with backtracking to the last `*`.
+  let p = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < seg.length) {
+    if (p < pat.length && pat[p] !== "*" && pat[p] === seg[s]) {
+      p++;
+      s++;
+    } else if (p < pat.length && pat[p] === "*") {
+      star = p++;
+      mark = s;
+    } else if (star !== -1) {
+      p = star + 1;
+      s = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.length && pat[p] === "*") p++;
+  return p === pat.length;
+}
+
+const ANY = Symbol("any segments"); // `**`: zero or more
+const SOME = Symbol("some segments"); // trailing `/`: one or more
+
+function compile(pattern) {
+  const dir = pattern.endsWith("/");
+  const segs = (dir ? pattern.slice(0, -1) : pattern).split("/").map((s) => (s === "**" ? ANY : s));
+  if (dir) segs.push(SOME);
+  return segs;
+}
+
+export function matchGlob(pattern, path) {
+  const pat = compile(pattern);
+  const segs = path.split("/");
+  const memo = new Map();
+  const go = (i, j) => {
+    const key = i * (segs.length + 1) + j;
+    if (memo.has(key)) return memo.get(key);
+    let ok;
+    if (i === pat.length) {
+      ok = j === segs.length;
+    } else if (pat[i] === ANY || pat[i] === SOME) {
+      ok = false;
+      for (let k = pat[i] === ANY ? j : j + 1; k <= segs.length && !ok; k++) ok = go(i + 1, k);
+    } else {
+      ok = j < segs.length && matchSegment(pat[i], segs[j]) && go(i + 1, j + 1);
+    }
+    memo.set(key, ok);
+    return ok;
+  };
+  return go(0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Which files are the map
+
+// Pick the map's own files out of a repo file list. Nodes and flows are the
+// `.json` files directly inside nodes/ and flows/.
+export function selectMapFiles(files) {
+  const manifest = `${MAP_ROOT}/map.json`;
+  const direct = (dir) =>
+    files
+      .filter((f) => f.startsWith(`${MAP_ROOT}/${dir}/`) && f.endsWith(".json"))
+      .filter((f) => !f.slice(MAP_ROOT.length + dir.length + 2).includes("/"))
+      .sort(compare);
+  return {
+    manifest: files.includes(manifest) ? manifest : null,
+    nodes: direct("nodes"),
+    flows: direct("flows"),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The check
+
+// Plain code-unit comparison, so the order does not depend on locale.
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isString = (v) => typeof v === "string";
+const codePoints = (s) => [...s].length;
+
+/**
+ * @param {object} input
+ * @param {string[]} input.files   every file in the tree being checked, repo-relative
+ * @param {string|null} input.manifest   text of map.json, or null when it is absent
+ * @param {{name: string, text: string}[]} input.nodes   nodes/<name>.json files
+ * @param {{name: string, text: string}[]} input.flows   flows/<name>.json files
+ */
+export function checkMap(input) {
+  const errors = [];
+  const drift = [];
+  const info = [];
+  const err = (code, file, message, extra = {}) => errors.push({ code, file, ...extra, message });
+
+  // No map at all: say so once instead of listing every file as unclaimed.
+  if (input.manifest === null && input.nodes.length === 0 && input.flows.length === 0) {
+    err("missing-manifest", "map.json", `no map: ${MAP_ROOT}/map.json does not exist`);
+    return { errors, drift, info, coverage: null };
+  }
+
+  // ---- manifest -----------------------------------------------------------
+  let bandIds = null; // null: unknown (manifest missing or broken), skip band checks
+  let ignore = [];
+  if (input.manifest === null) {
+    err("missing-manifest", "map.json", `no ${MAP_ROOT}/map.json`);
+  } else {
+    const m = parse(input.manifest, "map.json", err);
+    if (m !== undefined) {
+      const v = new Validator("map.json", err);
+      if (v.object(m, "")) {
+        if (v.has(m, "version")) {
+          if (m.version !== 1) err("unsupported-version", "map.json", `version ${JSON.stringify(m.version)} is not supported (expected 1)`, { key: "version" });
+        }
+        if (v.has(m, "title")) v.nonEmptyString(m.title, "title");
+        if (v.has(m, "bands") && v.array(m.bands, "bands")) {
+          bandIds = new Set();
+          m.bands.forEach((b, i) => {
+            const k = `bands[${i}]`;
+            if (!v.object(b, k)) return;
+            if (v.has(b, "id", k) && v.id(b.id, `${k}.id`)) {
+              if (bandIds.has(b.id)) err("duplicate-id", "map.json", `band id "${b.id}" is used twice`, { key: `${k}.id`, id: b.id });
+              bandIds.add(b.id);
+            }
+            if (v.has(b, "title", k)) v.nonEmptyString(b.title, `${k}.title`);
+          });
+          if (m.bands.length < BAND_MIN || m.bands.length > BAND_MAX) {
+            err("size-limit", "map.json", `${m.bands.length} bands; a map has ${BAND_MIN} to ${BAND_MAX}`, { key: "bands" });
+          }
+        }
+        if (v.has(m, "ignore") && v.array(m.ignore, "ignore")) {
+          m.ignore.forEach((g, i) => {
+            if (v.glob(g, `ignore[${i}]`)) ignore.push(g);
+          });
+        }
+      }
+    }
+  }
+
+  // ---- nodes --------------------------------------------------------------
+  // knownIds: every id a reference may name without error. A node file that
+  // failed to parse still contributes its file name, so one broken file is
+  // one error rather than one per reference to it.
+  const knownIds = new Set();
+  const nodes = new Map(); // id -> { file, parent, paths, uses }
+  const nodeFiles = [...input.nodes].sort((a, b) => compare(a.name, b.name));
+
+  // When two files claim one id, the file named after it keeps it and the
+  // other is the duplicate. Find those owners first.
+  const owners = new Set();
+  for (const { name, text } of nodeFiles) {
+    try {
+      const n = JSON.parse(text);
+      if (isObject(n) && n.id === name.replace(/\.json$/, "")) owners.add(name);
+    } catch {
+      // reported below
+    }
+  }
+  nodeFiles.sort((a, b) => Number(owners.has(b.name)) - Number(owners.has(a.name)) || compare(a.name, b.name));
+
+  for (const { name, text } of nodeFiles) {
+    const file = `nodes/${name}`;
+    const stem = name.replace(/\.json$/, "");
+    const n = parse(text, file, err);
+    if (n === undefined) {
+      knownIds.add(stem);
+      continue;
+    }
+    const v = new Validator(file, err);
+    if (!v.object(n, "")) {
+      knownIds.add(stem);
+      continue;
+    }
+    let id = stem;
+    if (v.has(n, "id") && v.id(n.id, "id")) {
+      id = n.id;
+      if (id !== stem) err("id-mismatch", file, `id "${id}" does not match the file name "${name}"`, { key: "id", id });
+    }
+    if (nodes.has(id)) {
+      err("duplicate-id", file, `node id "${id}" is already used by ${nodes.get(id).file}`, { key: "id", id });
+      continue;
+    }
+    knownIds.add(id);
+
+    if (v.has(n, "title")) v.nonEmptyString(n.title, "title");
+    if (v.has(n, "kind") && v.nonEmptyString(n.kind, "kind") && !KINDS.includes(n.kind)) {
+      info.push({ code: "unknown-kind", file, node: id, kind: n.kind, message: `kind "${n.kind}" is not one of ${KINDS.join(", ")}; viewers draw it as a module` });
+    }
+    let band = null;
+    if (v.has(n, "band") && v.nonEmptyString(n.band, "band")) band = n.band;
+    let parent = null;
+    if (v.has(n, "parent") && n.parent !== null && v.nonEmptyString(n.parent, "parent")) parent = n.parent;
+    if (v.has(n, "order") && !(typeof n.order === "number" && Number.isFinite(n.order))) {
+      err("invalid-value", file, "order must be a number", { key: "order" });
+    }
+    if (v.has(n, "summary") && v.nonEmptyString(n.summary, "summary") && codePoints(n.summary) > SUMMARY_MAX) {
+      err("invalid-value", file, `summary is ${codePoints(n.summary)} characters; at most ${SUMMARY_MAX}`, { key: "summary" });
+    }
+    if (v.has(n, "description")) v.string(n.description, "description");
+    const paths = [];
+    if (v.has(n, "paths") && v.array(n.paths, "paths")) {
+      n.paths.forEach((g, i) => {
+        if (v.glob(g, `paths[${i}]`)) paths.push(g);
+      });
+    }
+    const uses = [];
+    if (v.has(n, "uses") && v.array(n.uses, "uses")) {
+      n.uses.forEach((u, i) => {
+        const k = `uses[${i}]`;
+        if (!v.object(u, k)) return;
+        const toOk = v.has(u, "to", k) && v.nonEmptyString(u.to, `${k}.to`);
+        if (v.has(u, "how", k)) v.oneOf(u.how, HOWS, `${k}.how`);
+        if ("note" in u) v.string(u.note, `${k}.note`);
+        if (toOk) uses.push({ to: u.to, key: `${k}.to` });
+      });
+    }
+    if (v.has(n, "risks") && v.array(n.risks, "risks")) {
+      n.risks.forEach((r, i) => {
+        const k = `risks[${i}]`;
+        if (!v.object(r, k)) return;
+        if (v.has(r, "level", k)) v.oneOf(r.level, LEVELS, `${k}.level`);
+        if (v.has(r, "note", k)) v.nonEmptyString(r.note, `${k}.note`);
+      });
+    }
+    nodes.set(id, { id, file, band, parent, paths, uses });
+  }
+
+  // ---- node references, nesting, limits -----------------------------------
+  for (const n of nodes.values()) {
+    if (bandIds !== null && n.band !== null && !bandIds.has(n.band)) {
+      err("unknown-band", n.file, `band "${n.band}" is not in map.json`, { key: "band", band: n.band });
+    }
+    if (n.parent !== null) {
+      if (n.parent === n.id) {
+        err("nesting-depth", n.file, "a node cannot be its own parent", { key: "parent", id: n.parent });
+      } else if (!knownIds.has(n.parent)) {
+        err("unknown-node", n.file, `parent "${n.parent}" is not a node`, { key: "parent", id: n.parent });
+      } else if (nodes.has(n.parent) && nodes.get(n.parent).parent !== null) {
+        err("nesting-depth", n.file, `parent "${n.parent}" is itself a child; one level of nesting only`, { key: "parent", id: n.parent });
+      }
+    }
+    for (const u of n.uses) {
+      if (!knownIds.has(u.to)) err("unknown-node", n.file, `uses "${u.to}", which is not a node`, { key: u.key, id: u.to });
+    }
+  }
+
+  const topLevel = [...nodes.values()].filter((n) => n.parent === null);
+  const perBand = new Map();
+  for (const n of topLevel) if (n.band !== null) perBand.set(n.band, (perBand.get(n.band) ?? 0) + 1);
+  for (const [band, count] of [...perBand].sort((a, b) => compare(a[0], b[0]))) {
+    if (count > TOP_LEVEL_PER_BAND_MAX) {
+      err("size-limit", "map.json", `band "${band}" has ${count} top-level nodes; at most ${TOP_LEVEL_PER_BAND_MAX}`, { band });
+    }
+  }
+  if (topLevel.length > TOP_LEVEL_MAX) {
+    err("size-limit", "map.json", `${topLevel.length} top-level nodes; at most ${TOP_LEVEL_MAX}`);
+  }
+  const children = new Map();
+  for (const n of nodes.values()) if (n.parent !== null && n.parent !== n.id) children.set(n.parent, (children.get(n.parent) ?? 0) + 1);
+  for (const [parent, count] of [...children].sort((a, b) => compare(a[0], b[0]))) {
+    if (count > CHILDREN_MAX && nodes.has(parent)) {
+      err("size-limit", nodes.get(parent).file, `"${parent}" has ${count} children; at most ${CHILDREN_MAX}`, { parent });
+    }
+  }
+
+  // ---- flows --------------------------------------------------------------
+  const edges = new Set();
+  for (const n of nodes.values()) for (const u of n.uses) edges.add(`${n.id}\n${u.to}`);
+  const hasEdge = (a, b) => edges.has(`${a}\n${b}`) || edges.has(`${b}\n${a}`);
+
+  const flowIds = new Map();
+  for (const { name, text } of [...input.flows].sort((a, b) => compare(a.name, b.name))) {
+    const file = `flows/${name}`;
+    const stem = name.replace(/\.json$/, "");
+    const f = parse(text, file, err);
+    if (f === undefined) continue;
+    const v = new Validator(file, err);
+    if (!v.object(f, "")) continue;
+    let id = stem;
+    if (v.has(f, "id") && v.id(f.id, "id")) {
+      id = f.id;
+      if (id !== stem) err("id-mismatch", file, `id "${id}" does not match the file name "${name}"`, { key: "id", id });
+    }
+    if (flowIds.has(id)) err("duplicate-id", file, `flow id "${id}" is already used by ${flowIds.get(id)}`, { key: "id", id });
+    else flowIds.set(id, file);
+    if (v.has(f, "title")) v.nonEmptyString(f.title, "title");
+    if (v.has(f, "actor")) v.nonEmptyString(f.actor, "actor");
+    if (!v.has(f, "steps") || !v.array(f.steps, "steps")) continue;
+    if (f.steps.length === 0) {
+      err("invalid-value", file, "a flow needs at least one step", { key: "steps" });
+      continue;
+    }
+    f.steps.forEach((s, i) => {
+      const k = `steps[${i}]`;
+      if (!v.object(s, k)) return;
+      let from;
+      let to;
+      if (v.has(s, "from", k)) {
+        if (s.from === null) from = null;
+        else if (v.nonEmptyString(s.from, `${k}.from`)) from = s.from;
+      }
+      if (v.has(s, "to", k) && v.nonEmptyString(s.to, `${k}.to`)) to = s.to;
+      if (v.has(s, "label", k)) v.nonEmptyString(s.label, `${k}.label`);
+      if ("carries" in s) v.string(s.carries, `${k}.carries`);
+
+      let ends = true;
+      for (const [end, value] of [["from", from], ["to", to]]) {
+        if (value === undefined) ends = false;
+        else if (value !== null && !knownIds.has(value)) {
+          err("unknown-node", file, `step ${i + 1} ${end} "${value}", which is not a node`, { key: `${k}.${end}`, id: value });
+          ends = false;
+        }
+      }
+      // An end that names a broken (unparsed) node is not drift: its edges are unknown.
+      if (ends && from !== null && nodes.has(from) && nodes.has(to) && !hasEdge(from, to)) {
+        drift.push({ code: "unmatched-step", file, flow: id, step: i, from, to, message: `step ${i + 1} ${from} → ${to} follows no edge in uses` });
+      }
+    });
+  }
+
+  // ---- coverage -----------------------------------------------------------
+  const files = [...new Set(input.files)].sort(compare);
+  const inMap = (f) => f.startsWith(`${MAP_ROOT}/`);
+  const claimers = new Map(); // file -> node ids
+  const used = new Set(); // "id\npattern" that matched something
+  const sortedNodes = [...nodes.values()].sort((a, b) => compare(a.id, b.id));
+
+  let total = 0;
+  for (const f of files) {
+    const matchedBy = [];
+    for (const n of sortedNodes) {
+      let hit = false;
+      for (const g of n.paths) {
+        if (matchGlob(g, f)) {
+          used.add(`${n.id}\n${g}`);
+          hit = true;
+        }
+      }
+      if (hit) matchedBy.push(n.id);
+    }
+    if (inMap(f) || ignore.some((g) => matchGlob(g, f))) continue;
+    total++;
+    if (matchedBy.length === 0) {
+      drift.push({ code: "unclaimed", path: f, message: `${f} is claimed by no node and not ignored` });
+    } else {
+      claimers.set(f, matchedBy);
+    }
+  }
+  for (const n of sortedNodes) {
+    for (const g of n.paths) {
+      if (!used.has(`${n.id}\n${g}`)) {
+        drift.push({ code: "dead", file: n.file, node: n.id, pattern: g, message: `"${g}" matches no file` });
+      }
+    }
+  }
+  for (const [f, ids] of claimers) {
+    // A parent and its own child claiming the same file is ordinary nesting.
+    const parents = new Set(ids.map((id) => nodes.get(id).parent).filter((p) => p !== null));
+    const distinct = ids.filter((id) => !parents.has(id));
+    if (distinct.length > 1) {
+      info.push({ code: "multi-claim", path: f, nodes: distinct, message: `${f} is claimed by ${distinct.join(", ")}` });
+    }
+  }
+  const claimed = claimers.size;
+  const percent = total === 0 ? 100 : Math.round((claimed / total) * 1000) / 10;
+
+  return {
+    errors: sortFindings(errors),
+    drift: sortFindings(drift),
+    info: sortFindings(info),
+    coverage: { claimed, total, percent },
+  };
+}
+
+export function exitCodeFor(result) {
+  if (result.errors.length > 0) return 1;
+  if (result.drift.length > 0) return 2;
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+function parse(text, file, err) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    err("invalid-json", file, `invalid JSON: ${e.message}`);
+    return undefined;
+  }
+}
+
+// Type checks that report into `err`. Each returns true when the value is fine.
+class Validator {
+  constructor(file, err) {
+    this.file = file;
+    this.err = err;
+  }
+  has(obj, key, prefix = "") {
+    if (key in obj) return true;
+    this.err("missing-key", this.file, `missing "${prefix ? `${prefix}.` : ""}${key}"`, { key: prefix ? `${prefix}.${key}` : key });
+    return false;
+  }
+  bad(key, message) {
+    this.err("invalid-value", this.file, key ? `${key}: ${message}` : message, key ? { key } : {});
+    return false;
+  }
+  object(v, key) {
+    return isObject(v) || this.bad(key, "must be an object");
+  }
+  array(v, key) {
+    return Array.isArray(v) || this.bad(key, "must be an array");
+  }
+  string(v, key) {
+    return isString(v) || this.bad(key, "must be a string");
+  }
+  nonEmptyString(v, key) {
+    return (isString(v) && v.length > 0) || this.bad(key, "must be a non-empty string");
+  }
+  id(v, key) {
+    return (isString(v) && ID_RE.test(v)) || this.bad(key, "must be lowercase kebab-case (a-z, 0-9, single hyphens)");
+  }
+  oneOf(v, allowed, key) {
+    return (isString(v) && allowed.includes(v)) || this.bad(key, `must be one of ${allowed.join(", ")}`);
+  }
+  glob(v, key) {
+    if (!isString(v)) return this.bad(key, "must be a string");
+    const problem = globProblem(v);
+    return problem === null || this.bad(key, `bad pattern ${JSON.stringify(v)}: ${problem}`);
+  }
+}
+
+function sortFindings(list) {
+  const keyOf = (f) => [f.file ?? "", f.path ?? "", f.code, f.key ?? "", f.pattern ?? "", String(f.step ?? "").padStart(6, "0"), f.message].join("\u0000");
+  return list
+    .map((f) => [keyOf(f), f])
+    .sort((a, b) => compare(a[0], b[0]))
+    .map(([, f]) => f);
+}

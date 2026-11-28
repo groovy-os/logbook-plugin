@@ -1,0 +1,563 @@
+// Reference cases for the map check's rules. These run against the pure rule
+// functions only (no git, no disk), so a reimplementation in another language
+// can port them case for case.
+//
+//   node --test 'skills/map/scripts/test/*.test.mjs'
+
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import { checkMap, matchGlob, globProblem, exitCodeFor, selectMapFiles } from "../map-rules.mjs";
+import { baseMap, toInput, node } from "./fixtures.mjs";
+
+const run = (map) => checkMap(toInput(map));
+const codes = (list) => list.map((e) => e.code);
+const find = (list, code) => list.filter((e) => e.code === code);
+
+describe("the base fixture", () => {
+  test("is clean: no errors, no drift, full coverage, exit 0", () => {
+    const r = run(baseMap());
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.drift, []);
+    assert.deepEqual(r.info, []);
+    assert.deepEqual(r.coverage, { claimed: 8, total: 8, percent: 100 });
+    assert.equal(exitCodeFor(r), 0);
+  });
+});
+
+describe("glob semantics", () => {
+  const cases = [
+    // [pattern, path, expected]
+    // literal
+    ["lib/items.ts", "lib/items.ts", true],
+    ["lib/items.ts", "lib/items.tsx", false],
+    ["lib/items.ts", "src/lib/items.ts", false],
+    // * stays within one segment
+    ["lib/*.ts", "lib/items.ts", true],
+    ["lib/*.ts", "lib/db/schema.ts", false],
+    ["lib/*", "lib/items.ts", true],
+    ["lib/*", "lib/db/schema.ts", false],
+    ["*.json", "package.json", true],
+    ["*.json", "a/package.json", false],
+    ["lib/*.ts", "lib/.ts", true], // * may match nothing
+    ["lib/*", "lib/.env", true], // no special case for dotfiles
+    ["lib/i*s.ts", "lib/items.ts", true],
+    ["lib/i*s.ts", "lib/item.ts", false],
+    ["*/route.ts", "api/route.ts", true],
+    ["*/route.ts", "app/api/route.ts", false],
+    // ** crosses any number of segments, including none
+    ["lib/**", "lib/items.ts", true],
+    ["lib/**", "lib/db/schema.ts", true],
+    ["lib/**", "lib", true], // zero segments: a file named exactly "lib"
+    ["lib/**", "libx/items.ts", false],
+    ["**/*.md", "README.md", true],
+    ["**/*.md", "docs/a/b.md", true],
+    ["**/*.md", "docs/a/b.mdx", false],
+    ["app/**/route.ts", "app/route.ts", true],
+    ["app/**/route.ts", "app/api/route.ts", true],
+    ["app/**/route.ts", "app/api/mcp/route.ts", true],
+    ["app/**/route.ts", "app/api/mcp/route.tsx", false],
+    ["**", "anything/at/all.txt", true],
+    ["a/**/b/**/c", "a/b/c", true],
+    ["a/**/b/**/c", "a/x/b/y/z/c", true],
+    ["a/**/b/**/c", "a/x/y/c", false],
+    // ** only means "any segments" as a whole segment; inside one it is just *
+    ["lib/**.ts", "lib/items.ts", true],
+    ["lib/**.ts", "lib/db/schema.ts", false],
+    // trailing / means everything under that directory (at least one segment)
+    ["app/settings/", "app/settings/page.tsx", true],
+    ["app/settings/", "app/settings/team/page.tsx", true],
+    ["app/settings/", "app/settings", false],
+    ["app/settings/", "app/settings.tsx", false],
+    ["app/*/", "app/settings/page.tsx", true],
+    ["app/*/", "app/page.tsx", false],
+    ["**/fixtures/", "test/fixtures/a.json", true],
+    ["**/fixtures/", "fixtures/a.json", true],
+    // no other syntax: these characters are literal
+    ["lib/?.ts", "lib/a.ts", false],
+    ["lib/?.ts", "lib/?.ts", true],
+    ["lib/[ab].ts", "lib/a.ts", false],
+    ["lib/[ab].ts", "lib/[ab].ts", true],
+    ["lib/{a,b}.ts", "lib/a.ts", false],
+    ["lib/{a,b}.ts", "lib/{a,b}.ts", true],
+    ["lib/!x.ts", "lib/!x.ts", true],
+    // case-sensitive
+    ["lib/Items.ts", "lib/items.ts", false],
+  ];
+  for (const [pattern, path, expected] of cases) {
+    test(`${JSON.stringify(pattern)} ${expected ? "matches" : "does not match"} ${JSON.stringify(path)}`, () => {
+      assert.equal(matchGlob(pattern, path), expected);
+    });
+  }
+
+  test("pathological patterns stay fast", () => {
+    const pattern = "**/".repeat(20) + "*a*a*a*a*a*b";
+    const path = "x/".repeat(30) + "a".repeat(40);
+    const start = Date.now();
+    assert.equal(matchGlob(pattern, path), false);
+    assert.ok(Date.now() - start < 500);
+  });
+
+  test("malformed patterns are named", () => {
+    assert.equal(globProblem("lib/items.ts"), null);
+    assert.equal(globProblem("lib/"), null);
+    assert.equal(globProblem("**"), null);
+    for (const bad of ["", "/lib/items.ts", "lib//items.ts", "./lib", "lib/../x", "lib/./x", "/"]) {
+      assert.equal(typeof globProblem(bad), "string", `expected a problem for ${JSON.stringify(bad)}`);
+    }
+  });
+});
+
+describe("errors", () => {
+  test("no manifest", () => {
+    const m = baseMap();
+    m.manifest = null;
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["missing-manifest"]);
+    assert.equal(exitCodeFor(r), 1);
+  });
+
+  test("no map at all: one error, no drift, no coverage", () => {
+    const r = checkMap({ files: ["a.ts", "b.ts"], manifest: null, nodes: [], flows: [] });
+    assert.deepEqual(codes(r.errors), ["missing-manifest"]);
+    assert.deepEqual(r.drift, []);
+    assert.equal(r.coverage, null);
+    assert.equal(exitCodeFor(r), 1);
+  });
+
+  test("invalid JSON in the manifest", () => {
+    const m = baseMap();
+    m.manifest = '{ "version": 1,';
+    const r = run(m);
+    const e = find(r.errors, "invalid-json");
+    assert.equal(e.length, 1);
+    assert.equal(e[0].file, "map.json");
+    // band checks are skipped rather than reporting every node's band as unknown
+    assert.deepEqual(find(r.errors, "unknown-band"), []);
+  });
+
+  test("invalid JSON in a node: reported once, no cascade from references to it", () => {
+    const m = baseMap();
+    m.nodes["items-module"] = '{ "id": "items-module", ';
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["invalid-json"]);
+    assert.equal(r.errors[0].file, "nodes/items-module.json");
+    // items-api uses items-module and the flow walks through it: no unknown-node
+    assert.deepEqual(find(r.errors, "unknown-node"), []);
+    assert.equal(exitCodeFor(r), 1);
+  });
+
+  test("invalid JSON in a flow", () => {
+    const m = baseMap();
+    m.flows["add-item"] = "not json";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["invalid-json"]);
+    assert.equal(r.errors[0].file, "flows/add-item.json");
+  });
+
+  test("a file that is JSON but not an object", () => {
+    const m = baseMap();
+    m.nodes.stripe = "[1, 2]";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["invalid-value"]);
+    assert.equal(r.errors[0].file, "nodes/stripe.json");
+  });
+
+  test("missing required keys: manifest, node, edge, risk, flow, step", () => {
+    const m = baseMap();
+    delete m.manifest.ignore;
+    delete m.nodes["items-api"].summary;
+    delete m.nodes["items-api"].parent; // parent must be present, even when null
+    delete m.nodes["items-module"].uses[1].how;
+    delete m.nodes["items-api"].risks[0].note;
+    delete m.flows["add-item"].actor;
+    delete m.flows["add-item"].steps[2].label;
+    const r = run(m);
+    const missing = find(r.errors, "missing-key").map((e) => `${e.file} ${e.key}`).sort();
+    assert.deepEqual(missing, [
+      "flows/add-item.json actor",
+      "flows/add-item.json steps[2].label",
+      "map.json ignore",
+      "nodes/items-api.json parent",
+      "nodes/items-api.json risks[0].note",
+      "nodes/items-api.json summary",
+      "nodes/items-module.json uses[1].how",
+    ]);
+  });
+
+  test("optional keys may be left out: uses[].note and steps[].carries", () => {
+    const m = baseMap();
+    delete m.nodes["items-module"].uses[0].note;
+    delete m.flows["add-item"].steps[1].carries;
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("id not equal to the file name", () => {
+    const m = baseMap();
+    m.nodes.stripe.id = "stripe-payments";
+    m.flows["add-item"].id = "create-item";
+    const r = run(m);
+    const e = find(r.errors, "id-mismatch").map((x) => x.file).sort();
+    assert.deepEqual(e, ["flows/add-item.json", "nodes/stripe.json"]);
+  });
+
+  test("duplicate node id", () => {
+    const m = baseMap();
+    // a second file claiming the id "stripe"
+    m.nodes["stripe-copy"] = { ...m.nodes.stripe };
+    const r = run(m);
+    const dup = find(r.errors, "duplicate-id");
+    assert.equal(dup.length, 1);
+    assert.equal(dup[0].file, "nodes/stripe-copy.json");
+    assert.equal(dup[0].id, "stripe");
+    // and it is also an id/file-name mismatch
+    assert.equal(find(r.errors, "id-mismatch").length, 1);
+  });
+
+  test("duplicate band id", () => {
+    const m = baseMap();
+    m.manifest.bands.push({ id: "data", title: "Data again" });
+    const r = run(m);
+    const dup = find(r.errors, "duplicate-id");
+    assert.equal(dup.length, 1);
+    assert.equal(dup[0].file, "map.json");
+  });
+
+  test("unknown band", () => {
+    const m = baseMap();
+    m.nodes["items-module"].band = "dmain";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["unknown-band"]);
+    assert.equal(r.errors[0].file, "nodes/items-module.json");
+  });
+
+  test("parent, uses.to and flow steps naming a node that does not exist", () => {
+    const m = baseMap();
+    m.nodes["items-table"].parent = "db";
+    m.nodes["items-api"].uses.push({ to: "queue", how: "emits" });
+    m.flows["add-item"].steps.push({ from: "items-table", to: "audit-log", label: "record" });
+    m.flows["add-item"].steps.push({ from: "ghost", to: "board-ui", label: "x" });
+    const r = run(m);
+    const e = find(r.errors, "unknown-node").map((x) => `${x.file} ${x.key} ${x.id}`).sort();
+    assert.deepEqual(e, [
+      "flows/add-item.json steps[4].to audit-log",
+      "flows/add-item.json steps[5].from ghost",
+      "nodes/items-api.json uses[1].to queue",
+      "nodes/items-table.json parent db",
+    ]);
+    // a step with an unknown end is an error, not also drift
+    assert.deepEqual(find(r.drift, "unmatched-step"), []);
+  });
+
+  test("nesting deeper than one level", () => {
+    const m = baseMap();
+    m.nodes["items-row"] = node("items-row", { band: "data", parent: "items-table" });
+    const r = run(m);
+    const e = find(r.errors, "nesting-depth");
+    assert.equal(e.length, 1);
+    assert.equal(e[0].file, "nodes/items-row.json");
+  });
+
+  test("a node that is its own parent, and a parent cycle", () => {
+    const m = baseMap();
+    m.nodes.stripe.parent = "stripe";
+    m.nodes.a = node("a", { parent: "b" });
+    m.nodes.b = node("b", { parent: "a" });
+    const r = run(m);
+    const e = find(r.errors, "nesting-depth").map((x) => x.file).sort();
+    assert.deepEqual(e, ["nodes/a.json", "nodes/b.json", "nodes/stripe.json"]);
+  });
+
+  test("size limit: more than 12 top-level nodes in one band", () => {
+    const m = baseMap();
+    for (let i = 1; i <= 12; i++) m.nodes[`mod-${i}`] = node(`mod-${i}`, { order: i * 10 });
+    // domain now has items-module + 12 = 13
+    const r = run(m);
+    const e = find(r.errors, "size-limit");
+    assert.equal(e.length, 1);
+    assert.equal(e[0].band, "domain");
+  });
+
+  test("size limit: exactly 12 top-level nodes in a band is fine", () => {
+    const m = baseMap();
+    for (let i = 1; i <= 11; i++) m.nodes[`mod-${i}`] = node(`mod-${i}`);
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+  });
+
+  test("size limit: more than 40 top-level nodes overall", () => {
+    const m = baseMap();
+    // base has 5 top-level; add 36 spread over the bands, at most 12 per band
+    const bands = ["client", "routes", "domain", "data", "external"];
+    let added = 0;
+    for (const band of bands) {
+      for (let i = 0; i < 8 && added < 36; i++, added++) {
+        m.nodes[`${band}-${i}`] = node(`${band}-${i}`, { band });
+      }
+    }
+    const r = run(m);
+    const e = find(r.errors, "size-limit");
+    assert.equal(e.length, 1, JSON.stringify(e));
+    assert.equal(e[0].file, "map.json");
+  });
+
+  test("size limit: children do not count toward the top-level limits", () => {
+    const m = baseMap();
+    // data already has 1 top-level node (database) and 1 child; 11 more children makes 12
+    for (let i = 1; i <= 11; i++) m.nodes[`t-${i}`] = node(`t-${i}`, { band: "data", parent: "database", kind: "table" });
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+  });
+
+  test("size limit: more than 12 children under one parent", () => {
+    const m = baseMap();
+    for (let i = 1; i <= 12; i++) m.nodes[`t-${i}`] = node(`t-${i}`, { band: "data", parent: "database", kind: "table" });
+    // database now has items-table + 12 = 13 children
+    const r = run(m);
+    const e = find(r.errors, "size-limit");
+    assert.equal(e.length, 1);
+    assert.equal(e[0].parent, "database");
+  });
+
+  test("size limit: 3 to 7 bands", () => {
+    const few = baseMap();
+    few.manifest.bands = few.manifest.bands.slice(0, 2);
+    // nodes in removed bands also become unknown-band errors; only the band count is under test
+    assert.equal(find(run(few).errors, "size-limit").length, 1);
+
+    const many = baseMap();
+    for (const id of ["a", "b", "c"]) many.manifest.bands.push({ id, title: id });
+    assert.equal(find(run(many).errors, "size-limit").length, 1);
+  });
+
+  test("unsupported version", () => {
+    const m = baseMap();
+    m.manifest.version = 2;
+    assert.deepEqual(codes(run(m).errors), ["unsupported-version"]);
+  });
+
+  test("invalid values", () => {
+    const m = baseMap();
+    m.nodes["board-ui"].order = "10";
+    m.nodes["items-api"].uses[0].how = "invokes";
+    m.nodes["items-api"].risks[0].level = "critical";
+    m.nodes["items-module"].summary = "x".repeat(81);
+    m.nodes.database.paths = ["lib/db/", "/drizzle/**"];
+    m.nodes.stripe.paths = "none";
+    m.manifest.ignore = ["docs/**", ""];
+    m.flows["add-item"].steps = [];
+    const r = run(m);
+    const e = find(r.errors, "invalid-value").map((x) => `${x.file} ${x.key}`).sort();
+    assert.deepEqual(e, [
+      "flows/add-item.json steps",
+      "map.json ignore[1]",
+      "nodes/board-ui.json order",
+      "nodes/database.json paths[1]",
+      "nodes/items-api.json risks[0].level",
+      "nodes/items-api.json uses[0].how",
+      "nodes/items-module.json summary",
+      "nodes/stripe.json paths",
+    ]);
+  });
+
+  test("summary length counts characters (code points), not bytes", () => {
+    const m = baseMap();
+    m.nodes.stripe.summary = "é".repeat(80);
+    assert.deepEqual(run(m).errors, []);
+    m.nodes.stripe.summary = "😀".repeat(80); // 80 code points, 160 UTF-16 units
+    assert.deepEqual(run(m).errors, []);
+    m.nodes.stripe.summary = "😀".repeat(81);
+    assert.deepEqual(codes(run(m).errors), ["invalid-value"]);
+  });
+
+  test("ids must be lowercase kebab-case", () => {
+    const m = baseMap();
+    m.nodes["Items_API"] = node("Items_API");
+    const r = run(m);
+    const e = find(r.errors, "invalid-value");
+    assert.equal(e.length, 1);
+    assert.equal(e[0].key, "id");
+  });
+
+  test("an error makes the exit code 1 even when there is drift", () => {
+    const m = baseMap();
+    m.nodes.stripe.band = "nowhere";
+    m.files.push("lib/new.ts");
+    const r = run(m);
+    assert.ok(r.drift.length > 0);
+    assert.equal(exitCodeFor(r), 1);
+  });
+});
+
+describe("drift", () => {
+  test("unclaimed: a tracked file no node claims", () => {
+    const m = baseMap();
+    m.files.push("lib/new.ts", "scripts/seed.ts");
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(
+      find(r.drift, "unclaimed").map((d) => d.path),
+      ["lib/new.ts", "scripts/seed.ts"],
+    );
+    assert.equal(exitCodeFor(r), 2);
+    assert.deepEqual(r.coverage, { claimed: 8, total: 10, percent: 80 });
+  });
+
+  test("ignored files and the map's own files are never unclaimed", () => {
+    const m = baseMap();
+    m.files.push("docs/deep/a.png", "lib/NOTES.md", ".logbook/map/README.txt");
+    const r = run(m);
+    assert.deepEqual(r.drift, []);
+    assert.equal(r.coverage.total, 8);
+  });
+
+  test("other files under .logbook/ are not exempt", () => {
+    const m = baseMap();
+    m.files.push(".logbook/harness.json");
+    assert.deepEqual(find(run(m).drift, "unclaimed").map((d) => d.path), [".logbook/harness.json"]);
+  });
+
+  test("dead: a path glob matching no tracked file", () => {
+    const m = baseMap();
+    m.nodes["items-api"].paths.push("app/api/old/**");
+    const r = run(m);
+    const d = find(r.drift, "dead");
+    assert.equal(d.length, 1);
+    assert.deepEqual(
+      { file: d[0].file, node: d[0].node, pattern: d[0].pattern },
+      { file: "nodes/items-api.json", node: "items-api", pattern: "app/api/old/**" },
+    );
+    assert.equal(exitCodeFor(r), 2);
+  });
+
+  test("a path that matches only ignored files is not dead", () => {
+    const m = baseMap();
+    m.nodes["items-module"].paths.push("docs/guide.txt");
+    assert.deepEqual(run(m).drift, []);
+  });
+
+  test("a trailing-slash path whose directory is gone is dead", () => {
+    const m = baseMap();
+    m.files = m.files.filter((f) => !f.startsWith("app/settings/"));
+    const d = find(run(m).drift, "dead");
+    assert.deepEqual(d.map((x) => x.pattern), ["app/settings/"]);
+  });
+
+  test("library and service nodes may have no paths", () => {
+    const m = baseMap();
+    m.nodes.drizzle = node("drizzle", { kind: "library", band: "external" });
+    assert.deepEqual(run(m).drift, []);
+  });
+
+  test("a flow step with no matching edge", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: "board-ui", to: "items-table", label: "reads directly" });
+    const r = run(m);
+    const d = find(r.drift, "unmatched-step");
+    assert.equal(d.length, 1);
+    assert.deepEqual(
+      { flow: d[0].flow, step: d[0].step, from: d[0].from, to: d[0].to },
+      { flow: "add-item", step: 4, from: "board-ui", to: "items-table" },
+    );
+    assert.equal(exitCodeFor(r), 2);
+  });
+
+  test("a step may follow an edge in either direction", () => {
+    const m = baseMap();
+    // stripe -> items-module: the edge is stored as items-module uses stripe
+    m.flows["add-item"].steps.push({ from: "stripe", to: "items-module", label: "payment confirmed" });
+    assert.deepEqual(run(m).drift, []);
+  });
+
+  test("a step entering from outside (from: null) needs no edge", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: null, to: "items-table", label: "manual fix" });
+    assert.deepEqual(run(m).drift, []);
+  });
+
+  test("an edge on a child does not satisfy a step that names its parent", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: "items-module", to: "database", label: "write" });
+    assert.equal(find(run(m).drift, "unmatched-step").length, 1);
+  });
+});
+
+describe("info", () => {
+  test("a file claimed by more than one node", () => {
+    const m = baseMap();
+    m.nodes["items-api"].paths.push("lib/items.ts");
+    const r = run(m);
+    assert.deepEqual(r.info, [{ code: "multi-claim", path: "lib/items.ts", nodes: ["items-api", "items-module"], message: r.info[0].message }]);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("a parent and its own child claiming the same file is not reported", () => {
+    // in the base fixture, database claims lib/db/ and its child items-table claims lib/db/schema.ts
+    assert.deepEqual(run(baseMap()).info, []);
+  });
+
+  test("two children of the same parent claiming the same file are reported", () => {
+    const m = baseMap();
+    m.nodes["users-table"] = node("users-table", { kind: "table", band: "data", parent: "database", paths: ["lib/db/schema.ts"] });
+    const r = run(m);
+    const i = find(r.info, "multi-claim");
+    assert.equal(i.length, 1);
+    assert.deepEqual(i[0].nodes, ["items-table", "users-table"]);
+  });
+
+  test("an unknown kind is info, not an error (viewers draw it as a module)", () => {
+    const m = baseMap();
+    m.nodes["items-module"].kind = "worker";
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(codes(r.info), ["unknown-kind"]);
+  });
+
+  test("coverage with nothing to cover is 100%", () => {
+    const m = baseMap();
+    m.files = ["README.md"];
+    for (const n of Object.values(m.nodes)) n.paths = [];
+    const r = run(m);
+    assert.deepEqual(r.coverage, { claimed: 0, total: 0, percent: 100 });
+  });
+
+  test("coverage is rounded to one decimal", () => {
+    const m = baseMap();
+    m.files.push("x/1.ts", "x/2.ts", "x/3.ts"); // 8 of 11
+    assert.equal(run(m).coverage.percent, 72.7);
+  });
+});
+
+describe("output is deterministic", () => {
+  test("the same map in a different file order gives the same result", () => {
+    const a = toInput(baseMap());
+    const m = baseMap();
+    m.files.push("z.ts", "a.ts");
+    m.nodes.stripe.band = "nowhere";
+    const b1 = toInput(m);
+    const b2 = { ...b1, files: [...b1.files].reverse(), nodes: [...b1.nodes].reverse(), flows: [...b1.flows].reverse() };
+    assert.deepEqual(checkMap(b1), checkMap(b2));
+    assert.deepEqual(checkMap(a).errors, []);
+  });
+});
+
+describe("selectMapFiles", () => {
+  test("picks the manifest, direct node and flow .json files, nothing else", () => {
+    const sel = selectMapFiles([
+      "lib/x.ts",
+      ".logbook/map/map.json",
+      ".logbook/map/nodes/a.json",
+      ".logbook/map/nodes/b.json",
+      ".logbook/map/nodes/sub/c.json",
+      ".logbook/map/nodes/notes.txt",
+      ".logbook/map/flows/f.json",
+      "other/.logbook/map/nodes/z.json",
+    ]);
+    assert.deepEqual(sel, {
+      manifest: ".logbook/map/map.json",
+      nodes: [".logbook/map/nodes/a.json", ".logbook/map/nodes/b.json"],
+      flows: [".logbook/map/flows/f.json"],
+    });
+  });
+
+  test("no manifest", () => {
+    assert.deepEqual(selectMapFiles(["a.ts"]), { manifest: null, nodes: [], flows: [] });
+  });
+});
