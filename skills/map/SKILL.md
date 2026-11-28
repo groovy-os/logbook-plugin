@@ -145,7 +145,8 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
   data band. With more, make a `database` parent that claims the schema and migrations,
   and the important tables its children (up to 12); name the rest in its description.
 - A good first map has **15 to 30 top-level nodes**. The hard limits are 12 top-level per
-  band, 40 top-level overall, 12 children per parent.
+  band; 40 top-level overall, not counting `library` and `service` nodes, which have their
+  own limit of 20; 12 children per parent.
 - **Staying within the limits** — in this order: group siblings into one node with a
   broader glob; move the detail into the description; make a parent with children. Never
   stay within a limit by leaving files unclaimed.

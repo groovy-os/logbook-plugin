@@ -10,13 +10,17 @@ export const MAP_ROOT = ".logbook/map";
 export const BAND_MIN = 3;
 export const BAND_MAX = 7;
 export const TOP_LEVEL_PER_BAND_MAX = 12;
-export const TOP_LEVEL_MAX = 40;
+export const TOP_LEVEL_MAX = 40; // top-level nodes of every kind but library and service
+export const TOP_LEVEL_LIBRARY_SERVICE_MAX = 20; // top-level library and service nodes, together
 export const CHILDREN_MAX = 12;
 export const SUMMARY_MAX = 80;
 
 export const KINDS = ["surface", "route", "module", "job", "table", "store", "library", "service"];
-export const HOWS = ["calls", "reads", "writes", "renders", "emits", "imports"];
+export const HOWS = ["calls", "reads", "writes", "reads-writes", "renders", "emits", "imports"];
 export const LEVELS = ["info", "watch", "high"];
+// Kinds with their own overall limit; every other kind (an unknown one too)
+// counts toward TOP_LEVEL_MAX.
+export const LIBRARY_SERVICE_KINDS = ["library", "service"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -150,6 +154,7 @@ export function checkMap(input) {
 
   // ---- manifest -----------------------------------------------------------
   let bandIds = null; // null: unknown (manifest missing or broken), skip band checks
+  let featureIds = null; // null: unknown, skip feature checks; no `features` key is an empty list
   let ignore = [];
   if (input.manifest === null) {
     err("missing-manifest", "map.json", `no ${MAP_ROOT}/map.json`);
@@ -177,6 +182,20 @@ export function checkMap(input) {
             err("size-limit", "map.json", `${m.bands.length} bands; a map has ${BAND_MIN} to ${BAND_MAX}`, { key: "bands" });
           }
         }
+        if (!("features" in m)) {
+          featureIds = new Set();
+        } else if (v.array(m.features, "features")) {
+          featureIds = new Set();
+          m.features.forEach((f, i) => {
+            const k = `features[${i}]`;
+            if (!v.object(f, k)) return;
+            if (v.has(f, "id", k) && v.id(f.id, `${k}.id`)) {
+              if (featureIds.has(f.id)) err("duplicate-id", "map.json", `feature id "${f.id}" is used twice`, { key: `${k}.id`, id: f.id });
+              featureIds.add(f.id);
+            }
+            if (v.has(f, "title", k)) v.nonEmptyString(f.title, `${k}.title`);
+          });
+        }
         if (v.has(m, "ignore") && v.array(m.ignore, "ignore")) {
           m.ignore.forEach((g, i) => {
             if (v.glob(g, `ignore[${i}]`)) ignore.push(g);
@@ -191,7 +210,7 @@ export function checkMap(input) {
   // failed to parse still contributes its file name, so one broken file is
   // one error rather than one per reference to it.
   const knownIds = new Set();
-  const nodes = new Map(); // id -> { file, parent, paths, uses }
+  const nodes = new Map(); // id -> { id, file, kind, band, parent, feature, paths, uses }
   const nodeFiles = [...input.nodes].sort((a, b) => compare(a.name, b.name));
 
   // When two files claim one id, the file named after it keeps it and the
@@ -232,13 +251,18 @@ export function checkMap(input) {
     knownIds.add(id);
 
     if (v.has(n, "title")) v.nonEmptyString(n.title, "title");
-    if (v.has(n, "kind") && v.nonEmptyString(n.kind, "kind") && !KINDS.includes(n.kind)) {
+    let kind = null;
+    if (v.has(n, "kind") && v.nonEmptyString(n.kind, "kind")) kind = n.kind;
+    if (kind !== null && !KINDS.includes(kind)) {
       info.push({ code: "unknown-kind", file, node: id, kind: n.kind, message: `kind "${n.kind}" is not one of ${KINDS.join(", ")}; viewers draw it as a module` });
     }
     let band = null;
     if (v.has(n, "band") && v.nonEmptyString(n.band, "band")) band = n.band;
     let parent = null;
     if (v.has(n, "parent") && n.parent !== null && v.nonEmptyString(n.parent, "parent")) parent = n.parent;
+    let feature = null;
+    if ("feature" in n && v.id(n.feature, "feature")) feature = n.feature;
+    if ("contract" in n && typeof n.contract !== "boolean") v.bad("contract", "must be true or false");
     if (v.has(n, "order") && !(typeof n.order === "number" && Number.isFinite(n.order))) {
       err("invalid-value", file, "order must be a number", { key: "order" });
     }
@@ -271,7 +295,7 @@ export function checkMap(input) {
         if (v.has(r, "note", k)) v.nonEmptyString(r.note, `${k}.note`);
       });
     }
-    nodes.set(id, { id, file, band, parent, paths, uses });
+    nodes.set(id, { id, file, kind, band, parent, feature, paths, uses });
   }
 
   // ---- node references, nesting, limits -----------------------------------
@@ -279,7 +303,14 @@ export function checkMap(input) {
     if (bandIds !== null && n.band !== null && !bandIds.has(n.band)) {
       err("unknown-band", n.file, `band "${n.band}" is not in map.json`, { key: "band", band: n.band });
     }
+    if (featureIds !== null && n.feature !== null && !featureIds.has(n.feature)) {
+      err("unknown-feature", n.file, `feature "${n.feature}" is not in map.json's features`, { key: "feature", feature: n.feature });
+    }
     if (n.parent !== null) {
+      const p = nodes.get(n.parent);
+      if (n.parent !== n.id && p !== undefined && p.parent === null && n.band !== null && p.band !== null && n.band !== p.band) {
+        err("band-mismatch", n.file, `band "${n.band}" differs from parent "${n.parent}"'s band "${p.band}"; a child sits in its parent's band`, { key: "band", band: n.band, parent: n.parent });
+      }
       if (n.parent === n.id) {
         err("nesting-depth", n.file, "a node cannot be its own parent", { key: "parent", id: n.parent });
       } else if (!knownIds.has(n.parent)) {
@@ -301,8 +332,13 @@ export function checkMap(input) {
       err("size-limit", "map.json", `band "${band}" has ${count} top-level nodes; at most ${TOP_LEVEL_PER_BAND_MAX}`, { band });
     }
   }
-  if (topLevel.length > TOP_LEVEL_MAX) {
-    err("size-limit", "map.json", `${topLevel.length} top-level nodes; at most ${TOP_LEVEL_MAX}`);
+  const libraryService = topLevel.filter((n) => LIBRARY_SERVICE_KINDS.includes(n.kind)).length;
+  const counted = topLevel.length - libraryService;
+  if (counted > TOP_LEVEL_MAX) {
+    err("size-limit", "map.json", `${counted} top-level nodes other than library and service; at most ${TOP_LEVEL_MAX}`);
+  }
+  if (libraryService > TOP_LEVEL_LIBRARY_SERVICE_MAX) {
+    err("size-limit", "map.json", `${libraryService} top-level library and service nodes; at most ${TOP_LEVEL_LIBRARY_SERVICE_MAX}`);
   }
   const children = new Map();
   for (const n of nodes.values()) if (n.parent !== null && n.parent !== n.id) children.set(n.parent, (children.get(n.parent) ?? 0) + 1);

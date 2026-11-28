@@ -14,7 +14,7 @@ branched with the code it describes.
 
 ```
 .logbook/map/
-  map.json            the manifest: title, bands, ignore list
+  map.json            the manifest: title, bands, features, ignore list
   nodes/<id>.json     one file per node
   flows/<id>.json     one file per flow
 ```
@@ -31,8 +31,16 @@ risks to the same node merge without a conflict. The check does not enforce layo
 write it this way every time (build the value, then serialise it; do not hand-align), and
 never reformat a file you are not otherwise changing.
 
-**Every key shown is required**, including `parent: null` and empty arrays. The only
-optional keys are `note` on an edge and `carries` on a flow step.
+**Every key shown is required**, including `parent: null` and empty arrays, unless it is
+marked optional. The optional keys are `features` in the manifest, `feature` and
+`contract` on a node, `note` on an edge and `carries` on a flow step. Leave an optional
+key out rather than writing `null` or an empty value.
+
+**Key order.** Manifest: `version`, `title`, `bands`, `features`, `ignore`. Node: `id`,
+`title`, `kind`, `band`, `parent`, `feature`, `contract`, `order`, `summary`,
+`description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `note`. Risk: `level`,
+`note`. Flow: `id`, `title`, `actor`, `steps`. Step: `from`, `to`, `label`, `carries`.
+An optional key that is absent is simply skipped; the others keep their order.
 
 ## `map.json`
 
@@ -62,6 +70,12 @@ optional keys are `note` on an edge and `carries` on a flow step.
       "title": "External"
     }
   ],
+  "features": [
+    {
+      "id": "billing",
+      "title": "Billing"
+    }
+  ],
   "ignore": [
     "docs/**",
     "**/*.md"
@@ -74,12 +88,17 @@ optional keys are `note` on an edge and `carries` on a flow step.
 | `version` | number | Always `1`. |
 | `title` | string | The repo's name as people say it. |
 | `bands` | array | The columns, left to right. 3 to 7 of them. Each has a kebab-case `id` (unique) and a `title`. |
+| `features` | array | Optional. Features that span bands, each `{ "id", "title" }` with a kebab-case `id` (unique). A node's `feature` must name one of these. Leave the key out when there are none. |
 | `ignore` | array of globs | Files the coverage check should not expect any node to claim. May be `[]`. |
 
 The five bands above are the default and fit most web apps: what people see, the entry
 points, the logic, the stored data, and the systems outside. A repo may rename or replace
 them — a CLI has no client band; a library might use `api`, `core`, `adapters`. Choose the
 bands at `init` and change them rarely; every node names one.
+
+A **feature** is something a person would name ("Billing", "Autopilot") whose parts sit in
+several bands: its screens, its routes, its logic, its tables. Bands cut the system by
+layer; a feature cuts it the other way. A viewer can light up or filter by feature.
 
 ## `nodes/<id>.json`
 
@@ -90,6 +109,7 @@ bands at `init` and change them rarely; every node names one.
   "kind": "job",
   "band": "routes",
   "parent": null,
+  "feature": "billing",
   "order": 30,
   "summary": "Hears from Stripe when a payment succeeds or a plan ends.",
   "description": "Verifies the signature, then hands the event to billing.",
@@ -122,22 +142,30 @@ bands at `init` and change them rarely; every node names one.
 | `title` | string | The name a person would use. Free to change. |
 | `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `library` (a dependency worth showing), `service` (an outside system). A viewer draws an unknown kind as `module`; the check reports it as info. |
 | `band` | string | A band `id` from `map.json`. |
-| `parent` | string or null | Another node's id, or `null` for a top-level node. Children are shown when someone opens the parent. **One level only**: a parent cannot itself have a parent. |
+| `parent` | string or null | Another node's id, or `null` for a top-level node. Children are shown when someone opens the parent. **One level only**: a parent cannot itself have a parent. **A child sits in its parent's band**: its `band` must equal the parent's. |
+| `feature` | string | Optional. The id of a feature listed in `map.json`'s `features`. Set it on each top-level node that belongs to a feature spanning bands; a child may carry one too. One feature per node. |
+| `contract` | boolean | Optional. `true` when callers outside the repo depend on this node's exact shape — a public API, MCP tool replies, an API a native app or runner calls, webhooks sent to others. A viewer draws it differently, so "do not change this shape" shows without reading the risks. Leave it out otherwise (`false` is allowed but says nothing). |
 | `order` | number | Position within the band (or within the parent), ascending. Leave gaps — 10, 20, 30 — so an insert never renumbers neighbours. Equal values fall back to `id` order. |
 | `summary` | string | One line, plain language, at most 80 characters. |
 | `description` | string | Short markdown: what it is for and what to know before changing it. May be empty, but rarely should be. |
 | `paths` | array of globs | The files this node is made of. `library` and `service` nodes usually have none; a parent may leave its files to its children. |
-| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with an optional `note`. `how` is one of `calls`, `reads`, `writes`, `renders`, `emits`, `imports`. |
+| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with an optional `note`. `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. |
 | `risks` | array | Each is `{ "level": "info" \| "watch" \| "high", "note": <string> }`. Where bottlenecks, restrictions and fragile contracts are written down. |
 
 **Edges and children.** An edge may point at a child or start from one. While the parent
 is closed, the viewer draws it on the parent. Point an edge at the most specific node that
 is true (`items-table`, not `database`) — the drawing rolls it up for you.
 
+**Children and bands.** A child is drawn inside its parent, so it must be in the parent's
+band. A feature whose parts sit in different bands is not one parent with children
+scattered across bands: it is several top-level nodes, one per band, sharing a `feature`.
+
 **Size limits**, so the picture stays readable:
 
-- at most **12 top-level nodes per band**,
-- at most **40 top-level nodes** in the whole map,
+- at most **12 top-level nodes per band** (every kind counts here),
+- at most **40 top-level nodes** in the whole map, counting every kind except `library`
+  and `service` (an unknown kind counts),
+- at most **20 top-level `library` and `service` nodes** together,
 - at most **12 children** under one parent.
 
 Children do not count toward the top-level limits.
@@ -181,7 +209,8 @@ A flow is an ordered walk through nodes, played back one step at a time.
 | `steps` | array | At least one. Each is `{ "from": <node id or null>, "to": <node id>, "label": <string> }` with optional `carries` (what data moves). `from: null` means the step enters from outside — from the actor. |
 
 Each step should follow an edge in `uses`, in either direction (`from` uses `to`, or `to`
-uses `from`): an edge on a child does not count for a step that names its parent. A step
+uses `from`), whatever its `how` (a `reads-writes` edge serves a step either way): an edge
+on a child does not count for a step that names its parent. A step
 with no edge is drift — either the flow is wrong or the map is missing a real edge.
 
 A repo has **3 to 8 flows**: the ones a new person most needs. Sign-in, the main write
@@ -250,14 +279,16 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
 | `missing-manifest` | No `map.json`. |
 | `invalid-json` | A file does not parse. |
 | `missing-key` | A required key is absent (`key` names it, e.g. `uses[1].how`). |
-| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
+| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id or `feature`, a `contract` that is not `true` or `false`, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
 | `unsupported-version` | `version` is not `1`. |
 | `id-mismatch` | A node's or flow's `id` is not its file name. |
-| `duplicate-id` | Two nodes, two flows or two bands share an id. The file named after the id keeps it. |
+| `duplicate-id` | Two nodes, two flows, two bands or two features share an id. The file named after the id keeps it. |
 | `unknown-band` | A node's `band` is not in `map.json`. |
+| `unknown-feature` | A node's `feature` is not in `map.json`'s `features` (or `map.json` has no `features`). |
+| `band-mismatch` | A child's `band` differs from its parent's. |
 | `unknown-node` | A `parent`, `uses[].to` or flow step names a node that does not exist. |
 | `nesting-depth` | A node's parent has a parent (or a node is its own parent). |
-| `size-limit` | More than 12 top-level nodes in a band, 40 top-level overall, 12 children under a parent, or bands outside 3 to 7. |
+| `size-limit` | More than 12 top-level nodes in a band, 40 top-level nodes other than `library` and `service`, 20 top-level `library` and `service` nodes, 12 children under a parent, or bands outside 3 to 7. |
 
 **Drift** — the map is valid but no longer matches the code:
 
@@ -283,7 +314,7 @@ check could not run (not a git repo, unknown ref, bad arguments).
 `--json` prints `{ repo, ref, exitCode, counts, errors, drift, info, coverage }`. Each
 finding has a `code` and a `message`, plus whichever of `file` (relative to
 `.logbook/map/`), `key`, `id`, `node`, `path`, `pattern`, `flow`, `step` (0-based), `from`,
-`to`, `band`, `parent`, `nodes` apply. `coverage` is `{ claimed, total, percent }`, or `null`
+`to`, `band`, `parent`, `feature`, `nodes` apply. `coverage` is `{ claimed, total, percent }`, or `null`
 when there is no map at all.
 
 ## A complete example
@@ -325,6 +356,11 @@ What to notice:
   one models file and one migrations directory describe all of them.
 - `sqlalchemy` is the one library shown: every query goes through it. Utility packages are
   not on the map.
+- Billing has a route, a webhook, a module and a table in three bands, so those four nodes
+  share `"feature": "billing"` instead of being nested under one parent.
+- `items-api` is a `contract`: the mobile app, in another repo, reads its responses.
+- `items` reads the items table (to count against the free-plan limit) and writes it, so
+  it has one `reads-writes` edge.
 - `stripe-confirms-plan` walks `stripe-webhook → billing → plans-table`, and every step has
   a matching edge in `uses`.
 - Every risk is specific and says what would go wrong.
@@ -357,6 +393,12 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "external",
       "title": "External"
+    }
+  ],
+  "features": [
+    {
+      "id": "billing",
+      "title": "Billing"
     }
   ],
   "ignore": [
@@ -407,6 +449,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "route",
   "band": "routes",
   "parent": null,
+  "contract": true,
   "order": 10,
   "summary": "Adds, lists and removes pantry items.",
   "description": "FastAPI routes under `/items`, plus the app setup in `api/main.py`. Every route requires a signed-in user.",
@@ -438,6 +481,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "route",
   "band": "routes",
   "parent": null,
+  "feature": "billing",
   "order": 20,
   "summary": "Starts a checkout when someone upgrades.",
   "description": "One route, `POST /billing/checkout`, which returns a Stripe Checkout link.",
@@ -463,6 +507,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "job",
   "band": "routes",
   "parent": null,
+  "feature": "billing",
   "order": 30,
   "summary": "Hears from Stripe when a payment succeeds or a plan ends.",
   "description": "Verifies the signature, then hands the event to billing. Stripe retries for three days if this returns an error.",
@@ -507,7 +552,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "uses": [
     {
       "to": "items-table",
-      "how": "writes"
+      "how": "reads-writes"
     },
     {
       "to": "photo-store",
@@ -531,6 +576,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "module",
   "band": "domain",
   "parent": null,
+  "feature": "billing",
   "order": 20,
   "summary": "Keeps each account's plan in step with Stripe.",
   "description": "The plan on the account row is a copy; Stripe is the source of truth.",
@@ -644,6 +690,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "table",
   "band": "data",
   "parent": "database",
+  "feature": "billing",
   "order": 20,
   "summary": "Which plan each account is on, copied from Stripe.",
   "description": "One row per account.",

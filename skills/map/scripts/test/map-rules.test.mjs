@@ -257,6 +257,26 @@ describe("errors", () => {
     assert.equal(e[0].file, "nodes/items-row.json");
   });
 
+  test("a child in a different band from its parent", () => {
+    const m = baseMap();
+    m.nodes["items-table"].band = "domain"; // its parent, database, is in data
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["band-mismatch"]);
+    assert.deepEqual(
+      { file: r.errors[0].file, key: r.errors[0].key, band: r.errors[0].band, parent: r.errors[0].parent },
+      { file: "nodes/items-table.json", key: "band", band: "domain", parent: "database" },
+    );
+    assert.equal(exitCodeFor(r), 1);
+  });
+
+  test("a child of a parent in an unknown band is not also a band mismatch when the bands agree", () => {
+    const m = baseMap();
+    m.nodes.database.band = "storage";
+    m.nodes["items-table"].band = "storage";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["unknown-band", "unknown-band"]);
+  });
+
   test("a node that is its own parent, and a parent cycle", () => {
     const m = baseMap();
     m.nodes.stripe.parent = "stripe";
@@ -285,11 +305,12 @@ describe("errors", () => {
 
   test("size limit: more than 40 top-level nodes overall", () => {
     const m = baseMap();
-    // base has 5 top-level; add 36 spread over the bands, at most 12 per band
+    // base has 4 counted top-level nodes (stripe is a service and does not
+    // count); add 37 spread over the bands, at most 12 per band
     const bands = ["client", "routes", "domain", "data", "external"];
     let added = 0;
     for (const band of bands) {
-      for (let i = 0; i < 8 && added < 36; i++, added++) {
+      for (let i = 0; i < 8 && added < 37; i++, added++) {
         m.nodes[`${band}-${i}`] = node(`${band}-${i}`, { band });
       }
     }
@@ -297,6 +318,65 @@ describe("errors", () => {
     const e = find(r.errors, "size-limit");
     assert.equal(e.length, 1, JSON.stringify(e));
     assert.equal(e[0].file, "map.json");
+    assert.match(e[0].message, /41 top-level nodes/);
+  });
+
+  // Add `count` top-level nodes of `kind`, each in the first band that still
+  // has room under the per-band limit, so only the overall limits are tested.
+  const BANDS = ["client", "routes", "domain", "data", "external"];
+  function addTopLevel(m, count, kind, prefix) {
+    const perBand = (band) => Object.values(m.nodes).filter((n) => n.parent === null && n.band === band).length;
+    for (let i = 0; i < count; i++) {
+      const band = BANDS.find((b) => perBand(b) < 12);
+      m.nodes[`${prefix}-${i}`] = node(`${prefix}-${i}`, { kind, band });
+    }
+  }
+
+  test("size limit: library and service nodes do not count toward the 40", () => {
+    const m = baseMap();
+    // base: 4 counted, 1 service. 40 counted plus 20 library/service fills
+    // all five bands to exactly 12.
+    addTopLevel(m, 36, "module", "mod");
+    addTopLevel(m, 10, "library", "lib");
+    addTopLevel(m, 9, "service", "svc");
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+  });
+
+  test("size limit: more than 20 top-level library and service nodes together", () => {
+    const m = baseMap();
+    // base has 1 service; 10 libraries and 10 services make 21
+    addTopLevel(m, 10, "library", "lib");
+    addTopLevel(m, 10, "service", "svc");
+    const r = run(m);
+    const e = find(r.errors, "size-limit");
+    assert.equal(e.length, 1, JSON.stringify(e));
+    assert.equal(e[0].file, "map.json");
+    assert.match(e[0].message, /21 top-level library and service nodes/);
+  });
+
+  test("size limit: library and service children count toward neither overall limit", () => {
+    const m = baseMap();
+    m.nodes.sdks = node("sdks", { kind: "library", band: "external" });
+    for (let i = 1; i <= 12; i++) m.nodes[`sdk-${i}`] = node(`sdk-${i}`, { kind: "library", band: "external", parent: "sdks" });
+    addTopLevel(m, 18, "service", "svc"); // 1 + 1 + 18 = 20 top-level library/service
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+  });
+
+  test("size limit: an unknown kind counts toward the 40", () => {
+    const m = baseMap();
+    addTopLevel(m, 36, "worker", "w"); // 4 + 36 = 40: fine
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+    addTopLevel(m, 1, "worker", "extra");
+    assert.equal(find(run(m).errors, "size-limit").length, 1);
+  });
+
+  test("size limit: library and service nodes still count toward their band's 12", () => {
+    const m = baseMap();
+    // external has stripe; 12 more libraries there makes 13
+    for (let i = 1; i <= 12; i++) m.nodes[`lib-${i}`] = node(`lib-${i}`, { kind: "library", band: "external" });
+    const e = find(run(m).errors, "size-limit");
+    assert.equal(e.length, 1, JSON.stringify(e));
+    assert.equal(e[0].band, "external");
   });
 
   test("size limit: children do not count toward the top-level limits", () => {
@@ -383,6 +463,148 @@ describe("errors", () => {
     const r = run(m);
     assert.ok(r.drift.length > 0);
     assert.equal(exitCodeFor(r), 1);
+  });
+});
+
+describe("features, contracts and reads-writes", () => {
+  // A map that uses every optional key: one feature spanning three bands, a
+  // contract node, and a reads-writes edge a flow step walks.
+  function featured() {
+    const m = baseMap();
+    m.manifest = {
+      version: 1,
+      title: "demo",
+      bands: m.manifest.bands,
+      features: [
+        { id: "items", title: "Items" },
+        { id: "payments", title: "Payments" },
+      ],
+      ignore: m.manifest.ignore,
+    };
+    // keys in the documented order: ..., parent, feature, contract, order, ...
+    const tag = (id, extra) => {
+      const { title, kind, band, parent, order, summary, description, paths, uses, risks } = m.nodes[id];
+      m.nodes[id] = { id, title, kind, band, parent, ...extra, order, summary, description, paths, uses, risks };
+    };
+    tag("board-ui", { feature: "items" });
+    tag("items-api", { feature: "items", contract: true });
+    tag("items-module", { feature: "items" });
+    tag("stripe", { feature: "payments" });
+    m.nodes["items-module"].uses[0] = { to: "items-table", how: "reads-writes", note: "one row per item" };
+    return m;
+  }
+
+  test("a map using features, contract and reads-writes is clean", () => {
+    const r = run(featured());
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.drift, []);
+    assert.deepEqual(r.info, []);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("feature, contract and the manifest's features list are all optional", () => {
+    // the base fixture has none of them and is clean (see "the base fixture")
+    const m = featured();
+    delete m.manifest.features;
+    for (const n of Object.values(m.nodes)) {
+      delete n.feature;
+      delete n.contract;
+    }
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("contract: false is allowed", () => {
+    const m = featured();
+    m.nodes.stripe.contract = false;
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("a node naming a feature that is not in the manifest", () => {
+    const m = featured();
+    m.nodes["items-table"].feature = "inventory";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["unknown-feature"]);
+    assert.deepEqual(
+      { file: r.errors[0].file, key: r.errors[0].key, feature: r.errors[0].feature },
+      { file: "nodes/items-table.json", key: "feature", feature: "inventory" },
+    );
+  });
+
+  test("a node naming a feature when the manifest lists none", () => {
+    const m = featured();
+    delete m.manifest.features;
+    const r = run(m);
+    assert.deepEqual(
+      find(r.errors, "unknown-feature").map((e) => e.file).sort(),
+      ["nodes/board-ui.json", "nodes/items-api.json", "nodes/items-module.json", "nodes/stripe.json"],
+    );
+    assert.equal(r.errors.length, 4);
+  });
+
+  test("a broken manifest does not turn every feature into an unknown-feature error", () => {
+    const m = featured();
+    m.manifest = '{ "version": 1,';
+    const r = run(m);
+    assert.deepEqual(find(r.errors, "unknown-feature"), []);
+  });
+
+  test("a malformed features list does not cascade into unknown-feature errors", () => {
+    const m = featured();
+    m.manifest.features = "items";
+    const r = run(m);
+    assert.deepEqual(codes(r.errors), ["invalid-value"]);
+    assert.equal(r.errors[0].key, "features");
+  });
+
+  test("feature ids are unique", () => {
+    const m = featured();
+    m.manifest.features.push({ id: "items", title: "Items again" });
+    const r = run(m);
+    const dup = find(r.errors, "duplicate-id");
+    assert.equal(dup.length, 1);
+    assert.deepEqual({ file: dup[0].file, key: dup[0].key }, { file: "map.json", key: "features[2].id" });
+  });
+
+  test("feature entries need a kebab-case id and a title", () => {
+    const m = featured();
+    m.manifest.features.push({ id: "Big Thing", title: "Big thing" });
+    m.manifest.features.push({ id: "untitled" });
+    m.manifest.features.push("payments");
+    const r = run(m);
+    assert.deepEqual(
+      r.errors.map((e) => `${e.code} ${e.key}`).sort(),
+      ["invalid-value features[2].id", "invalid-value features[4]", "missing-key features[3].title"],
+    );
+  });
+
+  test("a node's feature must be a kebab-case id, and contract a boolean", () => {
+    const m = featured();
+    m.nodes["board-ui"].feature = "Items";
+    m.nodes["items-module"].feature = null;
+    m.nodes["items-api"].contract = "yes";
+    const r = run(m);
+    assert.deepEqual(
+      r.errors.map((e) => `${e.code} ${e.file} ${e.key}`).sort(),
+      [
+        "invalid-value nodes/board-ui.json feature",
+        "invalid-value nodes/items-api.json contract",
+        "invalid-value nodes/items-module.json feature",
+      ],
+    );
+  });
+
+  test("reads-writes is a valid how, and a flow step matches it in either direction", () => {
+    const m = featured();
+    m.flows["add-item"].steps.push({ from: "items-table", to: "items-module", label: "return the new id" });
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.drift, []);
+  });
+
+  test("a child may name a feature its parent does not", () => {
+    const m = featured();
+    m.nodes["items-table"].feature = "items";
+    assert.deepEqual(run(m).errors, []);
   });
 });
 
