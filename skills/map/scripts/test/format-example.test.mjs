@@ -14,8 +14,8 @@ const FORMAT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "refere
 const ORDER = {
   manifest: ["version", "title", "repo", "bands", "features", "ignore"],
   node: ["id", "title", "kind", "band", "parent", "feature", "contract", "shared", "repo", "order", "summary", "description", "paths", "uses", "risks"],
-  edge: ["to", "how", "at", "note"],
-  risk: ["level", "note"],
+  edge: ["to", "how", "at", "contract", "note"],
+  risk: ["id", "level", "note"],
   flow: ["id", "title", "actor", "steps"],
   step: ["meanwhile", "from", "to", "label", "carries"],
 };
@@ -66,7 +66,7 @@ test("the complete example in format.md is clean, with full coverage", () => {
   }
   // the example shows every optional key at least once
   const all = blocks.map((b) => b.text).join("\n");
-  for (const k of ['"features"', '"feature"', '"contract"', '"shared"', '"reads-writes"', '"note"', '"carries"']) assert.ok(all.includes(k), `example never shows ${k}`);
+  for (const k of ['"features"', '"feature"', '"contract"', '"shared"', '"id": "', '"reads-writes"', '"note"', '"carries"']) assert.ok(all.includes(k), `example never shows ${k}`);
   // an area on every top-level node
   assert.deepEqual(result.areas, { topLevel: result.areas.topLevel, missing: 0 });
   // the prose quotes this number
@@ -108,13 +108,13 @@ test("the several-repos snippet in format.md fits the example, and stitches agai
 
   // Stitched against a map of the other repo that has the node `at` names.
   const service = snippet.map((b) => JSON.parse(b.text)).find((n) => n.repo);
-  const edge = snippet.flatMap((b) => JSON.parse(b.text).uses).find((u) => u.at);
-  assert.ok(service && edge && edge.to === service.id, "the snippet shows a service with repo and an edge to it with at");
-  const other = (id) => ({
+  const landings = snippet.flatMap((b) => JSON.parse(b.text).uses).filter((u) => u.at);
+  assert.ok(service && landings.length >= 2 && landings.every((u) => u.to === service.id), "the snippet shows a service with repo and several landings on it");
+  const other = (ids) => ({
     label: "../other",
     manifest: JSON.stringify({ version: 1, title: "other", repo: service.repo, bands: [], ignore: [] }),
-    nodes: [{ name: `${id}.json`, text: "{}" }],
+    nodes: ids.map((id) => ({ name: `${id}.json`, text: "{}" })),
   });
-  assert.deepEqual(checkStitch(input, [other(edge.at)]), { errors: [], drift: [], info: [] });
-  assert.deepEqual(checkStitch(input, [other("something-else")]).drift.map((d) => d.code), ["unknown-remote-node"]);
+  assert.deepEqual(checkStitch(input, [other(landings.map((u) => u.at))]), { errors: [], drift: [], info: [] });
+  assert.deepEqual(checkStitch(input, [other(landings.slice(1).map((u) => u.at))]).drift.map((d) => d.code), ["unknown-remote-node"]);
 });

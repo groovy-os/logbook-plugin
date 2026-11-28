@@ -10,12 +10,15 @@ export const MAP_ROOT = ".logbook/map";
 export const BAND_MIN = 3;
 export const BAND_MAX = 7;
 export const TOP_LEVEL_PER_BAND_MAX = 12;
-export const TOP_LEVEL_MAX = 40; // top-level nodes of every kind but library and service
+export const TOP_LEVEL_MAX = 60; // top-level nodes of every kind but library and service
 export const TOP_LEVEL_LIBRARY_SERVICE_MAX = 20; // top-level library and service nodes, together
 export const CHILDREN_MAX = 12;
 export const SUMMARY_MAX = 80;
+// many-high-risks: more than this share of a map's risks are high, once it has at least HIGH_RISK_MIN_COUNT
+export const HIGH_RISK_SHARE_MAX = 0.25;
+export const HIGH_RISK_MIN_COUNT = 12;
 
-export const KINDS = ["surface", "route", "module", "job", "table", "store", "library", "service"];
+export const KINDS = ["surface", "route", "module", "job", "table", "store", "data", "library", "service"];
 export const HOWS = ["calls", "reads", "writes", "reads-writes", "renders", "emits", "imports"];
 export const LEVELS = ["info", "watch", "high"];
 // Kinds with their own overall limit; every other kind (an unknown one too)
@@ -216,6 +219,7 @@ export function checkMap(input) {
   // failed to parse still contributes its file name, so one broken file is
   // one error rather than one per reference to it.
   const knownIds = new Set();
+  const riskLevels = []; // every valid risk level in the map, for many-high-risks
   const nodes = new Map(); // id -> { id, file, kind, band, parent, feature, paths, uses }
   const nodeFiles = [...input.nodes].sort((a, b) => compare(a.name, b.name));
 
@@ -291,22 +295,39 @@ export function checkMap(input) {
       });
     }
     const uses = [];
+    const seenEdges = new Map(); // edge signature -> first index
     if (v.has(n, "uses") && v.array(n.uses, "uses")) {
       n.uses.forEach((u, i) => {
         const k = `uses[${i}]`;
         if (!v.object(u, k)) return;
         const toOk = v.has(u, "to", k) && v.nonEmptyString(u.to, `${k}.to`);
         if (v.has(u, "how", k)) v.oneOf(u.how, HOWS, `${k}.how`);
+        const howOk = "how" in u && isString(u.how);
         if ("at" in u) v.id(u.at, `${k}.at`);
+        if ("contract" in u) v.boolean(u.contract, `${k}.contract`);
         if ("note" in u) v.string(u.note, `${k}.note`);
+        if (toOk && howOk) {
+          // Same to, how and at (or none) twice is one edge written twice.
+          const sig = JSON.stringify([u.to, u.how, "at" in u ? u.at : null]);
+          if (seenEdges.has(sig)) {
+            err("duplicate-edge", file, `uses[${seenEdges.get(sig)}] already goes to "${u.to}" (${u.how}${"at" in u ? `, at ${u.at}` : ""})`, { key: k, id: u.to });
+          } else seenEdges.set(sig, i);
+        }
         if (toOk) uses.push({ to: u.to, key: `${k}.to`, atKey: "at" in u ? `${k}.at` : null });
       });
     }
     if (v.has(n, "risks") && v.array(n.risks, "risks")) {
+      const riskIds = new Set();
       n.risks.forEach((r, i) => {
         const k = `risks[${i}]`;
         if (!v.object(r, k)) return;
-        if (v.has(r, "level", k)) v.oneOf(r.level, LEVELS, `${k}.level`);
+        if (!("id" in r)) {
+          info.push({ code: "risk-no-id", file, node: id, key: k, message: `risk ${i + 1} has no id, so nothing can refer to it` });
+        } else if (v.id(r.id, `${k}.id`)) {
+          if (riskIds.has(r.id)) err("duplicate-id", file, `risk id "${r.id}" is used twice in this node`, { key: `${k}.id`, id: r.id });
+          riskIds.add(r.id);
+        }
+        if (v.has(r, "level", k) && v.oneOf(r.level, LEVELS, `${k}.level`)) riskLevels.push(r.level);
         if (v.has(r, "note", k)) v.nonEmptyString(r.note, `${k}.note`);
       });
     }
@@ -340,12 +361,17 @@ export function checkMap(input) {
         continue;
       }
       const target = nodes.get(u.to);
-      if (u.atKey !== null && target !== undefined && target.kind !== null && !(target.kind === "service" && target.hasRepo)) {
-        err("misplaced-key", n.file, `at is only for an edge to a service node with a repo; "${u.to}" is not one`, { key: u.atKey, id: u.to });
+      const repoService = (x) => x.kind === "service" && x.hasRepo;
+      if (u.atKey !== null && target !== undefined && target.kind !== null && !repoService(target) && !(n.kind !== null && repoService(n))) {
+        err("misplaced-key", n.file, `at is only for an edge to or from a service node with a repo; neither "${n.id}" nor "${u.to}" is one`, { key: u.atKey, id: u.to });
       }
     }
   }
   const topLevelAll = [...nodes.values()].filter((n) => n.parent === null);
+  const highCount = riskLevels.filter((l) => l === "high").length;
+  if (riskLevels.length >= HIGH_RISK_MIN_COUNT && highCount > riskLevels.length * HIGH_RISK_SHARE_MAX) {
+    info.push({ code: "many-high-risks", message: `${highCount} of ${riskLevels.length} risks are high; when everything is high, nothing is — keep high for data loss or exposure, lost money, an outage, or a silent failure people rely on` });
+  }
   if (areas) {
     for (const n of topLevelAll) {
       if (!n.hasFeature) info.push({ code: "no-area", file: n.file, node: n.id, message: `top-level node "${n.id}" has no feature, so it belongs to no area` });
@@ -532,26 +558,34 @@ export function checkStitch(primary, others, primaryLabel = "this repo") {
   for (const o of [...others].sort((a, b) => compare(a.label, b.label))) {
     const repo = repoOf(o.manifest);
     if (repo === null) {
-      info.push({ code: "unnamed-map", map: o.label, message: `the map at ${o.label} names no repo in its map.json, so no service can point at it` });
+      errors.push({ code: "unnamed-map", map: o.label, message: `the map at ${o.label} names no repo, so it cannot be stitched: add "repo": "<owner>/<name>" to ${o.label}/${MAP_ROOT}/map.json, after "title"` });
       continue;
     }
-    // Every id a node of that map has, or would have by its file name.
+    // Every id a node of that map has, or would have by its file name; and
+    // whether that map names this repo as a client, and where its edges go.
     const ids = new Set();
+    let namesUs = false;
+    const fromUs = new Set(); // node ids reached by edges from its service node(s) for this repo
     for (const { name, text } of o.nodes) {
       ids.add(name.replace(/\.json$/, ""));
       const n = parseOr(text);
-      if (isObject(n) && isString(n.id)) ids.add(n.id);
+      if (!isObject(n)) continue;
+      if (isString(n.id)) ids.add(n.id);
+      if (primaryRepo !== null && n.kind === "service" && n.repo === primaryRepo) {
+        namesUs = true;
+        if (Array.isArray(n.uses)) for (const u of n.uses) if (isObject(u) && isString(u.to)) fromUs.add(u.to);
+      }
     }
     if (!byRepo.has(repo)) byRepo.set(repo, []);
-    byRepo.get(repo).push({ label: o.label, ids });
+    byRepo.get(repo).push({ label: o.label, ids, namesUs, fromUs });
   }
-  const loaded = new Map(); // repo -> ids, for repos loaded exactly once (and not the primary)
+  const loaded = new Map(); // repo -> { ids, namesUs, fromUs }, for repos loaded exactly once (and not the primary)
   for (const [repo, maps] of [...byRepo].sort((a, b) => compare(a[0], b[0]))) {
     if (maps.length > 1) {
       const labels = maps.map((x) => x.label);
       errors.push({ code: "duplicate-repo", repo, maps: labels, message: `${labels.join(" and ")} are all maps of ${repo}` });
     } else if (maps[0].ids !== null) {
-      loaded.set(repo, maps[0].ids);
+      loaded.set(repo, maps[0]);
     }
   }
 
@@ -572,11 +606,21 @@ export function checkStitch(primary, others, primaryLabel = "this repo") {
   for (const { file, n } of parsed) {
     if (!Array.isArray(n.uses)) continue;
     n.uses.forEach((u, i) => {
-      if (!isObject(u) || !isString(u.at) || !services.has(u.to)) return;
-      const { repo } = services.get(u.to);
-      const ids = loaded.get(repo);
-      if (ids !== undefined && !ids.has(u.at)) {
-        drift.push({ code: "unknown-remote-node", file, key: `uses[${i}].at`, node: u.to, id: u.at, repo, message: `at "${u.at}" is not a node in ${repo}'s map` });
+      if (!isObject(u) || !isString(u.at)) return;
+      // `at` names a node in the map of the repo-service at one end: the
+      // edge's target, or else (an outside client's own edge) the node itself.
+      const service = services.has(u.to) ? u.to : services.has(n.id) ? n.id : null;
+      if (service === null) return;
+      const { repo } = services.get(service);
+      const other = loaded.get(repo);
+      if (other === undefined) return;
+      const key = `uses[${i}].at`;
+      if (!other.ids.has(u.at)) {
+        drift.push({ code: "unknown-remote-node", file, key, node: service, id: u.at, repo, message: `at "${u.at}" is not a node in ${repo}'s map` });
+      } else if (service === u.to && other.namesUs && !other.fromUs.has(u.at)) {
+        // The same call, seen from the other side, is an edge from its
+        // service node for this repo to the node the call lands on.
+        info.push({ code: "one-sided-link", file, key, node: service, id: u.at, repo, message: `${repo}'s map names this repo as a client but has no edge from it to "${u.at}"; the same call should appear on both sides` });
       }
     });
   }

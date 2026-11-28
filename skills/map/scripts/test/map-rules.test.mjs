@@ -303,27 +303,15 @@ describe("errors", () => {
     assert.deepEqual(find(run(m).errors, "size-limit"), []);
   });
 
-  test("size limit: more than 40 top-level nodes overall", () => {
-    const m = baseMap();
-    // base has 4 counted top-level nodes (stripe is a service and does not
-    // count); add 37 spread over the bands, at most 12 per band
-    const bands = ["client", "routes", "domain", "data", "external"];
-    let added = 0;
-    for (const band of bands) {
-      for (let i = 0; i < 8 && added < 37; i++, added++) {
-        m.nodes[`${band}-${i}`] = node(`${band}-${i}`, { band });
-      }
-    }
-    const r = run(m);
-    const e = find(r.errors, "size-limit");
-    assert.equal(e.length, 1, JSON.stringify(e));
-    assert.equal(e[0].file, "map.json");
-    assert.match(e[0].message, /41 top-level nodes/);
-  });
-
+  // Seven bands (the most a map may have) give room for 84 top-level nodes at
+  // 12 per band, so the overall limits can be tested on their own.
+  const BANDS = ["client", "routes", "domain", "data", "external", "extra-1", "extra-2"];
+  function widen(m) {
+    m.manifest.bands.push({ id: "extra-1", title: "Extra 1" }, { id: "extra-2", title: "Extra 2" });
+    return m;
+  }
   // Add `count` top-level nodes of `kind`, each in the first band that still
-  // has room under the per-band limit, so only the overall limits are tested.
-  const BANDS = ["client", "routes", "domain", "data", "external"];
+  // has room under the per-band limit.
   function addTopLevel(m, count, kind, prefix) {
     const perBand = (band) => Object.values(m.nodes).filter((n) => n.parent === null && n.band === band).length;
     for (let i = 0; i < count; i++) {
@@ -332,14 +320,31 @@ describe("errors", () => {
     }
   }
 
-  test("size limit: library and service nodes do not count toward the 40", () => {
-    const m = baseMap();
-    // base: 4 counted, 1 service. 40 counted plus 20 library/service fills
-    // all five bands to exactly 12.
-    addTopLevel(m, 36, "module", "mod");
+  test("size limit: more than 60 top-level nodes overall", () => {
+    const m = widen(baseMap());
+    // base has 4 counted top-level nodes (stripe is a service and does not count)
+    addTopLevel(m, 56, "module", "mod");
+    assert.deepEqual(find(run(m).errors, "size-limit"), []);
+    addTopLevel(m, 1, "module", "one-more");
+    const e = find(run(m).errors, "size-limit");
+    assert.equal(e.length, 1, JSON.stringify(e));
+    assert.equal(e[0].file, "map.json");
+    assert.match(e[0].message, /61 top-level nodes other than library and service; at most 60/);
+  });
+
+  test("size limit: library and service nodes do not count toward the 60", () => {
+    const m = widen(baseMap());
+    // base: 4 counted, 1 service. 60 counted plus 20 library/service.
+    addTopLevel(m, 56, "module", "mod");
     addTopLevel(m, 10, "library", "lib");
     addTopLevel(m, 9, "service", "svc");
     assert.deepEqual(find(run(m).errors, "size-limit"), []);
+  });
+
+  test("size limit: data nodes count toward the 60", () => {
+    const m = widen(baseMap());
+    addTopLevel(m, 57, "data", "d");
+    assert.equal(find(run(m).errors, "size-limit").length, 1);
   });
 
   test("size limit: more than 20 top-level library and service nodes together", () => {
@@ -362,9 +367,9 @@ describe("errors", () => {
     assert.deepEqual(find(run(m).errors, "size-limit"), []);
   });
 
-  test("size limit: an unknown kind counts toward the 40", () => {
-    const m = baseMap();
-    addTopLevel(m, 36, "worker", "w"); // 4 + 36 = 40: fine
+  test("size limit: an unknown kind counts toward the 60", () => {
+    const m = widen(baseMap());
+    addTopLevel(m, 56, "worker", "w"); // 4 + 56 = 60: fine
     assert.deepEqual(find(run(m).errors, "size-limit"), []);
     addTopLevel(m, 1, "worker", "extra");
     assert.equal(find(run(m).errors, "size-limit").length, 1);
@@ -788,9 +793,11 @@ describe("stitched check (checkStitch)", () => {
     assert.deepEqual(r.info.map((i) => `${i.code} ${i.node} ${i.repo}`), ["repo-not-loaded runner acme/runner"]);
   });
 
-  test("a loaded map whose manifest names no repo is info: nothing can point at it", () => {
+  test("a loaded map whose manifest names no repo is an error, saying how to fix it", () => {
     const r = stitch(twoRepoMap(), [remoteMap(null, "../anon")]);
-    assert.deepEqual(r.info.map((i) => i.code).sort(), ["repo-not-loaded", "unnamed-map"]);
+    assert.deepEqual(r.errors.map((e) => `${e.code} ${e.map}`), ["unnamed-map ../anon"]);
+    assert.match(r.errors[0].message, /add "repo": "<owner>\/<name>" to/);
+    assert.deepEqual(r.info.map((i) => i.code), ["repo-not-loaded"]);
   });
 
   test("two loaded maps with the same repo are an error", () => {
@@ -825,6 +832,155 @@ describe("stitched check (checkStitch)", () => {
     assert.deepEqual(codes(merged.drift), ["unknown-remote-node"]);
     assert.equal(exitCodeFor(merged), 2);
     assert.deepEqual(merged.coverage, run(m).coverage);
+  });
+});
+
+// The brain's map, seen from the brain: it names the demo app as an outside
+// client (a service node with repo acme/demo) whose edges are `uses`.
+function brainWithClient(clientUses, extraNodes = []) {
+  const text = (v) => JSON.stringify(v, null, 2) + "\n";
+  const other = remoteMap();
+  other.nodes.push({ name: "demo-app.json", text: text(node("demo-app", { kind: "service", band: "routes", repo: "acme/demo", uses: clientUses })) });
+  for (const n of extraNodes) other.nodes.push({ name: `${n.id}.json`, text: text(n) });
+  return other;
+}
+
+describe("several landings, client-side at, and one-sided links", () => {
+  const stitch = (m, others) => checkStitch(toInput(m), others);
+
+  test("a node may have several edges to one service when each has a different at", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses.push({ to: "brain", how: "calls", at: "events-feed" });
+    assert.deepEqual(run(m).errors, []);
+    assert.deepEqual(stitch(m, [remoteMap()]).drift, []);
+  });
+
+  test("each landing is checked against the loaded map", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses.push({ to: "brain", how: "calls", at: "no-such-route" });
+    const r = stitch(m, [remoteMap()]);
+    assert.deepEqual(r.drift.map((d) => `${d.code} ${d.key} ${d.id}`), ["unknown-remote-node uses[3].at no-such-route"]);
+  });
+
+  test("two edges with the same to, how and at are a duplicate-edge error", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses.push({ to: "brain", how: "calls", at: "chat-api", note: "again" });
+    m.nodes["board-ui"].uses.push({ to: "items-api", how: "calls" }); // same to and how, neither has at
+    const r = run(m);
+    assert.deepEqual(
+      r.errors.map((e) => `${e.code} ${e.file} ${e.key}`).sort(),
+      ["duplicate-edge nodes/board-ui.json uses[1]", "duplicate-edge nodes/items-module.json uses[3]"],
+    );
+  });
+
+  test("the same to and at with a different how is not a duplicate", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses.push({ to: "brain", how: "emits", at: "chat-api" });
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("an outside client's own edges may carry at: the node in its repo's map at that end", () => {
+    const m = twoRepoMap();
+    // the brain also calls back into the demo app's items API, from its chat-api node
+    m.nodes.brain.uses = [{ to: "items-api", how: "calls", at: "chat-api" }];
+    assert.deepEqual(run(m).errors, []);
+    assert.deepEqual(stitch(m, [remoteMap()]).drift, []);
+    m.nodes.brain.uses[0].at = "ghost";
+    assert.deepEqual(stitch(m, [remoteMap()]).drift.map((d) => `${d.code} ${d.file} ${d.key}`), ["unknown-remote-node nodes/brain.json uses[0].at"]);
+  });
+
+  test("at on an edge between two ordinary nodes is still misplaced", () => {
+    const m = twoRepoMap();
+    m.nodes.stripe.uses = [{ to: "items-api", how: "calls", at: "x" }]; // stripe has no repo
+    assert.deepEqual(run(m).errors.map((e) => `${e.code} ${e.key}`), ["misplaced-key uses[0].at"]);
+  });
+
+  test("one-sided link: the other map names this repo as a client but has no edge from it to the at", () => {
+    const m = twoRepoMap(); // items-module -> brain at chat-api
+    const r = stitch(m, [brainWithClient([{ to: "events-feed", how: "calls" }])]);
+    assert.deepEqual(r.drift, []);
+    assert.deepEqual(r.info.map((i) => `${i.code} ${i.file} ${i.key} ${i.id} ${i.node}`), ["one-sided-link nodes/items-module.json uses[2].at chat-api brain"]);
+  });
+
+  test("no one-sided link when the other side has the edge", () => {
+    const m = twoRepoMap();
+    assert.deepEqual(stitch(m, [brainWithClient([{ to: "chat-api", how: "calls" }])]).info, []);
+  });
+
+  test("no one-sided link when the other map does not name this repo at all", () => {
+    assert.deepEqual(stitch(twoRepoMap(), [remoteMap()]).info, []);
+  });
+
+  test("an at that names nothing is drift, not also a one-sided link", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "ghost";
+    const r = stitch(m, [brainWithClient([])]);
+    assert.deepEqual(codes(r.drift), ["unknown-remote-node"]);
+    assert.deepEqual(r.info, []);
+  });
+});
+
+describe("risk ids, data nodes, edge contracts, high-risk inflation", () => {
+  test("a risk id is a kebab-case id, unique within its node", () => {
+    const m = baseMap();
+    m.nodes["items-api"].risks.push({ id: "response-shape", level: "watch", note: "again" });
+    m.nodes["items-api"].risks.push({ id: "Bad Id", level: "info", note: "x" });
+    const r = run(m);
+    assert.deepEqual(
+      r.errors.map((e) => `${e.code} ${e.key}`).sort(),
+      ["duplicate-id risks[1].id", "invalid-value risks[2].id"],
+    );
+  });
+
+  test("the same risk id on two different nodes is fine", () => {
+    const m = baseMap();
+    m.nodes["items-module"].risks.push({ id: "response-shape", level: "watch", note: "x" });
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("a risk without an id is info (risk-no-id)", () => {
+    const m = baseMap();
+    delete m.nodes["items-api"].risks[0].id;
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.info.map((i) => `${i.code} ${i.file} ${i.key}`), ["risk-no-id nodes/items-api.json risks[0]"]);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("data is a known kind", () => {
+    const m = baseMap();
+    m.nodes.prompts = node("prompts", { kind: "data", band: "data", paths: ["docs/guide.txt"] });
+    assert.deepEqual(run(m).info, []);
+    assert.deepEqual(run(m).errors, []);
+  });
+
+  test("an edge may carry contract: true or false; anything else is invalid", () => {
+    const m = baseMap();
+    m.nodes["items-module"].uses[1].contract = true;
+    m.nodes["board-ui"].uses[0].contract = false;
+    assert.deepEqual(run(m).errors, []);
+    m.nodes["board-ui"].uses[0].contract = "yes";
+    assert.deepEqual(run(m).errors.map((e) => `${e.code} ${e.key}`), ["invalid-value uses[0].contract"]);
+  });
+
+  // `n` risks on stripe, the first `high` of them high
+  function withRisks(n, high) {
+    const m = baseMap();
+    m.nodes["items-api"].risks = [];
+    m.nodes.stripe.risks = Array.from({ length: n }, (_, i) => ({ id: `r-${i}`, level: i < high ? "high" : "watch", note: `risk ${i}` }));
+    return m;
+  }
+
+  test("more than a quarter of 12 or more risks high is info (many-high-risks)", () => {
+    const r = run(withRisks(12, 4));
+    assert.deepEqual(r.info.map((i) => i.code), ["many-high-risks"]);
+    assert.match(r.info[0].message, /4 of 12 risks are high/);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("exactly a quarter is fine, and so is a small map", () => {
+    assert.deepEqual(run(withRisks(12, 3)).info, []);
+    assert.deepEqual(run(withRisks(11, 11)).info, []);
   });
 });
 

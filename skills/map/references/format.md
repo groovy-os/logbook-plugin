@@ -34,14 +34,15 @@ otherwise changing.
 
 **Every key shown is required**, including `parent: null` and empty arrays, unless it is
 marked optional. The optional keys are `repo` and `features` in the manifest; `feature`,
-`contract`, `shared` and `repo` on a node; `at` and `note` on an edge; `meanwhile` and
-`carries` on a flow step. Leave an optional key out rather than writing `null` or an empty
-value.
+`contract`, `shared` and `repo` on a node; `at`, `contract` and `note` on an edge; `id` on
+a risk; `meanwhile` and `carries` on a flow step. Leave an optional key out rather than
+writing `null` or an empty value. (A risk's `id` is optional only so older maps stay
+valid: write one on every risk.)
 
 **Key order.** Manifest: `version`, `title`, `repo`, `bands`, `features`, `ignore`. Node:
 `id`, `title`, `kind`, `band`, `parent`, `feature`, `contract`, `shared`, `repo`, `order`,
-`summary`, `description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `at`, `note`.
-Risk: `level`, `note`. Flow: `id`, `title`, `actor`, `steps`. Step: `meanwhile`, `from`,
+`summary`, `description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `at`, `contract`,
+`note`. Risk: `id`, `level`, `note`. Flow: `id`, `title`, `actor`, `steps`. Step: `meanwhile`, `from`,
 `to`, `label`, `carries`. An optional key that is absent is simply skipped; the others
 keep their order.
 
@@ -128,7 +129,8 @@ in a shared area of their own ("Platform").
     {
       "to": "stripe",
       "how": "calls",
-      "note": "signature check only"
+      "contract": true,
+      "note": "signature check only; parses Stripe's event payload"
     },
     {
       "to": "billing",
@@ -137,6 +139,7 @@ in a shared area of their own ("Platform").
   ],
   "risks": [
     {
+      "id": "paid-but-free",
       "level": "high",
       "note": "If this fails, people pay but stay on the free plan."
     }
@@ -148,19 +151,19 @@ in a shared area of their own ("Platform").
 |---|---|---|
 | `id` | string | Lowercase kebab-case (`a-z`, `0-9`, single hyphens). Equal to the file name without `.json`. Logs and other nodes refer to it, so never rename it casually and never reuse a retired one. |
 | `title` | string | The name a person would use. Free to change. |
-| `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `library` (a dependency worth showing), `service` (an outside system the code calls, or an outside client that calls the code: a native app, a runner, another service). A viewer draws an unknown kind as `module`; the check reports it as info. |
+| `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `data` (committed files the code loads at run time: prompt bundles, catalogs, reference tables, markdown or fixtures that ship), `library` (a dependency worth showing), `service` (an outside system the code calls, or an outside client that calls the code: a native app, a runner, another service). A viewer draws an unknown kind as `module`; the check reports it as info. |
 | `band` | string | A band `id` from `map.json`. |
 | `parent` | string or null | Another node's id, or `null` for a top-level node. Children are shown when someone opens the parent. **One level only**: a parent cannot itself have a parent. **A child sits in its parent's band**: its `band` must equal the parent's. |
 | `feature` | string | Optional, but expected on every top-level node once `map.json` has `features`: the id of the area this node belongs to. A child inherits its parent's area unless it sets its own. One area per node. |
-| `contract` | boolean | Optional. `true` when callers outside the repo depend on this node's exact shape — a public API, MCP tool replies, an API a native app or runner calls, webhooks sent to others. A viewer draws it differently, so "do not change this shape" shows without reading the risks. Leave it out otherwise (`false` is allowed but says nothing). |
+| `contract` | boolean | Optional. `true` when callers outside the repo depend on this node's exact shape — a public API, MCP tool replies, an API a native app or runner calls, webhooks sent to others. **Others depend on our shape.** (The edge `contract` is the other direction; see `uses`.) A viewer draws it differently, so "do not change this shape" shows without reading the risks. Leave it out otherwise (`false` is allowed but says nothing). |
 | `shared` | boolean | Optional. `true` for a hub that many areas depend on — sign-in and tenancy, the data layer, the web framework. A viewer stops drawing every edge to it by default and shows a chip instead, so the picture is not a web of lines into one card. Leave it out otherwise. |
 | `repo` | string | Optional, and only on a `service` node: the `owner/name` of the repo this service is, when it is another repo of the same product that has, or may get, its own map. The check reports `repo` on any other kind as an error. |
 | `order` | number | Position within the band (or within the parent), ascending. Leave gaps — 10, 20, 30 — so an insert never renumbers neighbours. Equal values fall back to `id` order. |
 | `summary` | string | One line, plain language, at most 80 characters. |
 | `description` | string | Short markdown: what it is for and what to know before changing it. May be empty, but rarely should be. |
 | `paths` | array of globs | The files this node is made of. `library` and `service` nodes usually have none; a parent may leave its files to its children. |
-| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with optional `at` and `note`. `at` is a kebab-case id: on an edge to a `service` node that has a `repo`, the node in that repo's map where the call lands (an error on any other edge). `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. |
-| `risks` | array | Each is `{ "level": "info" \| "watch" \| "high", "note": <string> }`. Where bottlenecks, restrictions and fragile contracts are written down. |
+| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with optional `at`, `contract` and `note`. `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. `at` is a kebab-case id naming a node in another repo's map (see **Several repos**); it is allowed only on an edge to or from a `service` node that has a `repo`. `contract: true` means **this node depends on the exact shape of what is at the other end** — a recorded copy of another service's catalog, a pinned bundle, a third-party payload format. The same edge written twice — same `to`, `how` and `at` — is an error. |
+| `risks` | array | Each is `{ "id": <kebab-case>, "level": "info" \| "watch" \| "high", "note": <string> }`. Where bottlenecks, restrictions and fragile contracts are written down. See **Risks** below. |
 
 **Edges and children.** An edge may point at a child or start from one. While the parent
 is closed, the viewer draws it on the parent. Point an edge at the most specific node that
@@ -176,11 +179,31 @@ its description.
 runner, another service — is a `service` node with `uses` edges to the routes it calls,
 so a flow can start from it.
 
+**Two kinds of contract.** On a node, `contract: true` says others depend on this node's
+shape: change it and someone else breaks. On an edge, `contract: true` says this node
+depends on the shape of the thing it points at: if they change it, we break. A route that
+outside apps call is a node contract; a module that parses Stripe's webhook payload has an
+edge contract to Stripe.
+
+**Risks.** Each risk has an `id`: a short kebab-case slug of what it is about
+(`paid-but-free`, `one-query-all-items`), unique within its node, so a backlog item can
+refer to that risk and a viewer can track it over time. Keep the id when the note is
+reworded; never give a retired id to a different risk on that node. Levels:
+
+- `high`: data loss, or data exposed across tenants; money lost; an outage; or a silent
+  failure of something people rely on.
+- `watch`: a bottleneck or fragile spot that could become one of those under load or after
+  a careless change, but is not one today.
+- `info`: a restriction worth knowing (a time limit, runs only in production).
+
+When more than a quarter of a map's risks are `high` (and it has at least 12), the check
+says so (`many-high-risks`): when everything is high, nothing is.
+
 **Size limits**, so the picture stays readable:
 
 - at most **12 top-level nodes per band** (every kind counts here),
-- at most **40 top-level nodes** in the whole map, counting every kind except `library`
-  and `service` (an unknown kind counts),
+- at most **60 top-level nodes** in the whole map, counting every kind except `library`
+  and `service` (`data` and an unknown kind count),
 - at most **20 top-level `library` and `service` nodes** together,
 - at most **12 children** under one parent.
 
@@ -289,6 +312,19 @@ A map never copies another repo's nodes. Each repo names itself with `repo` in i
 node of the other map the call lands on. A viewer that has both maps replaces the service
 card with the other repo's real map; without it, the card stays a card.
 
+`at` always names a node in the map of the repo that the `service` node stands for — the
+node at that end of the edge:
+
+- On an edge **to** the service, it is where the call lands in the other repo.
+- On an outside client's **own** edge (the service node's `uses`, pointing at a route in
+  this repo), it is where the call comes from in the client's repo.
+
+One node may land in several places in the other repo: write one edge per landing, each
+with its own `at` (two edges with the same `to`, `how` and `at` are a `duplicate-edge`).
+When both repos are mapped, the same call should appear on both sides — here as an edge to
+the service with `at`, there as an edge from its service node for this repo to that node —
+and the stitched check reports a call drawn on one side only (`one-sided-link`).
+
 Say pantry calls a separate recipes service, in its own repo, to suggest what to cook:
 
 #### `nodes/recipes.json`
@@ -345,6 +381,12 @@ Say pantry calls a separate recipes service, in its own repo, to suggest what to
       "how": "calls",
       "at": "suggest-api",
       "note": "POST /suggest"
+    },
+    {
+      "to": "recipes",
+      "how": "emits",
+      "at": "pantry-events",
+      "note": "item added or removed"
     }
   ],
   "risks": []
@@ -384,18 +426,20 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--with <path>]... [
 | `missing-manifest` | No `map.json`. |
 | `invalid-json` | A file does not parse. |
 | `missing-key` | A required key is absent (`key` names it, e.g. `uses[1].how`). |
-| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id, `feature` or `at`, a `repo` that is not `owner/name`, a `contract`, `shared` or `meanwhile` that is not `true` or `false`, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
+| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id, risk id, `feature` or `at`, a `repo` that is not `owner/name`, a node or edge `contract`, `shared` or `meanwhile` that is not `true` or `false`, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
 | `unsupported-version` | `version` is not `1`. |
 | `id-mismatch` | A node's or flow's `id` is not its file name. |
-| `duplicate-id` | Two nodes, two flows, two bands or two features share an id. The file named after the id keeps it. |
+| `duplicate-id` | Two nodes, two flows, two bands, two features, or two risks of one node share an id. The file named after the id keeps it. |
+| `duplicate-edge` | One node has two edges with the same `to`, `how` and `at`. |
 | `unknown-band` | A node's `band` is not in `map.json`. |
 | `unknown-feature` | A node's `feature` is not in `map.json`'s `features` (or `map.json` has no `features`). |
 | `band-mismatch` | A child's `band` differs from its parent's. |
-| `misplaced-key` | `repo` on a node that is not a `service`, or `at` on an edge whose `to` is not a `service` with a `repo`. |
+| `misplaced-key` | `repo` on a node that is not a `service`, or `at` on an edge where neither end is a `service` with a `repo`. |
 | `duplicate-repo` | With `--with`: two loaded maps (this repo's included) name the same `repo`. |
+| `unnamed-map` | With `--with`: a loaded map has no `repo` in its `map.json`, so it cannot be stitched. Add `"repo": "<owner>/<name>"` to that map. |
 | `unknown-node` | A `parent`, `uses[].to` or flow step names a node that does not exist. |
 | `nesting-depth` | A node's parent has a parent (or a node is its own parent). |
-| `size-limit` | More than 12 top-level nodes in a band, 40 top-level nodes other than `library` and `service`, 20 top-level `library` and `service` nodes, 12 children under a parent, or bands outside 3 to 7. |
+| `size-limit` | More than 12 top-level nodes in a band, 60 top-level nodes other than `library` and `service`, 20 top-level `library` and `service` nodes, 12 children under a parent, or bands outside 3 to 7. |
 
 **Drift** — the map is valid but no longer matches the code:
 
@@ -415,7 +459,9 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--with <path>]... [
 | `no-area` | `map.json` has `features`, and a top-level node has no `feature`. The text report also counts them. |
 | `flow-jump` | A step starts where the flow has not been, without `meanwhile`. |
 | `repo-not-loaded` | With `--with`: a `service` names a `repo` whose map was not loaded. |
-| `unnamed-map` | With `--with`: a loaded map has no `repo` in its `map.json`, so nothing can point at it. |
+| `one-sided-link` | With `--with`: an edge here lands on a node of the other repo with `at`, the other map names this repo as a client, but has no edge from that client to that node. |
+| `risk-no-id` | A risk has no `id`. |
+| `many-high-risks` | More than a quarter of the map's risks are `high`, and there are at least 12. |
 
 Plus **coverage**: claimed files over all files that are neither ignored nor part of the
 map, as a percentage with one decimal.
@@ -597,6 +643,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   ],
   "risks": [
     {
+      "id": "mobile-reads-responses",
       "level": "watch",
       "note": "The mobile app (another repo) reads these responses; renaming a field breaks it."
     }
@@ -650,7 +697,8 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "to": "stripe",
       "how": "calls",
-      "note": "signature check only"
+      "contract": true,
+      "note": "signature check only; parses Stripe's event payload"
     },
     {
       "to": "billing",
@@ -659,6 +707,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   ],
   "risks": [
     {
+      "id": "paid-but-free",
       "level": "high",
       "note": "If this fails, people pay but stay on the free plan."
     }
@@ -728,6 +777,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   ],
   "risks": [
     {
+      "id": "replay-doubles-period",
       "level": "watch",
       "note": "Plan changes are not idempotent yet; a replayed webhook can double a period."
     }
@@ -763,6 +813,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   ],
   "risks": [
     {
+      "id": "one-query-all-items",
       "level": "watch",
       "note": "Reads every item in one query; slow past about 100k items."
     }
@@ -792,6 +843,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "uses": [],
   "risks": [
     {
+      "id": "migrate-on-deploy",
       "level": "info",
       "note": "Migrations run on deploy, before the new code starts."
     }

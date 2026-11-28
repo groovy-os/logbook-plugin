@@ -44,7 +44,7 @@ export function baseMap() {
         description: "HTTP entry point for items.",
         paths: ["app/api/items/route.ts"],
         uses: [{ to: "items-module", how: "calls" }],
-        risks: [{ level: "high", note: "Response shape is a public contract." }],
+        risks: [{ id: "response-shape", level: "high", note: "Response shape is a public contract." }],
       },
       "items-module": {
         id: "items-module",
