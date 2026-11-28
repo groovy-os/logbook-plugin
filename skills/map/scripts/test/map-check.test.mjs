@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseMap, toInput } from "./fixtures.mjs";
+import { baseMap, toInput, node, tag } from "./fixtures.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "map-check.mjs");
 const ROOT = ".logbook/map";
@@ -192,6 +192,87 @@ describe("--ref", () => {
   });
 });
 
+describe("--with (stitched check)", () => {
+  // The primary repo: the base map plus a `brain` service in another repo,
+  // called at the brain map's `chat-api` node.
+  function primaryMap(at = "chat-api") {
+    const m = baseMap();
+    m.manifest = { version: 1, title: "demo", repo: "acme/demo", bands: m.manifest.bands, ignore: m.manifest.ignore };
+    m.nodes.brain = node("brain", { kind: "service", band: "external", order: 20 });
+    tag(m, "brain", { repo: "acme/brain" });
+    m.nodes["items-module"].uses.push({ to: "brain", how: "calls", at });
+    return m;
+  }
+  function brainRepo(repo = "acme/brain") {
+    const m = baseMap();
+    m.manifest = { version: 1, title: "brain", ...(repo ? { repo } : {}), bands: m.manifest.bands, ignore: m.manifest.ignore };
+    m.nodes["chat-api"] = node("chat-api", { kind: "route", band: "routes", paths: ["app/api/chat.ts"] });
+    m.files.push("app/api/chat.ts");
+    return newRepo(m);
+  }
+
+  test("an at that names a node in the other repo's map is clean", () => {
+    const repo = newRepo(primaryMap());
+    const brain = brainRepo();
+    const r = checkJson([repo, "--with", brain]);
+    assert.equal(r.code, 0, JSON.stringify(r.json));
+    assert.deepEqual(r.json.with, [brain]);
+    assert.deepEqual(r.json.info, []);
+  });
+
+  test("an at that names nothing there is drift; without --with it is not checked", () => {
+    const repo = newRepo(primaryMap("chat-endpoint"));
+    const brain = brainRepo();
+    assert.equal(check([repo]).code, 0);
+    const r = checkJson([repo, "--with", brain]);
+    assert.equal(r.code, 2);
+    assert.deepEqual(r.json.drift.map((d) => `${d.code} ${d.id}`), ["unknown-remote-node chat-endpoint"]);
+    assert.match(check([repo, "--with", brain]).stdout, /unknown-remote-node|chat-endpoint/);
+  });
+
+  test("--with is repeatable, accepts --with=<path>, and two maps of one repo are an error", () => {
+    const repo = newRepo(primaryMap());
+    const a = brainRepo();
+    const b = brainRepo();
+    const r = checkJson([repo, "--with", a, `--with=${b}`]);
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.json.errors.map((e) => e.code), ["duplicate-repo"]);
+  });
+
+  test("a loaded map for another repo leaves this service unloaded: info", () => {
+    const repo = newRepo(primaryMap());
+    const other = brainRepo("acme/other");
+    const r = checkJson([repo, "--with", other]);
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.json.info.map((i) => i.code), ["repo-not-loaded"]);
+  });
+
+  test("with --ref, the primary is read at the ref and --with maps from their working trees", () => {
+    const repo = newRepo(primaryMap("chat-endpoint"));
+    const brain = brainRepo();
+    // fix the at in the working tree only; the ref still has the bad one
+    const fixed = primaryMap("chat-api");
+    write(repo, `${ROOT}/nodes/items-module.json`, JSON.stringify(fixed.nodes["items-module"], null, 2) + "\n");
+    assert.equal(check([repo, "--with", brain]).code, 0);
+    assert.equal(check([repo, "--ref", "HEAD", "--with", brain]).code, 2);
+    // and the brain's uncommitted map counts
+    write(brain, `${ROOT}/nodes/chat-endpoint.json`, JSON.stringify(node("chat-endpoint", { kind: "route", band: "routes" }), null, 2) + "\n");
+    assert.equal(check([repo, "--ref", "HEAD", "--with", brain]).code, 0);
+  });
+
+  test("--with a path that is not a git repo, or has no map, cannot run: exit 3", () => {
+    const repo = newRepo(primaryMap());
+    const dir = join(scratch, "plain-dir");
+    mkdirSync(dir, { recursive: true });
+    assert.equal(check([repo, "--with", dir]).code, 3);
+    const empty = newRepo(null);
+    const r = check([repo, "--with", empty]);
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /no map/);
+    assert.equal(check([repo, "--with"]).code, 3);
+  });
+});
+
 describe("command line", () => {
   test("not a git repository: exit 3", () => {
     const dir = join(scratch, "not-a-repo");
@@ -208,6 +289,8 @@ describe("command line", () => {
     const r = check(["--help"]);
     assert.equal(r.code, 0);
     assert.match(r.stdout, /--ref/);
+    assert.match(r.stdout, /--with/);
+    assert.match(r.stdout, /--ref applies to this repo only/);
   });
 
   test("the text report names each finding and the result", () => {
@@ -226,5 +309,14 @@ describe("command line", () => {
     assert.equal(r.code, 0);
     assert.ok(r.stdout.trim().split("\n").length <= 3, r.stdout);
     assert.match(r.stdout, /clean/);
+  });
+
+  test("the text report counts top-level nodes with no area", () => {
+    const m = baseMap();
+    m.manifest = { version: 1, title: "demo", bands: m.manifest.bands, features: [{ id: "items", title: "Items" }], ignore: m.manifest.ignore };
+    tag(m, "items-api", { feature: "items" });
+    const r = check([newRepo(m)]);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /areas: 4 of 5 top-level nodes have no area/);
   });
 });

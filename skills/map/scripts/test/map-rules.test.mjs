@@ -6,8 +6,8 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkMap, matchGlob, globProblem, exitCodeFor, selectMapFiles } from "../map-rules.mjs";
-import { baseMap, toInput, node } from "./fixtures.mjs";
+import { checkMap, checkStitch, mergeFindings, matchGlob, globProblem, exitCodeFor, selectMapFiles } from "../map-rules.mjs";
+import { baseMap, toInput, node, featuredMap, remoteMap, tag } from "./fixtures.mjs";
 
 const run = (map) => checkMap(toInput(map));
 const codes = (list) => list.map((e) => e.code);
@@ -467,32 +467,7 @@ describe("errors", () => {
 });
 
 describe("features, contracts and reads-writes", () => {
-  // A map that uses every optional key: one feature spanning three bands, a
-  // contract node, and a reads-writes edge a flow step walks.
-  function featured() {
-    const m = baseMap();
-    m.manifest = {
-      version: 1,
-      title: "demo",
-      bands: m.manifest.bands,
-      features: [
-        { id: "items", title: "Items" },
-        { id: "payments", title: "Payments" },
-      ],
-      ignore: m.manifest.ignore,
-    };
-    // keys in the documented order: ..., parent, feature, contract, order, ...
-    const tag = (id, extra) => {
-      const { title, kind, band, parent, order, summary, description, paths, uses, risks } = m.nodes[id];
-      m.nodes[id] = { id, title, kind, band, parent, ...extra, order, summary, description, paths, uses, risks };
-    };
-    tag("board-ui", { feature: "items" });
-    tag("items-api", { feature: "items", contract: true });
-    tag("items-module", { feature: "items" });
-    tag("stripe", { feature: "payments" });
-    m.nodes["items-module"].uses[0] = { to: "items-table", how: "reads-writes", note: "one row per item" };
-    return m;
-  }
+  const featured = featuredMap;
 
   test("a map using features, contract and reads-writes is clean", () => {
     const r = run(featured());
@@ -536,9 +511,9 @@ describe("features, contracts and reads-writes", () => {
     const r = run(m);
     assert.deepEqual(
       find(r.errors, "unknown-feature").map((e) => e.file).sort(),
-      ["nodes/board-ui.json", "nodes/items-api.json", "nodes/items-module.json", "nodes/stripe.json"],
+      ["nodes/board-ui.json", "nodes/database.json", "nodes/items-api.json", "nodes/items-module.json", "nodes/stripe.json"],
     );
-    assert.equal(r.errors.length, 4);
+    assert.equal(r.errors.length, 5);
   });
 
   test("a broken manifest does not turn every feature into an unknown-feature error", () => {
@@ -562,7 +537,7 @@ describe("features, contracts and reads-writes", () => {
     const r = run(m);
     const dup = find(r.errors, "duplicate-id");
     assert.equal(dup.length, 1);
-    assert.deepEqual({ file: dup[0].file, key: dup[0].key }, { file: "map.json", key: "features[2].id" });
+    assert.deepEqual({ file: dup[0].file, key: dup[0].key }, { file: "map.json", key: "features[3].id" });
   });
 
   test("feature entries need a kebab-case id and a title", () => {
@@ -573,7 +548,7 @@ describe("features, contracts and reads-writes", () => {
     const r = run(m);
     assert.deepEqual(
       r.errors.map((e) => `${e.code} ${e.key}`).sort(),
-      ["invalid-value features[2].id", "invalid-value features[4]", "missing-key features[3].title"],
+      ["invalid-value features[3].id", "invalid-value features[5]", "missing-key features[4].title"],
     );
   });
 
@@ -605,6 +580,251 @@ describe("features, contracts and reads-writes", () => {
     const m = featured();
     m.nodes["items-table"].feature = "items";
     assert.deepEqual(run(m).errors, []);
+  });
+});
+
+// The featured map plus a second repo: a `brain` service node naming its repo,
+// and an edge to it that says where in the brain's map the call lands.
+function twoRepoMap() {
+  const m = featuredMap();
+  const { version, title, ...rest } = m.manifest;
+  m.manifest = { version, title, repo: "acme/demo", ...rest };
+  m.nodes.brain = node("brain", { kind: "service", band: "external", order: 20 });
+  tag(m, "brain", { feature: "items", repo: "acme/brain" });
+  m.nodes["items-module"].uses.push({ to: "brain", how: "calls", at: "chat-api", note: "suggest a category" });
+  return m;
+}
+
+describe("repo, at and shared", () => {
+  test("a map naming its repo, a service repo, an at and a shared hub is clean", () => {
+    const m = twoRepoMap();
+    tag(m, "database", { shared: true });
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.drift, []);
+    assert.deepEqual(r.info, []);
+  });
+
+  test("inside one repo, an at is checked for form only (the other map is not loaded)", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "no-such-node-anywhere";
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.drift, []);
+  });
+
+  test("repo must be owner/name, in the manifest and on a node", () => {
+    for (const bad of ["demo", "acme/demo/x", "/demo", "acme/", "", "acme demo/x", 7]) {
+      const m = twoRepoMap();
+      m.manifest.repo = bad;
+      m.nodes.brain.repo = bad;
+      const r = run(m);
+      assert.deepEqual(r.errors.map((e) => `${e.code} ${e.file} ${e.key}`).sort(), ["invalid-value map.json repo", "invalid-value nodes/brain.json repo"], JSON.stringify(bad));
+    }
+    for (const good of ["acme/demo", "Acme-Co/my_repo.v2", "a/b"]) {
+      const m = twoRepoMap();
+      m.manifest.repo = good;
+      assert.deepEqual(run(m).errors, [], good);
+    }
+  });
+
+  test("repo on a node that is not a service is misplaced", () => {
+    const m = twoRepoMap();
+    tag(m, "items-module", { repo: "acme/items" });
+    const r = run(m);
+    assert.deepEqual(r.errors.map((e) => `${e.code} ${e.file} ${e.key}`), ["misplaced-key nodes/items-module.json repo"]);
+  });
+
+  test("at is allowed only on an edge to a service node that has a repo", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[1].at = "charges"; // to stripe: a service with no repo
+    m.nodes["items-api"].uses[0].at = "validate"; // to items-module: not a service
+    const r = run(m);
+    assert.deepEqual(
+      r.errors.map((e) => `${e.code} ${e.file} ${e.key}`).sort(),
+      ["misplaced-key nodes/items-api.json uses[0].at", "misplaced-key nodes/items-module.json uses[1].at"],
+    );
+  });
+
+  test("at must be a kebab-case id", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "Chat API";
+    assert.deepEqual(run(m).errors.map((e) => `${e.code} ${e.key}`), ["invalid-value uses[2].at"]);
+  });
+
+  test("an at on an edge to a node that does not exist is only the unknown-node error", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].to = "ghost";
+    assert.deepEqual(codes(run(m).errors), ["unknown-node"]);
+  });
+
+  test("shared must be true or false", () => {
+    const m = twoRepoMap();
+    tag(m, "database", { shared: false });
+    assert.deepEqual(run(m).errors, []);
+    m.nodes.database.shared = "yes";
+    assert.deepEqual(run(m).errors.map((e) => `${e.code} ${e.key}`), ["invalid-value shared"]);
+  });
+});
+
+describe("areas (no-area)", () => {
+  test("with a features list, a top-level node with no feature is info", () => {
+    const m = featuredMap();
+    delete m.nodes.stripe.feature;
+    delete m.nodes.database.feature;
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(find(r.info, "no-area").map((i) => `${i.file} ${i.node}`), ["nodes/database.json database", "nodes/stripe.json stripe"]);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("a child with no feature inherits its parent's area and is not reported", () => {
+    const r = run(featuredMap()); // items-table, a child of database, has no feature
+    assert.deepEqual(find(r.info, "no-area"), []);
+  });
+
+  test("a child under a parent with no area is not reported; the parent is", () => {
+    const m = featuredMap();
+    delete m.nodes.database.feature;
+    assert.deepEqual(find(run(m).info, "no-area").map((i) => i.node), ["database"]);
+  });
+
+  test("without a features list, nothing is reported", () => {
+    assert.deepEqual(find(run(baseMap()).info, "no-area"), []);
+  });
+
+  test("a malformed features list reports no no-area", () => {
+    const m = featuredMap();
+    m.manifest.features = "items";
+    assert.deepEqual(find(run(m).info, "no-area"), []);
+  });
+});
+
+describe("flow jumps and meanwhile", () => {
+  test("a flow that always continues, or returns to a node it already passed, has no jump", () => {
+    const m = baseMap();
+    // items-module -> items-table, then back at items-module calling stripe
+    m.flows["add-item"].steps.push({ from: "items-module", to: "stripe", label: "charge" });
+    assert.deepEqual(run(m).info, []);
+  });
+
+  test("a step starting at a node the flow has not reached is a flow-jump (info, not drift)", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: "stripe", to: "items-module", label: "payment confirmed" });
+    const r = run(m);
+    assert.deepEqual(r.drift, []);
+    const j = find(r.info, "flow-jump");
+    assert.equal(j.length, 1);
+    assert.deepEqual({ file: j[0].file, flow: j[0].flow, step: j[0].step, from: j[0].from }, { file: "flows/add-item.json", flow: "add-item", step: 4, from: "stripe" });
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("the actor stepping in again after the first step is a jump", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: null, to: "items-api", label: "a second request" });
+    assert.deepEqual(find(run(m).info, "flow-jump").map((j) => j.step), [4]);
+  });
+
+  test("meanwhile: true marks a deliberate jump, which is then not reported", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ meanwhile: true, from: "stripe", to: "items-module", label: "payment confirmed" });
+    m.flows["add-item"].steps.push({ meanwhile: true, from: null, to: "items-api", label: "a second request" });
+    assert.deepEqual(run(m).info, []);
+  });
+
+  test("meanwhile must be true or false; false behaves as absent", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps[1].meanwhile = false;
+    assert.deepEqual(run(m).errors, []);
+    m.flows["add-item"].steps[1].meanwhile = "yes";
+    assert.deepEqual(run(m).errors.map((e) => `${e.code} ${e.key}`), ["invalid-value steps[1].meanwhile"]);
+  });
+
+  test("a step with an unknown end is not also a jump", () => {
+    const m = baseMap();
+    m.flows["add-item"].steps.push({ from: "ghost", to: "board-ui", label: "x" });
+    assert.deepEqual(find(run(m).info, "flow-jump"), []);
+  });
+});
+
+describe("stitched check (checkStitch)", () => {
+  const stitch = (m, others) => checkStitch(toInput(m), others);
+
+  test("an at naming a node in the loaded map is fine", () => {
+    assert.deepEqual(stitch(twoRepoMap(), [remoteMap()]), { errors: [], drift: [], info: [] });
+  });
+
+  test("an at naming no node in the loaded map is drift (unknown-remote-node)", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "chat-endpoint";
+    const r = stitch(m, [remoteMap()]);
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.drift.length, 1);
+    const d = r.drift[0];
+    assert.deepEqual(
+      { code: d.code, file: d.file, key: d.key, node: d.node, id: d.id, repo: d.repo },
+      { code: "unknown-remote-node", file: "nodes/items-module.json", key: "uses[2].at", node: "brain", id: "chat-endpoint", repo: "acme/brain" },
+    );
+  });
+
+  test("edges with no at are not checked against the loaded map", () => {
+    const m = twoRepoMap();
+    delete m.nodes["items-module"].uses[2].at;
+    assert.deepEqual(stitch(m, [remoteMap()]), { errors: [], drift: [], info: [] });
+  });
+
+  test("a node file in the loaded map that does not parse still counts by its file name", () => {
+    const other = remoteMap();
+    other.nodes[0].text = "{ broken";
+    assert.deepEqual(stitch(twoRepoMap(), [other]).drift, []);
+  });
+
+  test("a service repo with no loaded map is info", () => {
+    const m = twoRepoMap();
+    m.nodes.runner = node("runner", { kind: "service", band: "external", order: 30 });
+    tag(m, "runner", { feature: "items", repo: "acme/runner" });
+    const r = stitch(m, [remoteMap()]);
+    assert.deepEqual(r.drift, []);
+    assert.deepEqual(r.info.map((i) => `${i.code} ${i.node} ${i.repo}`), ["repo-not-loaded runner acme/runner"]);
+  });
+
+  test("a loaded map whose manifest names no repo is info: nothing can point at it", () => {
+    const r = stitch(twoRepoMap(), [remoteMap(null, "../anon")]);
+    assert.deepEqual(r.info.map((i) => i.code).sort(), ["repo-not-loaded", "unnamed-map"]);
+  });
+
+  test("two loaded maps with the same repo are an error", () => {
+    const r = stitch(twoRepoMap(), [remoteMap("acme/brain", "../brain"), remoteMap("acme/brain", "../brain-2")]);
+    assert.deepEqual(r.errors.map((e) => `${e.code} ${e.repo} ${e.maps.join(",")}`), ["duplicate-repo acme/brain ../brain,../brain-2"]);
+  });
+
+  test("a loaded map with the same repo as the primary is an error", () => {
+    const r = stitch(twoRepoMap(), [remoteMap("acme/demo", "../demo-copy")]);
+    assert.deepEqual(r.errors.map((e) => e.code), ["duplicate-repo"]);
+  });
+
+  test("a broken primary node or manifest does not throw", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"] = "{ nope";
+    m.manifest = "{ nope";
+    assert.doesNotThrow(() => stitch(m, [remoteMap()]));
+  });
+
+  test("results do not depend on the order the maps are given in", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "missing";
+    const a = remoteMap("acme/brain", "../brain");
+    const b = remoteMap(null, "../anon");
+    assert.deepEqual(stitch(m, [a, b]), stitch(m, [b, a]));
+  });
+
+  test("mergeFindings folds stitched findings into a check result, sorted", () => {
+    const m = twoRepoMap();
+    m.nodes["items-module"].uses[2].at = "missing";
+    const merged = mergeFindings(run(m), stitch(m, [remoteMap()]));
+    assert.deepEqual(codes(merged.drift), ["unknown-remote-node"]);
+    assert.equal(exitCodeFor(merged), 2);
+    assert.deepEqual(merged.coverage, run(m).coverage);
   });
 });
 

@@ -14,7 +14,7 @@ branched with the code it describes.
 
 ```
 .logbook/map/
-  map.json            the manifest: title, bands, features, ignore list
+  map.json            the manifest: title, repo, bands, features (areas), ignore list
   nodes/<id>.json     one file per node
   flows/<id>.json     one file per flow
 ```
@@ -33,15 +33,17 @@ serialise it, rather than typing JSON by hand — and never reformat a file you 
 otherwise changing.
 
 **Every key shown is required**, including `parent: null` and empty arrays, unless it is
-marked optional. The optional keys are `features` in the manifest, `feature` and
-`contract` on a node, `note` on an edge and `carries` on a flow step. Leave an optional
-key out rather than writing `null` or an empty value.
+marked optional. The optional keys are `repo` and `features` in the manifest; `feature`,
+`contract`, `shared` and `repo` on a node; `at` and `note` on an edge; `meanwhile` and
+`carries` on a flow step. Leave an optional key out rather than writing `null` or an empty
+value.
 
-**Key order.** Manifest: `version`, `title`, `bands`, `features`, `ignore`. Node: `id`,
-`title`, `kind`, `band`, `parent`, `feature`, `contract`, `order`, `summary`,
-`description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `note`. Risk: `level`,
-`note`. Flow: `id`, `title`, `actor`, `steps`. Step: `from`, `to`, `label`, `carries`.
-An optional key that is absent is simply skipped; the others keep their order.
+**Key order.** Manifest: `version`, `title`, `repo`, `bands`, `features`, `ignore`. Node:
+`id`, `title`, `kind`, `band`, `parent`, `feature`, `contract`, `shared`, `repo`, `order`,
+`summary`, `description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `at`, `note`.
+Risk: `level`, `note`. Flow: `id`, `title`, `actor`, `steps`. Step: `meanwhile`, `from`,
+`to`, `label`, `carries`. An optional key that is absent is simply skipped; the others
+keep their order.
 
 ## `map.json`
 
@@ -88,8 +90,9 @@ An optional key that is absent is simply skipped; the others keep their order.
 |---|---|---|
 | `version` | number | Always `1`. |
 | `title` | string | The repo's name as people say it. |
+| `repo` | string | Optional. This repo as `owner/name` (`acme/pantry`), as its code host names it. Lets another repo's map point at this one (see **Several repos**). |
 | `bands` | array | The columns, left to right. 3 to 7 of them. Each has a kebab-case `id` (unique) and a `title`. |
-| `features` | array | Optional. Features that span bands, each `{ "id", "title" }` with a kebab-case `id` (unique). A node's `feature` must name one of these. Leave the key out when there are none. |
+| `features` | array | Optional, but expected. The map's **areas**, each `{ "id", "title" }` with a kebab-case `id` (unique). A node's `feature` must name one of these. The order of the list is the order a viewer places the areas in, so put first the ones a newcomer should meet first. |
 | `ignore` | array of globs | Files the coverage check should not expect any node to claim. May be `[]`. |
 
 The five bands above are the default and fit most web apps: what people see, the entry
@@ -97,9 +100,13 @@ points, the logic, the stored data, and the systems outside. A repo may rename o
 them — a CLI has no client band; a library might use `api`, `core`, `adapters`. Choose the
 bands at `init` and change them rarely; every node names one.
 
-A **feature** is something a person would name ("Billing", "Autopilot") whose parts sit in
-several bands: its screens, its routes, its logic, its tables. Bands cut the system by
-layer; a feature cuts it the other way. A viewer can light up or filter by feature.
+A **feature**, or **area**, is a part of the product a person would name ("Billing",
+"Sign-in and teams", "Autopilot") whose pieces usually sit in several bands: its screens,
+its routes, its logic, its tables. Bands cut the system by layer; areas cut it the other
+way. A viewer's Areas view draws each area as a region holding its nodes, so every
+top-level node should have one (the check reports a top-level node with none as info,
+`no-area`, once `features` exists). Hubs and framework pieces that every area leans on go
+in a shared area of their own ("Platform").
 
 ## `nodes/<id>.json`
 
@@ -144,13 +151,15 @@ layer; a feature cuts it the other way. A viewer can light up or filter by featu
 | `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `library` (a dependency worth showing), `service` (an outside system the code calls, or an outside client that calls the code: a native app, a runner, another service). A viewer draws an unknown kind as `module`; the check reports it as info. |
 | `band` | string | A band `id` from `map.json`. |
 | `parent` | string or null | Another node's id, or `null` for a top-level node. Children are shown when someone opens the parent. **One level only**: a parent cannot itself have a parent. **A child sits in its parent's band**: its `band` must equal the parent's. |
-| `feature` | string | Optional. The id of a feature listed in `map.json`'s `features`. Set it on each top-level node that belongs to a feature spanning bands; a child may carry one too. One feature per node. |
+| `feature` | string | Optional, but expected on every top-level node once `map.json` has `features`: the id of the area this node belongs to. A child inherits its parent's area unless it sets its own. One area per node. |
 | `contract` | boolean | Optional. `true` when callers outside the repo depend on this node's exact shape — a public API, MCP tool replies, an API a native app or runner calls, webhooks sent to others. A viewer draws it differently, so "do not change this shape" shows without reading the risks. Leave it out otherwise (`false` is allowed but says nothing). |
+| `shared` | boolean | Optional. `true` for a hub that many areas depend on — sign-in and tenancy, the data layer, the web framework. A viewer stops drawing every edge to it by default and shows a chip instead, so the picture is not a web of lines into one card. Leave it out otherwise. |
+| `repo` | string | Optional, and only on a `service` node: the `owner/name` of the repo this service is, when it is another repo of the same product that has, or may get, its own map. The check reports `repo` on any other kind as an error. |
 | `order` | number | Position within the band (or within the parent), ascending. Leave gaps — 10, 20, 30 — so an insert never renumbers neighbours. Equal values fall back to `id` order. |
 | `summary` | string | One line, plain language, at most 80 characters. |
 | `description` | string | Short markdown: what it is for and what to know before changing it. May be empty, but rarely should be. |
 | `paths` | array of globs | The files this node is made of. `library` and `service` nodes usually have none; a parent may leave its files to its children. |
-| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with an optional `note`. `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. |
+| `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with optional `at` and `note`. `at` is a kebab-case id: on an edge to a `service` node that has a `repo`, the node in that repo's map where the call lands (an error on any other edge). `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. |
 | `risks` | array | Each is `{ "level": "info" \| "watch" \| "high", "note": <string> }`. Where bottlenecks, restrictions and fragile contracts are written down. |
 
 **Edges and children.** An edge may point at a child or start from one. While the parent
@@ -213,12 +222,20 @@ A flow is an ordered walk through nodes, played back one step at a time.
 | `id` | string | Kebab-case, equal to the file name. Flow ids and node ids are separate namespaces, but avoid reusing one for the other. |
 | `title` | string | What happens, as a sentence a newcomer would recognise. |
 | `actor` | string | Who or what starts it: a person, another system, a scheduler. |
-| `steps` | array | At least one. Each is `{ "from": <node id or null>, "to": <node id>, "label": <string> }` with optional `carries` (what data moves). `from: null` means the step enters from outside — from the actor. |
+| `steps` | array | At least one. Each is `{ "from": <node id or null>, "to": <node id>, "label": <string> }` with optional `carries` (what data moves) and optional `meanwhile`. `from: null` means the step enters from outside — from the actor. |
 
 Each step should follow an edge in `uses`, in either direction (`from` uses `to`, or `to`
 uses `from`), whatever its `how` (a `reads-writes` edge serves a step either way): an edge
 on a child does not count for a step that names its parent. A step
 with no edge is drift — either the flow is wrong or the map is missing a real edge.
+
+**Continuing, and `meanwhile`.** A step should start where the flow already is: where the
+last step ended, or at a node the flow passed earlier (a call returning to its caller, then
+making the next one). A step that deliberately starts somewhere new — the runner picking
+up the work later, the actor coming back for a second action, a webhook arriving from
+outside — says so with `"meanwhile": true`, and a viewer moves the token there without
+drawing a path. A jump without the flag is reported as info (`flow-jump`): usually it
+means the step was written from the wrong end.
 
 A repo has **3 to 8 flows**: the ones a new person most needs. Sign-in, the main write
 path, the main background job, anything money touches.
@@ -263,13 +280,89 @@ Positions are stored so the picture stays where people learned it.
   delete the old one, and repoint every edge, child and flow step.
 - **Retire, don't recycle.** A deleted node's id is not reused for something else.
 
+## Several repos
+
+A product made of several repos keeps **one map per repo**, next to the code it describes.
+A map never copies another repo's nodes. Each repo names itself with `repo` in its
+`map.json` (`"repo": "acme/pantry"`), and the other repo appears in this map as one
+`service` node carrying that repo's `owner/name`. Edges to it may say, with `at`, which
+node of the other map the call lands on. A viewer that has both maps replaces the service
+card with the other repo's real map; without it, the card stays a card.
+
+Say pantry calls a separate recipes service, in its own repo, to suggest what to cook:
+
+#### `nodes/recipes.json`
+
+```json
+{
+  "id": "recipes",
+  "title": "Recipes service",
+  "kind": "service",
+  "band": "external",
+  "parent": null,
+  "feature": "pantry",
+  "repo": "acme/recipes",
+  "order": 30,
+  "summary": "Suggests recipes from what is in the pantry.",
+  "description": "A Python service in its own repo, with its own map and deploys.",
+  "paths": [],
+  "uses": [],
+  "risks": []
+}
+```
+
+#### `nodes/items.json`
+
+```json
+{
+  "id": "items",
+  "title": "Items",
+  "kind": "module",
+  "band": "domain",
+  "parent": null,
+  "feature": "pantry",
+  "order": 10,
+  "summary": "The rules for pantry items: limits, expiry dates, photos.",
+  "description": "Free accounts can keep 50 items. Photos are resized before upload.",
+  "paths": [
+    "api/services/items.py"
+  ],
+  "uses": [
+    {
+      "to": "items-table",
+      "how": "reads-writes"
+    },
+    {
+      "to": "photo-store",
+      "how": "writes"
+    },
+    {
+      "to": "sqlalchemy",
+      "how": "imports"
+    },
+    {
+      "to": "recipes",
+      "how": "calls",
+      "at": "suggest-api",
+      "note": "POST /suggest"
+    }
+  ],
+  "risks": []
+}
+```
+
+Inside one repo, `repo` and `at` are checked for form only: the check cannot see the other
+map. Give it the other repo's checkout with `--with <path>` and it also checks that every
+`at` names a node in that map (see **The check**). Leave `at` off when the other repo has no
+map yet, or you cannot read it.
+
 ## The check
 
 `scripts/map-check.mjs` (in this skill) checks a map against the repo's files. It needs
 only Node, no packages, and never changes a file.
 
 ```
-node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
+node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--with <path>]... [--json]
 ```
 
 - With no `--ref`, it checks the working tree: tracked files plus new files git is not
@@ -278,6 +371,11 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
 - With `--ref <ref>` (a branch, tag or sha), it checks the map and the file list at that
   ref, read straight from git. Nothing is checked out, so it works on a branch you are not
   on, e.g. `--ref origin/main` after a fetch.
+- With `--with <path>` (repeatable), it also loads the map of another repo checked out at
+  `<path>` — from that checkout's working tree, whatever `--ref` says; `--ref` applies to
+  this repo only — and checks every `at` on edges to the `service` node whose `repo` equals
+  that map's `repo`. A `--with` path that is not a git repo or has no map stops the check
+  (exit `3`).
 
 **Errors** — the map is broken; fix these first:
 
@@ -286,13 +384,15 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
 | `missing-manifest` | No `map.json`. |
 | `invalid-json` | A file does not parse. |
 | `missing-key` | A required key is absent (`key` names it, e.g. `uses[1].how`). |
-| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id or `feature`, a `contract` that is not `true` or `false`, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
+| `invalid-value` | A key has the wrong type or a value outside its list: a non-kebab id, `feature` or `at`, a `repo` that is not `owner/name`, a `contract`, `shared` or `meanwhile` that is not `true` or `false`, an unknown `how` or `level`, a summary over 80 characters, a bad glob, an empty `steps`. |
 | `unsupported-version` | `version` is not `1`. |
 | `id-mismatch` | A node's or flow's `id` is not its file name. |
 | `duplicate-id` | Two nodes, two flows, two bands or two features share an id. The file named after the id keeps it. |
 | `unknown-band` | A node's `band` is not in `map.json`. |
 | `unknown-feature` | A node's `feature` is not in `map.json`'s `features` (or `map.json` has no `features`). |
 | `band-mismatch` | A child's `band` differs from its parent's. |
+| `misplaced-key` | `repo` on a node that is not a `service`, or `at` on an edge whose `to` is not a `service` with a `repo`. |
+| `duplicate-repo` | With `--with`: two loaded maps (this repo's included) name the same `repo`. |
 | `unknown-node` | A `parent`, `uses[].to` or flow step names a node that does not exist. |
 | `nesting-depth` | A node's parent has a parent (or a node is its own parent). |
 | `size-limit` | More than 12 top-level nodes in a band, 40 top-level nodes other than `library` and `service`, 20 top-level `library` and `service` nodes, 12 children under a parent, or bands outside 3 to 7. |
@@ -304,6 +404,7 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
 | `unclaimed` | A file that is not ignored, not part of the map, and matched by no node. |
 | `dead` | A node's glob matches no file at all (ignored files count as matches). |
 | `unmatched-step` | A flow step follows no edge, in either direction. |
+| `unknown-remote-node` | With `--with`: an `at` names no node in the other repo's map. |
 
 **Info** — worth knowing, never a failure:
 
@@ -311,6 +412,10 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--json]
 |---|---|
 | `multi-claim` | A file matched by more than one node. A parent and its own child sharing a file is normal and not reported. |
 | `unknown-kind` | A `kind` outside the list. |
+| `no-area` | `map.json` has `features`, and a top-level node has no `feature`. The text report also counts them. |
+| `flow-jump` | A step starts where the flow has not been, without `meanwhile`. |
+| `repo-not-loaded` | With `--with`: a `service` names a `repo` whose map was not loaded. |
+| `unnamed-map` | With `--with`: a loaded map has no `repo` in its `map.json`, so nothing can point at it. |
 
 Plus **coverage**: claimed files over all files that are neither ignored nor part of the
 map, as a percentage with one decimal.
@@ -318,11 +423,12 @@ map, as a percentage with one decimal.
 **Exit codes:** `0` clean (info allowed), `1` errors, `2` drift and no errors, `3` the
 check could not run (not a git repo, unknown ref, bad arguments).
 
-`--json` prints `{ repo, ref, exitCode, counts, errors, drift, info, coverage }`. Each
-finding has a `code` and a `message`, plus whichever of `file` (relative to
+`--json` prints `{ repo, ref, with, exitCode, counts, errors, drift, info, coverage,
+areas }`. Each finding has a `code` and a `message`, plus whichever of `file` (relative to
 `.logbook/map/`), `key`, `id`, `node`, `path`, `pattern`, `flow`, `step` (0-based), `from`,
-`to`, `band`, `parent`, `feature`, `nodes` apply. `coverage` is `{ claimed, total, percent }`, or `null`
-when there is no map at all.
+`to`, `band`, `parent`, `feature`, `nodes`, `repo`, `maps`, `map` apply. `coverage` is
+`{ claimed, total, percent }`, or `null` when there is no map at all. `areas` is
+`{ topLevel, missing }` when `map.json` has `features`, otherwise `null`.
 
 ## A complete example
 
@@ -363,8 +469,13 @@ What to notice:
   one models file and one migrations directory describe all of them.
 - `sqlalchemy` is the one library shown: every query goes through it. Utility packages are
   not on the map.
-- Billing has a route, a webhook, a module and a table in three bands, so those four nodes
-  share `"feature": "billing"` instead of being nested under one parent.
+- Every top-level node has an area. Billing has a route, a webhook, a module, a table and
+  Stripe across four bands, so they share `"feature": "billing"` instead of being nested
+  under one parent. `items-table` sets its own area (pantry); `plans-table` sets billing.
+  The areas are listed in the order a newcomer should meet them, with the shared
+  `platform` area last.
+- `database` is `shared`: every area's data lives in it, so a viewer does not draw every
+  edge into it.
 - `items-api` is a `contract`: the mobile app, in another repo, reads its responses.
 - `items` reads the items table (to count against the free-plan limit) and writes it, so
   it has one `reads-writes` edge.
@@ -404,8 +515,20 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   ],
   "features": [
     {
+      "id": "pantry",
+      "title": "Pantry"
+    },
+    {
       "id": "billing",
       "title": "Billing"
+    },
+    {
+      "id": "reminders",
+      "title": "Expiry reminders"
+    },
+    {
+      "id": "platform",
+      "title": "Platform"
     }
   ],
   "ignore": [
@@ -427,6 +550,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "surface",
   "band": "client",
   "parent": null,
+  "feature": "pantry",
   "order": 10,
   "summary": "The web app people use to track what is in their cupboards.",
   "description": "React app built with Vite. Talks to the API only through `web/src/api.ts`; no page calls `fetch` directly.",
@@ -456,6 +580,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "route",
   "band": "routes",
   "parent": null,
+  "feature": "pantry",
   "contract": true,
   "order": 10,
   "summary": "Adds, lists and removes pantry items.",
@@ -550,6 +675,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "module",
   "band": "domain",
   "parent": null,
+  "feature": "pantry",
   "order": 10,
   "summary": "The rules for pantry items: limits, expiry dates, photos.",
   "description": "Free accounts can keep 50 items. Photos are resized before upload.",
@@ -618,6 +744,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "job",
   "band": "domain",
   "parent": null,
+  "feature": "reminders",
   "order": 30,
   "summary": "Emails each person a list of food that expires this week.",
   "description": "Runs every morning at 07:00 UTC from the platform scheduler.",
@@ -652,6 +779,8 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "table",
   "band": "data",
   "parent": null,
+  "feature": "platform",
+  "shared": true,
   "order": 10,
   "summary": "Postgres: the models and their migrations.",
   "description": "SQLAlchemy models in `api/models.py`; Alembic migrations in `alembic/versions/`. Open it to see the tables.",
@@ -679,6 +808,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "table",
   "band": "data",
   "parent": "database",
+  "feature": "pantry",
   "order": 10,
   "summary": "One row per item in someone's pantry.",
   "description": "Owned by an account. `expires_on` is a date with no time zone.",
@@ -716,6 +846,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "store",
   "band": "data",
   "parent": null,
+  "feature": "pantry",
   "order": 20,
   "summary": "S3 bucket holding item photos.",
   "description": "Public-read. Object keys are random, not item ids.",
@@ -734,6 +865,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "library",
   "band": "data",
   "parent": null,
+  "feature": "platform",
   "order": 30,
   "summary": "The database library every query goes through.",
   "description": "Version 2 style (`select()`), async sessions.",
@@ -752,6 +884,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "service",
   "band": "external",
   "parent": null,
+  "feature": "billing",
   "order": 10,
   "summary": "Takes card payments and runs subscriptions.",
   "description": "Keys come from `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.",
@@ -770,6 +903,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "kind": "service",
   "band": "external",
   "parent": null,
+  "feature": "reminders",
   "order": 20,
   "summary": "Sends email.",
   "description": "Key from `POSTMARK_TOKEN`.",

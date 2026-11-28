@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Checks a repo's .logbook/map against its files. No dependencies.
 //
-//   node map-check.mjs [repo] [--ref <ref>] [--json]
+//   node map-check.mjs [repo] [--ref <ref>] [--with <path>]... [--json]
 //
 // Exit codes: 0 clean (info only), 1 errors, 2 drift and no errors,
 // 3 the check could not run (not a git repo, unknown ref, bad arguments).
@@ -12,23 +12,27 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkMap, exitCodeFor, selectMapFiles, MAP_ROOT } from "./map-rules.mjs";
+import { checkMap, checkStitch, mergeFindings, exitCodeFor, selectMapFiles, MAP_ROOT } from "./map-rules.mjs";
 
-const USAGE = `usage: node map-check.mjs [repo] [--ref <ref>] [--json]
+const USAGE = `usage: node map-check.mjs [repo] [--ref <ref>] [--with <path>]... [--json]
 
 Checks ${MAP_ROOT}/ in a git repo against the repo's files.
 
-  repo         path inside the repo (default: current directory)
-  --ref <ref>  check the map and files at a git ref (branch, tag, sha)
-               instead of the working tree; nothing is checked out
-  --json       print the full result as JSON
+  repo          path inside the repo (default: current directory)
+  --ref <ref>   check the map and files at a git ref (branch, tag, sha)
+                instead of the working tree; nothing is checked out
+  --with <path> also load the map of another repo (a checkout at <path>)
+                and check every "at" on edges to the service node naming
+                that repo; repeat for more repos. Those maps are read from
+                their working trees: --ref applies to this repo only.
+  --json        print the full result as JSON
 
 Exit codes: 0 clean, 1 errors, 2 drift only, 3 could not run.`;
 
 class CannotRun extends Error {}
 
 function parseArgs(argv) {
-  const opts = { repo: ".", ref: null, json: false, help: false };
+  const opts = { repo: ".", ref: null, with: [], json: false, help: false };
   let repoSeen = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -38,6 +42,10 @@ function parseArgs(argv) {
       if (i + 1 >= argv.length) throw new CannotRun("--ref needs a value");
       opts.ref = argv[++i];
     } else if (a.startsWith("--ref=")) opts.ref = a.slice("--ref=".length);
+    else if (a === "--with") {
+      if (i + 1 >= argv.length) throw new CannotRun("--with needs a path");
+      opts.with.push(argv[++i]);
+    } else if (a.startsWith("--with=")) opts.with.push(a.slice("--with=".length));
     else if (a.startsWith("-")) throw new CannotRun(`unknown option ${a}`);
     else if (repoSeen) throw new CannotRun(`unexpected argument ${a}`);
     else {
@@ -46,6 +54,7 @@ function parseArgs(argv) {
     }
   }
   if (opts.ref === "") throw new CannotRun("--ref needs a value");
+  if (opts.with.includes("")) throw new CannotRun("--with needs a path");
   return opts;
 }
 
@@ -81,6 +90,21 @@ function atRef(top, ref) {
   return { files, read: (path) => git(top, ["show", `${ref}:${path}`]) };
 }
 
+function toplevel(path) {
+  try {
+    return git(resolve(path), ["rev-parse", "--show-toplevel"]).trim();
+  } catch {
+    throw new CannotRun(`not a git repository: ${resolve(path)}`);
+  }
+}
+
+// Another repo's map for the stitched check, from its working tree.
+function loadOther(path) {
+  const input = gather(workingTree(toplevel(path)));
+  if (input.manifest === null && input.nodes.length === 0) throw new CannotRun(`--with ${path}: no map (${MAP_ROOT}/map.json does not exist there)`);
+  return { label: path, manifest: input.manifest, nodes: input.nodes };
+}
+
 function gather(tree) {
   const sel = selectMapFiles(tree.files);
   const base = (p) => p.slice(p.lastIndexOf("/") + 1);
@@ -113,14 +137,19 @@ function textReport(result, { ref }) {
     for (const f of list.slice(0, LIST_CAP)) lines.push(`  ${fmt(f)}`);
     if (list.length > LIST_CAP) lines.push(`  … and ${list.length - LIST_CAP} more (use --json for all)`);
   };
-  section("ERRORS", result.errors, (e) => `${e.file}  ${e.code}  ${e.message}`);
+  section("ERRORS", result.errors, (e) => `${e.file ?? "--with"}  ${e.code}  ${e.message}`);
   section("DRIFT", result.drift, (d) => {
     if (d.code === "unclaimed") return `unclaimed  ${d.path}`;
     if (d.code === "dead") return `dead       ${d.file}  "${d.pattern}" matches no file`;
+    if (d.code === "unknown-remote-node") return `remote     ${d.file}  ${d.message}`;
     return `step       ${d.file}  ${d.message}`;
   });
   section("INFO", result.info, (i) => `${i.code}  ${i.message}`);
-  lines.push("", coverage);
+  lines.push("");
+  if (result.areas && result.areas.missing > 0) {
+    lines.push(`areas: ${result.areas.missing} of ${result.areas.topLevel} top-level nodes have no area`);
+  }
+  lines.push(coverage);
   lines.push(`result: ${code === 0 ? "clean" : code === 1 ? "errors" : "drift"} (exit ${code})`);
   return lines.join("\n") + "\n";
 }
@@ -138,19 +167,18 @@ function main(argv) {
     return 0;
   }
   try {
-    let top;
-    try {
-      top = git(resolve(opts.repo), ["rev-parse", "--show-toplevel"]).trim();
-    } catch {
-      throw new CannotRun(`not a git repository: ${resolve(opts.repo)}`);
-    }
+    const top = toplevel(opts.repo);
     const tree = opts.ref === null ? workingTree(top) : atRef(top, opts.ref);
-    const result = checkMap(gather(tree));
+    const input = gather(tree);
+    const others = opts.with.map(loadOther);
+    let result = checkMap(input);
+    if (others.length > 0) result = mergeFindings(result, checkStitch(input, others, top));
     const code = exitCodeFor(result);
     if (opts.json) {
       const out = {
         repo: top,
         ref: opts.ref,
+        with: opts.with,
         exitCode: code,
         counts: { errors: result.errors.length, drift: result.drift.length, info: result.info.length },
         ...result,

@@ -23,6 +23,9 @@ export const LEVELS = ["info", "watch", "high"];
 export const LIBRARY_SERVICE_KINDS = ["library", "service"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+// `owner/name`, as a code host names a repo.
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const isRepo = (v) => typeof v === "string" && REPO_RE.test(v) && !v.split("/").some((p) => p === "." || p === "..");
 
 // ---------------------------------------------------------------------------
 // Globs
@@ -155,6 +158,7 @@ export function checkMap(input) {
   // ---- manifest -----------------------------------------------------------
   let bandIds = null; // null: unknown (manifest missing or broken), skip band checks
   let featureIds = null; // null: unknown, skip feature checks; no `features` key is an empty list
+  let areas = false; // the manifest has a valid `features` list, so every top-level node needs an area
   let ignore = [];
   if (input.manifest === null) {
     err("missing-manifest", "map.json", `no ${MAP_ROOT}/map.json`);
@@ -167,6 +171,7 @@ export function checkMap(input) {
           if (m.version !== 1) err("unsupported-version", "map.json", `version ${JSON.stringify(m.version)} is not supported (expected 1)`, { key: "version" });
         }
         if (v.has(m, "title")) v.nonEmptyString(m.title, "title");
+        if ("repo" in m) v.repo(m.repo, "repo");
         if (v.has(m, "bands") && v.array(m.bands, "bands")) {
           bandIds = new Set();
           m.bands.forEach((b, i) => {
@@ -186,6 +191,7 @@ export function checkMap(input) {
           featureIds = new Set();
         } else if (v.array(m.features, "features")) {
           featureIds = new Set();
+          areas = true;
           m.features.forEach((f, i) => {
             const k = `features[${i}]`;
             if (!v.object(f, k)) return;
@@ -262,7 +268,15 @@ export function checkMap(input) {
     if (v.has(n, "parent") && n.parent !== null && v.nonEmptyString(n.parent, "parent")) parent = n.parent;
     let feature = null;
     if ("feature" in n && v.id(n.feature, "feature")) feature = n.feature;
-    if ("contract" in n && typeof n.contract !== "boolean") v.bad("contract", "must be true or false");
+    if ("contract" in n) v.boolean(n.contract, "contract");
+    if ("shared" in n) v.boolean(n.shared, "shared");
+    const hasRepo = "repo" in n;
+    if (hasRepo) {
+      v.repo(n.repo, "repo");
+      if (kind !== null && kind !== "service") {
+        err("misplaced-key", file, `repo is only for service nodes (this one is a ${kind}): it names the other repo a service is`, { key: "repo" });
+      }
+    }
     if (v.has(n, "order") && !(typeof n.order === "number" && Number.isFinite(n.order))) {
       err("invalid-value", file, "order must be a number", { key: "order" });
     }
@@ -283,8 +297,9 @@ export function checkMap(input) {
         if (!v.object(u, k)) return;
         const toOk = v.has(u, "to", k) && v.nonEmptyString(u.to, `${k}.to`);
         if (v.has(u, "how", k)) v.oneOf(u.how, HOWS, `${k}.how`);
+        if ("at" in u) v.id(u.at, `${k}.at`);
         if ("note" in u) v.string(u.note, `${k}.note`);
-        if (toOk) uses.push({ to: u.to, key: `${k}.to` });
+        if (toOk) uses.push({ to: u.to, key: `${k}.to`, atKey: "at" in u ? `${k}.at` : null });
       });
     }
     if (v.has(n, "risks") && v.array(n.risks, "risks")) {
@@ -295,7 +310,7 @@ export function checkMap(input) {
         if (v.has(r, "note", k)) v.nonEmptyString(r.note, `${k}.note`);
       });
     }
-    nodes.set(id, { id, file, kind, band, parent, feature, paths, uses });
+    nodes.set(id, { id, file, kind, band, parent, feature, hasFeature: "feature" in n, hasRepo, paths, uses });
   }
 
   // ---- node references, nesting, limits -----------------------------------
@@ -320,11 +335,24 @@ export function checkMap(input) {
       }
     }
     for (const u of n.uses) {
-      if (!knownIds.has(u.to)) err("unknown-node", n.file, `uses "${u.to}", which is not a node`, { key: u.key, id: u.to });
+      if (!knownIds.has(u.to)) {
+        err("unknown-node", n.file, `uses "${u.to}", which is not a node`, { key: u.key, id: u.to });
+        continue;
+      }
+      const target = nodes.get(u.to);
+      if (u.atKey !== null && target !== undefined && target.kind !== null && !(target.kind === "service" && target.hasRepo)) {
+        err("misplaced-key", n.file, `at is only for an edge to a service node with a repo; "${u.to}" is not one`, { key: u.atKey, id: u.to });
+      }
+    }
+  }
+  const topLevelAll = [...nodes.values()].filter((n) => n.parent === null);
+  if (areas) {
+    for (const n of topLevelAll) {
+      if (!n.hasFeature) info.push({ code: "no-area", file: n.file, node: n.id, message: `top-level node "${n.id}" has no feature, so it belongs to no area` });
     }
   }
 
-  const topLevel = [...nodes.values()].filter((n) => n.parent === null);
+  const topLevel = topLevelAll;
   const perBand = new Map();
   for (const n of topLevel) if (n.band !== null) perBand.set(n.band, (perBand.get(n.band) ?? 0) + 1);
   for (const [band, count] of [...perBand].sort((a, b) => compare(a[0], b[0]))) {
@@ -375,9 +403,12 @@ export function checkMap(input) {
       err("invalid-value", file, "a flow needs at least one step", { key: "steps" });
       continue;
     }
+    const visited = new Set(); // nodes the flow has started from or reached so far
     f.steps.forEach((s, i) => {
       const k = `steps[${i}]`;
       if (!v.object(s, k)) return;
+      let meanwhile = false;
+      if ("meanwhile" in s && v.boolean(s.meanwhile, `${k}.meanwhile`)) meanwhile = s.meanwhile;
       let from;
       let to;
       if (v.has(s, "from", k)) {
@@ -399,6 +430,17 @@ export function checkMap(input) {
       // An end that names a broken (unparsed) node is not drift: its edges are unknown.
       if (ends && from !== null && nodes.has(from) && nodes.has(to) && !hasEdge(from, to)) {
         drift.push({ code: "unmatched-step", file, flow: id, step: i, from, to, message: `step ${i + 1} ${from} → ${to} follows no edge in uses` });
+      }
+      // A step continues when it starts where the flow already is: the last
+      // step's end, or a node it passed earlier (a call returning to its
+      // caller). Anything else starts somewhere new and should say so.
+      if (ends && i > 0 && !meanwhile && (from === null || !visited.has(from))) {
+        const where = from === null ? "the actor again" : `"${from}"`;
+        info.push({ code: "flow-jump", file, flow: id, step: i, from, message: `step ${i + 1} starts at ${where}, where the flow has not been; mark it meanwhile if that is deliberate` });
+      }
+      if (ends) {
+        if (from !== null) visited.add(from);
+        visited.add(to);
       }
     });
   }
@@ -454,6 +496,100 @@ export function checkMap(input) {
     drift: sortFindings(drift),
     info: sortFindings(info),
     coverage: { claimed, total, percent },
+    areas: areas ? { topLevel: topLevelAll.length, missing: topLevelAll.filter((n) => !n.hasFeature).length } : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The stitched check: this repo's map against other repos' maps
+//
+// `primary` is checkMap's input for this repo (its file list is not needed).
+// `others` are the loaded maps of other repos, each { label, manifest, nodes }
+// with the same text shapes; `label` is how the caller names it (the path
+// given to --with). Returns { errors, drift, info } to fold into checkMap's
+// result with mergeFindings.
+
+export function checkStitch(primary, others, primaryLabel = "this repo") {
+  const errors = [];
+  const drift = [];
+  const info = [];
+  const parseOr = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  };
+  const repoOf = (text) => {
+    const m = text === null ? undefined : parseOr(text);
+    return isObject(m) && isRepo(m.repo) ? m.repo : null;
+  };
+
+  // Which repo each loaded map is. One map per repo, the primary included.
+  const primaryRepo = repoOf(primary.manifest);
+  const byRepo = new Map(); // repo -> [{ label, ids }]
+  if (primaryRepo !== null) byRepo.set(primaryRepo, [{ label: primaryLabel, ids: null }]);
+  for (const o of [...others].sort((a, b) => compare(a.label, b.label))) {
+    const repo = repoOf(o.manifest);
+    if (repo === null) {
+      info.push({ code: "unnamed-map", map: o.label, message: `the map at ${o.label} names no repo in its map.json, so no service can point at it` });
+      continue;
+    }
+    // Every id a node of that map has, or would have by its file name.
+    const ids = new Set();
+    for (const { name, text } of o.nodes) {
+      ids.add(name.replace(/\.json$/, ""));
+      const n = parseOr(text);
+      if (isObject(n) && isString(n.id)) ids.add(n.id);
+    }
+    if (!byRepo.has(repo)) byRepo.set(repo, []);
+    byRepo.get(repo).push({ label: o.label, ids });
+  }
+  const loaded = new Map(); // repo -> ids, for repos loaded exactly once (and not the primary)
+  for (const [repo, maps] of [...byRepo].sort((a, b) => compare(a[0], b[0]))) {
+    if (maps.length > 1) {
+      const labels = maps.map((x) => x.label);
+      errors.push({ code: "duplicate-repo", repo, maps: labels, message: `${labels.join(" and ")} are all maps of ${repo}` });
+    } else if (maps[0].ids !== null) {
+      loaded.set(repo, maps[0].ids);
+    }
+  }
+
+  // This repo's service nodes that name another repo, and the edges into them.
+  const parsed = [...primary.nodes]
+    .sort((a, b) => compare(a.name, b.name))
+    .map(({ name, text }) => ({ file: `nodes/${name}`, n: parseOr(text) }))
+    .filter(({ n }) => isObject(n) && isString(n.id));
+  const services = new Map(); // id -> { repo, file }
+  for (const { file, n } of parsed) {
+    if (n.kind === "service" && isRepo(n.repo) && !services.has(n.id)) services.set(n.id, { repo: n.repo, file });
+  }
+  for (const [id, s] of [...services].sort((a, b) => compare(a[0], b[0]))) {
+    if (!byRepo.has(s.repo)) {
+      info.push({ code: "repo-not-loaded", file: s.file, node: id, repo: s.repo, message: `"${id}" is ${s.repo}, whose map was not loaded (add --with <path to its checkout>)` });
+    }
+  }
+  for (const { file, n } of parsed) {
+    if (!Array.isArray(n.uses)) continue;
+    n.uses.forEach((u, i) => {
+      if (!isObject(u) || !isString(u.at) || !services.has(u.to)) return;
+      const { repo } = services.get(u.to);
+      const ids = loaded.get(repo);
+      if (ids !== undefined && !ids.has(u.at)) {
+        drift.push({ code: "unknown-remote-node", file, key: `uses[${i}].at`, node: u.to, id: u.at, repo, message: `at "${u.at}" is not a node in ${repo}'s map` });
+      }
+    });
+  }
+  return { errors: sortFindings(errors), drift: sortFindings(drift), info: sortFindings(info) };
+}
+
+// Fold extra findings (from checkStitch) into a checkMap result.
+export function mergeFindings(result, extra) {
+  return {
+    ...result,
+    errors: sortFindings([...result.errors, ...extra.errors]),
+    drift: sortFindings([...result.drift, ...extra.drift]),
+    info: sortFindings([...result.info, ...extra.info]),
   };
 }
 
@@ -501,6 +637,12 @@ class Validator {
   }
   nonEmptyString(v, key) {
     return (isString(v) && v.length > 0) || this.bad(key, "must be a non-empty string");
+  }
+  boolean(v, key) {
+    return typeof v === "boolean" || this.bad(key, "must be true or false");
+  }
+  repo(v, key) {
+    return isRepo(v) || this.bad(key, "must be a repo as owner/name");
   }
   id(v, key) {
     return (isString(v) && ID_RE.test(v)) || this.bad(key, "must be lowercase kebab-case (a-z, 0-9, single hyphens)");
