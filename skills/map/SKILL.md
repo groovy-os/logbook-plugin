@@ -52,8 +52,17 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
 - **Repo root and worktree.** `pwd && git rev-parse --show-toplevel`. If you are in a git
   worktree, every path you write starts with that root — never edit another checkout
   (the same guard `logbook:build` follows).
-- **Base branch.** `git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||'`;
-  if unset, the plugin's `baseBranch` setting (default `main`). Say which you used.
+- **Base branch.** `git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||'`.
+  If `origin/HEAD` is not set (common in worktrees and fresh clones), ask the remote:
+  `git ls-remote --symref origin HEAD` prints `ref: refs/heads/<default>	HEAD`. Only if
+  that fails, the plugin's `baseBranch` setting (default `main`). Say which you used.
+- **This repo's name.** `git remote get-url origin`, reduced to `owner/name`
+  (`https://github.com/acme/pantry.git` → `acme/pantry`). `init` always writes it as
+  `repo` in `map.json`.
+- **Commit convention.** Read `git log -20 --format=%s` and the repo's `CLAUDE.md` /
+  `AGENTS.md` / `CONTRIBUTING`. Map commits follow that convention
+  (`docs(map): …` in a conventional-commits repo); `map: …` is the default only when the
+  repo has none.
 - **The map on the base branch changes only through review.** If you are on the base
   branch, do not commit the map there. Work in a new worktree on a new branch cut from the
   remote tip:
@@ -122,7 +131,15 @@ by opening one example of each.
 | **Stores** | Non-table state | Redis / KV, blob and object storage (S3, R2, Vercel Blob, GCS), queues, search indexes, caches — from SDK imports, env names and `docker-compose` services. |
 | **Outside services** | What it calls | Env examples (`.env.example`, `.env.sample`, config schemas) — names like `STRIPE_*`, `CLERK_*`, `RESEND_*`, `OPENAI_*`; SDK packages in the manifest; HTTP base URLs in config; `docker-compose` and infra-as-code. One node per service the code actually calls. |
 | **Outside clients** | What calls it | Routes whose only callers live elsewhere: an API for a native or desktop app, a runner or agent that polls for work, another service, a CLI. Look for token or API-key auth that is not the browser session, CORS rules, versioned paths, and docs or comments naming the caller. |
+| **Run-time data** | Files the code loads | Prompt bundles, catalogs, reference tables, markdown or YAML read with `open()`, `readFileSync`, `importlib.resources`, `fs.readdir`, bundler `?raw` imports. These are `data` nodes, not prose to ignore. |
 | **Libraries worth showing** | The few that shape it | The dependency list, filtered hard (below). |
+
+**Python services** hide their shape in a few places worth checking first: entry points in
+`pyproject.toml` (`[project.scripts]`, `[tool.poetry.scripts]`) and the ASGI/WSGI app
+object; routers spread across files and joined with `include_router` or blueprints;
+**import-time checks** — module-level code that reads env vars, loads models or raises,
+so a missing setting stops the whole service at boot (a risk worth writing down); and
+Pydantic models, which are usually the real request and response contract.
 
 **Which libraries earn a node.** Usually two to five. Show a library when at least one is
 true: most of the code is shaped by it (the web framework, the ORM); replacing it would be
@@ -138,6 +155,15 @@ them only when they do not fit: a CLI or library has no client; a mobile app mig
 `screens`, `state`, `sync`, `storage`, `external`. 3 to 7 bands. They are hard to change
 later, so decide now.
 
+A **service with no client** (an API, a worker, a model service) fits a headless set:
+`entry` (routes, CLI commands, queue consumers — where work arrives), `logic` (what it
+does), `plumbing` (clients, config, auth, queues, the code that holds it together),
+`data` (tables, stores, run-time data files) and `outside` (services and libraries).
+**Scripts and tooling**: a script that operates the running system (a backfill, a
+migration, an admin command) belongs to the node it acts on. Developer tooling — eval
+harnesses, codegen, local helpers — gets a `tooling` band at the right when it is a real
+part of how the team works, and is ignored when it is only repo upkeep.
+
 Then the **areas** — `map.json`'s `features`. Bands cut the system by layer; areas cut it
 the way people talk about the product, and the viewer's Areas view draws each one as a
 region. **Every top-level node gets an area** (`feature`); a child inherits its parent's
@@ -149,6 +175,11 @@ unless it sets its own.
 - **One shared area** ("Platform") for the hubs and framework pieces every area leans on:
   the data layer, auth plumbing, the framework, the database parent. Do not let it become
   a dumping ground: a node that clearly serves one area goes in that area.
+- **Check the balance** once the nodes are chosen (step 5). An area with no top-level node
+  of its own, or one area holding more than about a third of all top-level nodes, means
+  the node level is off: merge the empty area into its neighbour or promote one of its
+  children; split the crowded area's nodes into finer parts, or the area into two. As a
+  rule of thumb each area has 2 to 8 top-level nodes.
 - **Order matters**: the order of `features` is the order regions are drawn in. Put first
   the areas a newcomer should meet first — usually the thing the product exists for — and
   the shared area last.
@@ -192,7 +223,7 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
   path, a non-session token, a published schema) and still write the `high` risk that
   says what breaks.
 - A good first map has **15 to 30 top-level nodes**, plus its libraries and services. The
-  hard limits are 12 top-level per band; 40 top-level overall, not counting `library` and
+  hard limits are 12 top-level per band; 60 top-level overall, not counting `library` and
   `service` nodes, which have their own limit of 20; 12 children per parent.
 - **Staying within the limits** — in this order: group siblings into one node with a
   broader glob; move the detail into the description; make a parent with children. Never
@@ -209,10 +240,20 @@ another repo's nodes into this map.
 - The other repo is one `service` node here, with `repo` set to its `owner/name`, and edges
   to it from the nodes that call it (over HTTP, a queue, an event feed).
 - Put `at` on those edges — the id of the node in the other repo's map where the call lands
-  — only when that map exists and you can read it: the user gives you a sibling checkout
-  path (`../brain`), you read its `.logbook/map/`, and you take the id from there. Then run
-  the check with `--with <that path>` to confirm every `at` resolves. Otherwise leave `at`
-  off; never guess an id in a map you have not read.
+  — only when that map exists and you can read it. The user gives you a sibling checkout
+  path (`../brain`); read it **at its remote default branch**, never from its working
+  tree, which may be on someone's feature branch or weeks stale:
+  `git -C ../brain fetch origin`, find its default branch as in Step 0, then
+  `git -C ../brain show origin/<default>:.logbook/map/nodes/<id>.json` (and `ls-tree` to
+  list them). Take the ids from there. One node may land in several places: one edge per
+  landing, each with its own `at`. An outside client's own edges (the service node's
+  `uses`, pointing at routes here) may carry `at` too: there it names where the call
+  comes from in the client's repo.
+- Then run the check with `--with <that path>` to confirm every `at` resolves, and read its
+  `one-sided-link` findings: the same call should be drawn in both maps. `--with` reads the
+  sibling's working tree, so run it only when that checkout is on its default branch and
+  up to date (`git -C ../brain status -sb`). Otherwise leave `at` off; never guess an id in
+  a map you have not read.
 - Set `repo` only on a service that is another repo of the same product (your own runner,
   your own backend), and only with a name you verified (a remote, a README, a package
   name). Stripe is a service with no `repo`.
@@ -225,7 +266,16 @@ another repo's nodes into this map.
 - **Tests go with the code they test** when they sit beside it. A separate end-to-end suite
   either joins the node it mostly exercises or is ignored — decide once, say which in the
   report.
-- **Ignore what is not architecture**: prose (`**/*.md`, `docs/**`), lockfiles, build
+- **A mirrored test tree** (`tests/` repeating the layout of `src/`): **ignore it** when
+  tests are excluded from what ships and the tree mirrors the source, so the source node
+  already says where each test belongs. Otherwise **claim it per subfolder** on the node it
+  tests (`tests/billing/` on `billing`). Never claim the whole tree on one node.
+- **Markdown is not always prose.** Do not ignore `**/*.md` blindly: prompts, playbooks and
+  guides are often read by the code at run time. Search for loads first (`grep -rn "\.md"`
+  in the source, plus the loaders in step 3's run-time data row). Markdown that code reads
+  is a `data` node; prose is ignored **by location** (`docs/**`, `README.md`,
+  `CHANGELOG.md`, `**/README.md`).
+- **Ignore what is not architecture**: prose (by location, above), lockfiles, build
   output, vendored code, static assets, editor and CI config, `.env.example`, repo tooling
   config.
 - **Generated files that are committed and ship belong to the node that generates them**
@@ -253,6 +303,10 @@ another repo's nodes into this map.
   `emits` (publishes an event, enqueues a job, sends a webhook), `imports` (built on a
   library). A node that both reads and writes the same table gets **one** `reads-writes`
   edge, never a `reads` and a `writes` pair.
+- **`contract: true` on an edge** when this node depends on the exact shape of what it
+  points at — it parses a third-party payload, keeps a recorded copy of another
+  service's catalog, or pins a bundle. It is the mirror of the node `contract` (others
+  depend on our shape). Both can be true on the same pair.
 - Point at the most specific node that is true: `items-table`, not `database`. The viewer
   rolls it up while the parent is closed.
 - Leave out edges everything has (every node logs; every route uses the auth helper — show
@@ -272,10 +326,15 @@ The reader may be a founder, a designer or an operator. Write every `summary`,
   before changing it — the rule that is not obvious, the source of truth, the limit. Code
   names in backticks, sparingly.
 - **`risks`** — only with evidence you found, each saying **what would go wrong** in plain
-  words.
-  - `high`: breaking it hurts people, money or data, or breaks a contract others depend on
-    (public API or webhook shapes, MCP tool responses, auth and tenancy checks, payments,
-    migrations that run on deploy).
+  words, each with an `id`: a short kebab-case slug of what it is about
+  (`paid-but-free`, `unbounded-inbox-read`), unique within the node and never reused for a
+  different risk there. Backlog items refer to risks by `node/id`. Grade tightly — a map
+  where everything is high marks nothing (the check flags more than a quarter `high`):
+  - `high`: only for **data loss or data exposed across tenants, money lost, an outage,
+    or a silent failure of something people rely on** — and only when it is a live
+    possibility in the code today, not "would be bad if someone broke it". A public
+    contract is not high by itself: mark the node `contract: true` and grade the risk by
+    what breaking it would cost.
   - `watch`: a bottleneck or fragile spot — unbounded or per-row queries, rate limits of an
     outside service, a hand-kept copy of someone else's data, missing idempotency, a
     `TODO` / `FIXME` with real substance, a file every change touches.
@@ -328,7 +387,8 @@ the person comes back for a second action, an outside system calls in — mark t
 3. Read it back as a newcomer: just `map.json` and the top-level summaries. Do they tell
    the story of the system? Are its riskiest places marked? Would you know where a "change
    how billing works" feature lands?
-4. Commit: `git add .logbook/map && git commit -m "map: first map of <repo>"`. Push or open
+4. Commit: `git add .logbook/map`, then commit in the repo's convention (Step 0), e.g.
+   `map: first map of <repo>` or `docs(map): first architecture map of <repo>`. Push or open
    a pull request only when the user asks.
 5. Report: bands; areas, in order, and which nodes you marked `shared`; node count (top-level and children); the flows; the high risks; coverage;
    what you chose to ignore and why; anything you were unsure of.
@@ -366,20 +426,32 @@ stands:
 You are mapping one area of <repo> at <repo root> for an architecture map. Read only;
 do not create, edit or delete any file. Return one structured report at the end.
 
-YOUR AREA: <globs, e.g. app/api/**, lib/billing/>. Read every file in it. You may open
-files outside it only to confirm an edge.
+YOUR AREA: <globs, e.g. app/api/**, lib/billing/>. Read IN FULL: entry points (routes,
+handlers, commands, consumers), every place that writes data, auth and tenancy checks,
+and every call to an outside system. For the rest, open enough to place each file and
+list it. You may open files outside your area only to confirm an edge.
+
+NODE BUDGET: the whole map has at most <N> top-level nodes; your share is about <n>.
+Propose that many or fewer; fold smaller parts into children or descriptions.
+
+ASK OF EVERY PART, and report what you find with file:line: which models or paid APIs it
+calls and what drives the cost; timeouts and retries; queues, schedules and background
+work; and silent failures — errors caught and dropped, fallbacks that hide a broken
+dependency, work that stops without anyone being told.
 
 THE MAP'S VOCABULARY
 - Bands (columns, left to right): <band ids and titles>.
 - Kinds: surface (screens, UI), route (HTTP or RPC entry points), module (domain
   logic), job (cron, queue worker, webhook handler), table, store (blob, cache, queue),
-  library (a dependency that shapes the code), service (an outside system, or an outside
-  client that calls this app).
+  data (committed files the code loads at run time: prompts, catalogs, reference
+  tables), library (a dependency that shapes the code), service (an outside system, or
+  an outside client that calls this app).
 - Edge verbs (how): calls, reads, writes, reads-writes (one edge when a part both reads
   and writes the same table or store), renders, emits, imports.
-- Risk levels: high (breaking it hurts people, money or data, or breaks a shape outside
-  callers depend on), watch (a bottleneck or fragile spot), info (a restriction worth
-  knowing).
+- Risk levels: high ONLY for data loss or data exposed across tenants, money lost, an
+  outage, or a silent failure of something people rely on; watch (a bottleneck or
+  fragile spot that could become one of those); info (a restriction worth knowing).
+  Propose levels; the director decides them.
 
 PROPOSE NODES. A node is a part a new person would need to know exists. A child is a
 piece of one node that a change would target on its own; a child is always in its
@@ -417,6 +489,12 @@ but open the cited `file:line` for every `high` risk and for every edge a flow w
 including edges a worker proposed that you will use in a flow. Drop or correct anything
 the code does not show. Spot-check a few other claims per worker; if one is wrong, re-check
 that worker's report more widely.
+
+**Re-grade every risk level yourself.** Workers see one area and grade up. Hold each
+proposed risk to step 8's definitions: `high` only for data loss or cross-tenant
+exposure, lost money, an outage, or a silent failure people rely on; everything fragile
+but not there today is `watch`; restrictions are `info`. Expect to lower most proposed
+`high`s.
 
 ## `refresh`
 
@@ -465,7 +543,9 @@ diff, and ask:
 - a dependency added or removed → edges (a node that now both reads and writes a table
   turns its `reads` or `writes` edge into one `reads-writes`);
 - behaviour changed → `description` (and `summary` only if what the part is *for* changed);
-- a new contract, limit or bottleneck → a risk; a risk fixed → remove or lower it;
+- a new contract, limit or bottleneck → a risk with a new `id`; a risk fixed → remove or
+  lower it (a reworded risk keeps its `id`; a removed one's `id` is not reused on that
+  node);
 - a hop added or removed on a flow's path → that flow's steps, labels and `carries`;
 - a new outside service (new env name, new SDK), or a new outside client calling the
   routes → a `service` node; a new table or migration → a table node or child;
@@ -494,7 +574,8 @@ diff, and ask:
 
 Re-run the check until it exits `0`. If something cannot honestly be resolved (a file mid-
 move on another branch), leave it, and say so. Commit only the map:
-`git add .logbook/map && git commit -m "map: <what changed>"`. Report nodes added, changed
+`git add .logbook/map`, then commit in the repo's convention (Step 0), e.g.
+`map: <what changed>`. Report nodes added, changed
 and retired; edges and risks that changed; flows touched; drift fixed; coverage before and
 after.
 
