@@ -73,7 +73,9 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
 ## `check`
 
 1. Run the check. For a ref, fetch first: `git fetch origin <base>`, then
-   `--ref origin/<base>`. Use `--json` when you will act on the result.
+   `--ref origin/<base>`. Use `--json` when you will act on the result. When the map
+   points at other repos (`service` nodes with `repo`) and the user has given you their
+   checkouts, add `--with <path>` for each; those maps are read from their working trees.
 2. Report in a few lines: the result (clean / drift / errors), coverage, and the findings —
    errors as the check words them; unclaimed files grouped by directory when there are
    many; dead paths with their node; unmatched flow steps with their flow. Info only when it
@@ -129,12 +131,27 @@ licence terms, a known bottleneck). Never utilities — validation, date, class-
 or test libraries — however many files import them. Put a library in the band of the layer
 it serves (an ORM in data, a UI framework in client) or in the outside band.
 
-### 4. Choose the bands
+### 4. Choose the bands and the areas
 
 Start from the default five — `client`, `routes`, `domain`, `data`, `external` — and change
 them only when they do not fit: a CLI or library has no client; a mobile app might use
 `screens`, `state`, `sync`, `storage`, `external`. 3 to 7 bands. They are hard to change
 later, so decide now.
+
+Then the **areas** — `map.json`'s `features`. Bands cut the system by layer; areas cut it
+the way people talk about the product, and the viewer's Areas view draws each one as a
+region. **Every top-level node gets an area** (`feature`); a child inherits its parent's
+unless it sets its own.
+
+- **7 to 12 areas**, named the way people on the team talk about the product — "Billing",
+  "Sign-in and teams", "Autopilot", "The board" — not after directories or layers. Listen
+  for the words in the repo's guides, docs and log titles.
+- **One shared area** ("Platform") for the hubs and framework pieces every area leans on:
+  the data layer, auth plumbing, the framework, the database parent. Do not let it become
+  a dumping ground: a node that clearly serves one area goes in that area.
+- **Order matters**: the order of `features` is the order regions are drawn in. Put first
+  the areas a newcomer should meet first — usually the thing the product exists for — and
+  the shared area last.
 
 ### 5. Choose the nodes: top level versus children
 
@@ -159,10 +176,15 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
   and the important tables its children (up to 12); name the rest in its description.
   One child may stand for a group of closely related tables (`board_columns` and
   `board_labels` as "Board config"); name every table it covers in its description.
-- **`feature`**: when a part a person would name ("Billing", "Autopilot") has nodes in
-  more than one band, list it once in `map.json`'s `features` and set `feature` on each of
-  its nodes. Only for features that genuinely span bands; a part that lives in one node
-  needs no feature.
+- **`feature`** (the area, step 4) on every top-level node. An outside service goes in the
+  area that uses it (Stripe in Billing); one used everywhere goes in the shared area. A
+  child sets its own `feature` only when it belongs elsewhere than its parent (a table
+  under "Database" that is Billing's).
+- **`shared: true`** for a hub that many areas depend on — sign-in and tenancy, the data
+  layer everything queries through, the framework. The viewer stops drawing every edge to
+  it and shows a chip instead. A useful test: it is used from four or more other areas.
+  Not for something important to one area; and a node is not shared just because it is
+  big.
 - **`contract: true`**: when callers outside the repo depend on the node's exact shape —
   a public API, MCP tool replies, an API a native app or runner calls, webhooks the app
   sends to others. Not for routes only this repo's own screens call: those change with
@@ -179,6 +201,21 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
   part first.
 - `id`: short, kebab-case, named for what the part *is* (`billing`, `items-table`,
   `stripe-webhook`), not for a file. Ids are permanent.
+
+**Products made of several repos.** Map each repo on its own, in its own repo; never copy
+another repo's nodes into this map.
+
+- Set `repo` in `map.json` to this repo's `owner/name` (from `git remote get-url origin`).
+- The other repo is one `service` node here, with `repo` set to its `owner/name`, and edges
+  to it from the nodes that call it (over HTTP, a queue, an event feed).
+- Put `at` on those edges — the id of the node in the other repo's map where the call lands
+  — only when that map exists and you can read it: the user gives you a sibling checkout
+  path (`../brain`), you read its `.logbook/map/`, and you take the id from there. Then run
+  the check with `--with <that path>` to confirm every `at` resolves. Otherwise leave `at`
+  off; never guess an id in a map you have not read.
+- Set `repo` only on a service that is another repo of the same product (your own runner,
+  your own backend), and only with a name you verified (a remote, a README, a package
+  name). Stripe is a service with no `repo`.
 
 ### 6. Claim the files
 
@@ -257,6 +294,13 @@ cross an edge in `uses`, in either direction. If a real step has no edge, the ma
 that edge — add it. `label` says what happens in plain words ("check the free-plan limit",
 not "validateQuota()"); `carries` says what data moves.
 
+The viewer plays a flow as a token moving from step to step, so **each step should start
+where the flow already is**: where the last step ended, or at a node it passed earlier (a
+caller making its next call). Most jumps are careless: a step written from the far end of
+its edge, or a hop left out between two steps — fix those. When the walk really does start somewhere new — the runner picks the work up later,
+the person comes back for a second action, an outside system calls in — mark that step
+`"meanwhile": true`. The check reports an unmarked jump as info (`flow-jump`).
+
 ### 10. Write, check, read it back
 
 1. **Write the files from a small script, not by hand.** Build each manifest, node and
@@ -286,7 +330,7 @@ not "validateQuota()"); `carries` says what data moves.
    how billing works" feature lands?
 4. Commit: `git add .logbook/map && git commit -m "map: first map of <repo>"`. Push or open
    a pull request only when the user asks.
-5. Report: bands; node count (top-level and children); the flows; the high risks; coverage;
+5. Report: bands; areas, in order, and which nodes you marked `shared`; node count (top-level and children); the flows; the high risks; coverage;
    what you chose to ignore and why; anything you were unsure of.
 
 ### Larger repos: readers fan out, one writer
@@ -341,7 +385,7 @@ PROPOSE NODES. A node is a part a new person would need to know exists. A child 
 piece of one node that a change would target on its own; a child is always in its
 parent's band. A part spanning bands is several nodes, one per band, that share a
 feature name. For each node give: proposed id (kebab-case, named for what it is), title,
-kind, band, parent (or none), feature (only if it spans bands), contract (true only if
+kind, band, parent (or none), area (one of: <area ids and titles>), contract (true only if
 callers outside this repo depend on its exact shape; say who), paths, a one-line
 summary of at most 80 characters in plain words with no file names, a description of
 one to four sentences, and risks.
@@ -425,8 +469,10 @@ diff, and ask:
 - a hop added or removed on a flow's path → that flow's steps, labels and `carries`;
 - a new outside service (new env name, new SDK), or a new outside client calling the
   routes → a `service` node; a new table or migration → a table node or child;
-- outside callers now depend on a node's shape → `contract: true`; a feature gained a
-  node in another band → `feature` on it.
+- outside callers now depend on a node's shape → `contract: true`; every new top-level node
+  gets an area (`feature`); a node many areas now depend on → `shared: true`;
+- an edge to another repo's service, when its map is checked out next to this one → `at`,
+  confirmed with `--with`.
 
 `history_for_files` on a node's paths, when available, shows why it is the way it is.
 
