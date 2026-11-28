@@ -144,7 +144,7 @@ function textReport(result, { ref }) {
     if (d.code === "unknown-remote-node") return `remote     ${d.file}  ${d.message}`;
     return `step       ${d.file}  ${d.message}`;
   });
-  section("INFO", result.info, (i) => `${i.code}  ${i.message}`);
+  section("INFO", result.info, (i) => `${i.code}  ${i.file ? `${i.file}  ` : ""}${i.message}`);
   lines.push("");
   if (result.areas && result.areas.missing > 0) {
     lines.push(`areas: ${result.areas.missing} of ${result.areas.topLevel} top-level nodes have no area`);

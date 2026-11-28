@@ -318,5 +318,6 @@ describe("command line", () => {
     const r = check([newRepo(m)]);
     assert.equal(r.code, 0);
     assert.match(r.stdout, /areas: 4 of 5 top-level nodes have no area/);
+    assert.match(r.stdout, /no-area\s+nodes\/stripe\.json/);
   });
 });
