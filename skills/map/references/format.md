@@ -28,8 +28,9 @@ element on its own line — each band, path, ignore glob, edge, risk and step �
 key of an object element on its own line too. Never put an array or object on one line,
 however short. This is what lets two pull requests that add different paths, edges or
 risks to the same node merge without a conflict. The check does not enforce layout, but
-write it this way every time (build the value, then serialise it; do not hand-align), and
-never reformat a file you are not otherwise changing.
+write it this way every time — build the value in a small script and let the script
+serialise it, rather than typing JSON by hand — and never reformat a file you are not
+otherwise changing.
 
 **Every key shown is required**, including `parent: null` and empty arrays, unless it is
 marked optional. The optional keys are `features` in the manifest, `feature` and
@@ -140,7 +141,7 @@ layer; a feature cuts it the other way. A viewer can light up or filter by featu
 |---|---|---|
 | `id` | string | Lowercase kebab-case (`a-z`, `0-9`, single hyphens). Equal to the file name without `.json`. Logs and other nodes refer to it, so never rename it casually and never reuse a retired one. |
 | `title` | string | The name a person would use. Free to change. |
-| `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `library` (a dependency worth showing), `service` (an outside system). A viewer draws an unknown kind as `module`; the check reports it as info. |
+| `kind` | string | One of `surface` (screens, UI), `route` (HTTP or RPC entry points), `module` (domain logic), `job` (cron, queue worker, webhook handler), `table`, `store` (blob storage, cache, queue), `library` (a dependency worth showing), `service` (an outside system the code calls, or an outside client that calls the code: a native app, a runner, another service). A viewer draws an unknown kind as `module`; the check reports it as info. |
 | `band` | string | A band `id` from `map.json`. |
 | `parent` | string or null | Another node's id, or `null` for a top-level node. Children are shown when someone opens the parent. **One level only**: a parent cannot itself have a parent. **A child sits in its parent's band**: its `band` must equal the parent's. |
 | `feature` | string | Optional. The id of a feature listed in `map.json`'s `features`. Set it on each top-level node that belongs to a feature spanning bands; a child may carry one too. One feature per node. |
@@ -159,6 +160,12 @@ is true (`items-table`, not `database`) — the drawing rolls it up for you.
 **Children and bands.** A child is drawn inside its parent, so it must be in the parent's
 band. A feature whose parts sit in different bands is not one parent with children
 scattered across bands: it is several top-level nodes, one per band, sharing a `feature`.
+One child may stand for a group of closely related tables; name every table it covers in
+its description.
+
+**Outside clients.** Something outside the repo that calls the app — a native app, a
+runner, another service — is a `service` node with `uses` edges to the routes it calls,
+so a flow can start from it.
 
 **Size limits**, so the picture stays readable:
 

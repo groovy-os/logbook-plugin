@@ -15,7 +15,7 @@ this skill writes it and keeps it true.
 
 A map that lies is worse than none. That is why the map ships with a **check** — a
 deterministic script, no model involved — and why every node, edge and risk you write must
-come from code you actually opened.
+come from code someone actually opened: you, or a worker who cites the `file:line`.
 
 ## Before you start
 
@@ -60,10 +60,13 @@ come from code you actually opened.
 
   ```bash
   git fetch origin <base>
-  git worktree add -b map/<init|refresh>-<yyyy-mm-dd> ../<repo>-map origin/<base>
+  git worktree add --no-track -b map/<init|refresh>-<yyyy-mm-dd> ../<repo>-map origin/<base>
   ```
 
-  On a feature branch, work where you are.
+  `--no-track` matters: without it the new branch tracks `origin/<base>`, and a bare
+  `git push` from it aims at the base branch. Push with an explicit
+  `git push -u origin map/<…>` when the time comes. On a feature branch, work where you
+  are.
 - **Commit only the map.** `git add .logbook/map` — never sweep unrelated changes in the
   working tree into a map commit.
 
@@ -97,8 +100,9 @@ git ls-files | grep -Ei '(^|/)(package\.json|pyproject\.toml|requirements[^/]*\.
 ```
 
 Read the repo's own guides — `README`, `CLAUDE.md` / `AGENTS.md`, any `ARCHITECTURE` or
-`docs/` overview. They often name the parts outright. Then decide: small enough to read
-yourself, or fan out (see **Larger repos** below).
+`docs/` overview. They often name the parts outright. Then decide: read it yourself, or fan
+out (see **Larger repos** below). Fan out when **either** threshold is met — more than 400
+files after ignores, **or** more than five distinct areas. One is enough.
 
 ### 3. Find the parts, in any stack
 
@@ -115,6 +119,7 @@ by opening one example of each.
 | **Jobs and webhooks** | Work nobody clicked | Cron config (`vercel.json` `crons`, `crontab`, Kubernetes `CronJob`, scheduled CI workflows, platform schedulers); queue workers (BullMQ, Sidekiq, Celery, RQ, Oban, Temporal, Inngest, trigger.dev); webhook handlers (routes named `webhook`, signature checks like `constructEvent`, `verifyWebhook`, `svix`, HMAC compares). |
 | **Stores** | Non-table state | Redis / KV, blob and object storage (S3, R2, Vercel Blob, GCS), queues, search indexes, caches — from SDK imports, env names and `docker-compose` services. |
 | **Outside services** | What it calls | Env examples (`.env.example`, `.env.sample`, config schemas) — names like `STRIPE_*`, `CLERK_*`, `RESEND_*`, `OPENAI_*`; SDK packages in the manifest; HTTP base URLs in config; `docker-compose` and infra-as-code. One node per service the code actually calls. |
+| **Outside clients** | What calls it | Routes whose only callers live elsewhere: an API for a native or desktop app, a runner or agent that polls for work, another service, a CLI. Look for token or API-key auth that is not the browser session, CORS rules, versioned paths, and docs or comments naming the caller. |
 | **Libraries worth showing** | The few that shape it | The dependency list, filtered hard (below). |
 
 **Which libraries earn a node.** Usually two to five. Show a library when at least one is
@@ -140,13 +145,33 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
 
 - Make a parent only when it has at least two children worth naming. Never nest to fit a
   limit by hiding things nobody will open.
+- **A child sits in its parent's band** — the check rejects anything else. A part that
+  spans bands (screens, routes, an engine and tables for one product feature) is not one
+  parent with children scattered across bands: it is several top-level nodes, one per
+  band, sharing a `feature` (below).
 - One node per outside service called and per store used.
+- **Outside clients get a node too.** A native app, a runner, another service or a CLI
+  that calls the app's routes is a `service` node (usually in the outside band) with
+  `uses` edges to the routes it calls, so a flow can start from it instead of from
+  nowhere.
 - Tables: with about six or fewer that matter, make each a top-level `table` node in the
   data band. With more, make a `database` parent that claims the schema and migrations,
   and the important tables its children (up to 12); name the rest in its description.
-- A good first map has **15 to 30 top-level nodes**. The hard limits are 12 top-level per
-  band; 40 top-level overall, not counting `library` and `service` nodes, which have their
-  own limit of 20; 12 children per parent.
+  One child may stand for a group of closely related tables (`board_columns` and
+  `board_labels` as "Board config"); name every table it covers in its description.
+- **`feature`**: when a part a person would name ("Billing", "Autopilot") has nodes in
+  more than one band, list it once in `map.json`'s `features` and set `feature` on each of
+  its nodes. Only for features that genuinely span bands; a part that lives in one node
+  needs no feature.
+- **`contract: true`**: when callers outside the repo depend on the node's exact shape —
+  a public API, MCP tool replies, an API a native app or runner calls, webhooks the app
+  sends to others. Not for routes only this repo's own screens call: those change with
+  their callers in one pull request. Set it from evidence (a second repo, a versioned
+  path, a non-session token, a published schema) and still write the `high` risk that
+  says what breaks.
+- A good first map has **15 to 30 top-level nodes**, plus its libraries and services. The
+  hard limits are 12 top-level per band; 40 top-level overall, not counting `library` and
+  `service` nodes, which have their own limit of 20; 12 children per parent.
 - **Staying within the limits** — in this order: group siblings into one node with a
   broader glob; move the detail into the description; make a parent with children. Never
   stay within a limit by leaving files unclaimed.
@@ -163,10 +188,20 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
 - **Tests go with the code they test** when they sit beside it. A separate end-to-end suite
   either joins the node it mostly exercises or is ignored — decide once, say which in the
   report.
-- **Ignore what is not architecture**: prose (`**/*.md`, `docs/**`), lockfiles, generated
+- **Ignore what is not architecture**: prose (`**/*.md`, `docs/**`), lockfiles, build
   output, vendored code, static assets, editor and CI config, `.env.example`, repo tooling
-  config. Config that changes behaviour belongs to its node instead (a crons file to the
-  job, a migration config to the database).
+  config.
+- **Generated files that are committed and ship belong to the node that generates them**
+  (a generated API client, a migration journal the app reads at runtime, generated
+  content a page renders). Only output that is not committed, or committed but never
+  shipped or read (a snapshot only the generator uses), goes in `ignore`.
+- **Deploy and runtime config and package manifests** (`vercel.json`, `Dockerfile`,
+  compose files, `Procfile`, `package.json`, `pyproject.toml`) get a stated home. Claim
+  each on the node whose behaviour it controls when one clearly exists: a cron schedule
+  belongs to the scheduled-jobs node, a build step that runs migrations to the database
+  node, a proxy or middleware config to the routes it guards. Otherwise list it in
+  `ignore`. A file that controls several nodes may be claimed by each — that is a
+  multi-claim, reported as info, not an error. Say in the report where each one went.
 - **Target: zero unclaimed.** A file that fits nowhere means a missing node or a file that
   should be ignored. Never make a "misc" or "other" node.
 - A file claimed by two nodes is reported as info. Fine for a genuinely shared file;
@@ -174,11 +209,13 @@ inside "Database", one screen inside "Settings", one tool family inside "MCP end
 
 ### 7. Draw the edges
 
-- Edges come from imports and calls you read, stored on the node that depends.
-- `how`: `calls` (invokes its functions, endpoints or SDK), `reads` / `writes` (data in a
-  table or store — both edges if both), `renders` (a surface shows another surface),
+- Edges come from imports and calls seen in code (by you, or cited by a worker), stored on
+  the node that depends.
+- `how`: `calls` (invokes its functions, endpoints or SDK), `reads` / `writes` /
+  `reads-writes` (data in a table or store), `renders` (a surface shows another surface),
   `emits` (publishes an event, enqueues a job, sends a webhook), `imports` (built on a
-  library).
+  library). A node that both reads and writes the same table gets **one** `reads-writes`
+  edge, never a `reads` and a `writes` pair.
 - Point at the most specific node that is true: `items-table`, not `database`. The viewer
   rolls it up while the parent is closed.
 - Leave out edges everything has (every node logs; every route uses the auth helper — show
@@ -222,9 +259,26 @@ not "validateQuota()"); `carries` says what data moves.
 
 ### 10. Write, check, read it back
 
-1. Write every file exactly as `references/format.md` lays it out: the value serialised
-   with `JSON.stringify(value, null, 2)` plus a trailing newline, keys in the documented
-   order, so every path, edge, risk and step sits on its own line.
+1. **Write the files from a small script, not by hand.** Build each manifest, node and
+   flow as a value with its keys in the documented order (`references/format.md`, "Key
+   order"), and let the script serialise it, so layout and order are exact every time:
+
+   ```js
+   // <scratch dir>/write-map.mjs — run from the repo root: node <scratch dir>/write-map.mjs
+   import { mkdirSync, writeFileSync } from "node:fs";
+   const root = ".logbook/map";
+   const write = (rel, value) => writeFileSync(`${root}/${rel}`, JSON.stringify(value, null, 2) + "\n");
+   mkdirSync(`${root}/nodes`, { recursive: true });
+   mkdirSync(`${root}/flows`, { recursive: true });
+   const nodes = [/* { id, title, kind, band, parent, order, summary, … } in key order */];
+   const flows = [/* { id, title, actor, steps } */];
+   write("map.json", { version: 1, title: "pantry", bands: [/* … */], ignore: [/* … */] });
+   for (const n of nodes) write(`nodes/${n.id}.json`, n);
+   for (const f of flows) write(`flows/${f.id}.json`, f);
+   ```
+
+   Keep the script outside the repo (your scratch directory), so it is never committed and
+   the check never reports it as unclaimed.
 2. Run the check. Fix and re-run until it exits `0`. If a size limit bites, regroup (step
    5) — do not delete coverage.
 3. Read it back as a newcomer: just `map.json` and the top-level summaries. Do they tell
@@ -237,8 +291,9 @@ not "validateQuota()"); `carries` says what data moves.
 
 ### Larger repos: readers fan out, one writer
 
-Above about 400 files after ignores, or more than about five distinct areas (apps or
-packages in a monorepo, top-level directories with separate purposes), split the reading.
+Split the reading when **either** threshold is met: more than 400 files after ignores,
+**or** more than five distinct areas (apps or packages in a monorepo, top-level
+directories with separate purposes). Meeting one is enough; you do not need both.
 
 **You are the DIRECTOR and the single writer** — workers read and return structured
 proposals; only you write files under `.logbook/map/`. Two agents writing node files is how
@@ -252,14 +307,72 @@ your harness exposes, and collapse tiers if it exposes only one.
 |---|---|---|
 | **Surveyor** | a fast, cheap model — mechanical retrieval, no judgement | The inventory: file counts by directory, manifests and dependency lists, env names from env examples, route and migration listings, cron and queue config. Returns lists, no opinions. Often one worker, or done inline. |
 | **Area reader** | a mid-tier coding model — reads code, confirms claims | One area per worker (an app, a package, a top-level directory, a domain). Reads the code and returns proposed nodes (title, kind, band, paths, summary, description), edges with the `file:line` that shows each, risks with evidence, and flow fragments that cross the area's edge. Read-only. |
-| **Director** | you, the orchestrator | Bands; the final node set and every id; the size limits; edges across areas; the flows; writing every file; the check. |
+| **Director** | you, the orchestrator | Bands; the final node set and every id; the size limits; edges across areas; the flows; verifying the evidence below; writing every file; the check. |
 
-Give each area reader the band ids, the kind and `how` lists, its area's globs, and the
-rules from steps 5 to 8 above (paste them — the worker has not read this skill). Ask it to
-describe edges that leave its area in words ("writes the `users` table", "calls the Stripe
-SDK"); you resolve them to ids. Worker ids are proposals; you choose the final ones.
-Dispatch the readers as parallel `Agent` calls in a single message, then write after they
-have all returned.
+Ask each area reader to describe edges that leave its area in words ("writes the `users`
+table", "calls the Stripe SDK"); you resolve them to ids. Worker ids are proposals; you
+choose the final ones. Dispatch the readers as parallel `Agent` calls in a single message,
+then write after they have all returned.
+
+**The area reader's brief.** The worker has not read this skill or the format, so give it
+everything it needs in the prompt. Fill in the angle brackets and send the rest as it
+stands:
+
+```text
+You are mapping one area of <repo> at <repo root> for an architecture map. Read only;
+do not create, edit or delete any file. Return one structured report at the end.
+
+YOUR AREA: <globs, e.g. app/api/**, lib/billing/>. Read every file in it. You may open
+files outside it only to confirm an edge.
+
+THE MAP'S VOCABULARY
+- Bands (columns, left to right): <band ids and titles>.
+- Kinds: surface (screens, UI), route (HTTP or RPC entry points), module (domain
+  logic), job (cron, queue worker, webhook handler), table, store (blob, cache, queue),
+  library (a dependency that shapes the code), service (an outside system, or an outside
+  client that calls this app).
+- Edge verbs (how): calls, reads, writes, reads-writes (one edge when a part both reads
+  and writes the same table or store), renders, emits, imports.
+- Risk levels: high (breaking it hurts people, money or data, or breaks a shape outside
+  callers depend on), watch (a bottleneck or fragile spot), info (a restriction worth
+  knowing).
+
+PROPOSE NODES. A node is a part a new person would need to know exists. A child is a
+piece of one node that a change would target on its own; a child is always in its
+parent's band. A part spanning bands is several nodes, one per band, that share a
+feature name. For each node give: proposed id (kebab-case, named for what it is), title,
+kind, band, parent (or none), feature (only if it spans bands), contract (true only if
+callers outside this repo depend on its exact shape; say who), paths, a one-line
+summary of at most 80 characters in plain words with no file names, a description of
+one to four sentences, and risks.
+
+PATHS are globs relative to the repo root. `*` matches within one path segment; `**`
+as a whole segment matches any number of segments, including none; a pattern ending in
+`/` matches everything under that directory. No other syntax: ? [ ] { } ! are literal.
+No leading `/`, no `.` or `..` segments. Prefer a directory (`lib/billing/`) to a list
+of its files. Tests beside the code go with that code. Committed generated files that
+ship go with the node that generates them. Deploy or runtime config and package
+manifests go with the node whose behaviour they control, or are listed as ignore.
+
+EVIDENCE. Every node, edge and risk comes with the file:line that shows it. No
+evidence, no claim. Do not guess at edges you did not see in code.
+
+EDGES that leave your area: describe the other end in words ("writes the users table",
+"called by the desktop app with a bearer token"), with file:line.
+
+FLOW FRAGMENTS: any request or job that enters or leaves your area, as an ordered list
+of hops, each with file:line.
+
+COVERAGE SELF-CHECK, last: run `git ls-files <your area globs>` and confirm every file
+is claimed by one of your proposed nodes or listed as ignore with a reason. Report the
+counts (files, claimed, ignored) and list any file you left unclaimed.
+```
+
+**Before writing, check the evidence yourself.** You do not need to have read every file,
+but open the cited `file:line` for every `high` risk and for every edge a flow will walk —
+including edges a worker proposed that you will use in a flow. Drop or correct anything
+the code does not show. Spot-check a few other claims per worker; if one is wrong, re-check
+that worker's report more widely.
 
 ## `refresh`
 
@@ -305,12 +418,15 @@ deleted.
 The check only knows files and ids. For every changed file, open its node or nodes and the
 diff, and ask:
 
-- a dependency added or removed → edges;
+- a dependency added or removed → edges (a node that now both reads and writes a table
+  turns its `reads` or `writes` edge into one `reads-writes`);
 - behaviour changed → `description` (and `summary` only if what the part is *for* changed);
 - a new contract, limit or bottleneck → a risk; a risk fixed → remove or lower it;
 - a hop added or removed on a flow's path → that flow's steps, labels and `carries`;
-- a new outside service (new env name, new SDK) → a `service` node; a new table or
-  migration → a table node or child.
+- a new outside service (new env name, new SDK), or a new outside client calling the
+  routes → a `service` node; a new table or migration → a table node or child;
+- outside callers now depend on a node's shape → `contract: true`; a feature gained a
+  node in another band → `feature` on it.
 
 `history_for_files` on a node's paths, when available, shows why it is the way it is.
 
@@ -321,8 +437,10 @@ diff, and ask:
 - **Titles may change; ids do not.** Change an id only when the node now means something
   else — and then it is a new node and the old one is retired.
 - **Touch only files that need a change**, and keep their key order and layout
-  (`JSON.stringify(value, null, 2)` plus a trailing newline). A refresh diff should read
-  as a list of real changes, not a reformat.
+  (`JSON.stringify(value, null, 2)` plus a trailing newline). Edit through a small script
+  as in `init` step 10: parse the file, change the value, write it back with the same
+  serialiser, and skip files whose value did not change. A refresh diff should read as a
+  list of real changes, not a reformat.
 - A refresh that would push a band past 12 top-level nodes groups siblings under a parent;
   it never drops coverage.
 
@@ -338,8 +456,9 @@ after.
 
 - **Map only.** This skill never edits source code, tests or config outside
   `.logbook/map/` (except adding a line to `ignore` inside it).
-- **Read before you write.** Every node, edge and risk comes from code you opened. A missing
-  edge is better than an invented one.
+- **Read before you write.** Every node, edge and risk comes from code that was opened —
+  by you, or by a worker who cites the `file:line`, with the spot-checks under **Larger
+  repos**. A missing edge is better than an invented one.
 - **Never commit the map straight to the base branch.** It changes there through review.
 - **Single writer.** Workers return proposals; only the director writes map files.
 - **No silencing.** No catch-all node, no broad `ignore` glob (`**`, `src/**`) to make the
