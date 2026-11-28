@@ -22,12 +22,14 @@ branched with the code it describes.
 One file per node is deliberate: parallel pull requests each touch their own node files,
 so they rarely conflict. Only `.json` files directly inside `nodes/` and `flows/` count.
 
-**Formatting.** JSON, UTF-8, two-space indent, keys in the order shown below, and a
-trailing newline. Each element of `bands`, `uses`, `risks` and `steps` sits on its own
-line as a one-line object; `paths` and `ignore` stay on one line while short (about 100
-characters), otherwise one entry per line. Stable formatting keeps diffs and merges
-small. The check does not enforce layout, but write it this way every time, and never
-reformat a file you are not otherwise changing.
+**Formatting.** Every map file is exactly `JSON.stringify(value, null, 2)` plus a
+trailing newline, UTF-8, with keys in the order shown below. That puts every array
+element on its own line — each band, path, ignore glob, edge, risk and step — and each
+key of an object element on its own line too. Never put an array or object on one line,
+however short. This is what lets two pull requests that add different paths, edges or
+risks to the same node merge without a conflict. The check does not enforce layout, but
+write it this way every time (build the value, then serialise it; do not hand-align), and
+never reformat a file you are not otherwise changing.
 
 **Every key shown is required**, including `parent: null` and empty arrays. The only
 optional keys are `note` on an edge and `carries` on a flow step.
@@ -39,13 +41,31 @@ optional keys are `note` on an edge and `carries` on a flow step.
   "version": 1,
   "title": "pantry",
   "bands": [
-    { "id": "client", "title": "Client" },
-    { "id": "routes", "title": "Routes" },
-    { "id": "domain", "title": "Domain" },
-    { "id": "data", "title": "Data" },
-    { "id": "external", "title": "External" }
+    {
+      "id": "client",
+      "title": "Client"
+    },
+    {
+      "id": "routes",
+      "title": "Routes"
+    },
+    {
+      "id": "domain",
+      "title": "Domain"
+    },
+    {
+      "id": "data",
+      "title": "Data"
+    },
+    {
+      "id": "external",
+      "title": "External"
+    }
   ],
-  "ignore": ["docs/**", "**/*.md"]
+  "ignore": [
+    "docs/**",
+    "**/*.md"
+  ]
 }
 ```
 
@@ -73,13 +93,25 @@ bands at `init` and change them rarely; every node names one.
   "order": 30,
   "summary": "Hears from Stripe when a payment succeeds or a plan ends.",
   "description": "Verifies the signature, then hands the event to billing.",
-  "paths": ["api/routes/stripe_webhook.py"],
+  "paths": [
+    "api/routes/stripe_webhook.py"
+  ],
   "uses": [
-    { "to": "stripe", "how": "calls", "note": "signature check only" },
-    { "to": "billing", "how": "calls" }
+    {
+      "to": "stripe",
+      "how": "calls",
+      "note": "signature check only"
+    },
+    {
+      "to": "billing",
+      "how": "calls"
+    }
   ],
   "risks": [
-    { "level": "high", "note": "If this fails, people pay but stay on the free plan." }
+    {
+      "level": "high",
+      "note": "If this fails, people pay but stay on the free plan."
+    }
   ]
 }
 ```
@@ -118,9 +150,23 @@ Children do not count toward the top-level limits.
   "title": "Stripe confirms a payment",
   "actor": "Stripe",
   "steps": [
-    { "from": null, "to": "stripe-webhook", "label": "checkout.session.completed", "carries": "signed event" },
-    { "from": "stripe-webhook", "to": "billing", "label": "apply the new plan" },
-    { "from": "billing", "to": "plans-table", "label": "record the plan", "carries": "plan, period end" }
+    {
+      "from": null,
+      "to": "stripe-webhook",
+      "label": "checkout.session.completed",
+      "carries": "signed event"
+    },
+    {
+      "from": "stripe-webhook",
+      "to": "billing",
+      "label": "apply the new plan"
+    },
+    {
+      "from": "billing",
+      "to": "plans-table",
+      "label": "record the plan",
+      "carries": "plan, period end"
+    }
   ]
 }
 ```
@@ -292,13 +338,34 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "version": 1,
   "title": "pantry",
   "bands": [
-    { "id": "client", "title": "Client" },
-    { "id": "routes", "title": "Routes" },
-    { "id": "domain", "title": "Domain" },
-    { "id": "data", "title": "Data" },
-    { "id": "external", "title": "External" }
+    {
+      "id": "client",
+      "title": "Client"
+    },
+    {
+      "id": "routes",
+      "title": "Routes"
+    },
+    {
+      "id": "domain",
+      "title": "Domain"
+    },
+    {
+      "id": "data",
+      "title": "Data"
+    },
+    {
+      "id": "external",
+      "title": "External"
+    }
   ],
-  "ignore": ["docs/**", "**/*.md", "pyproject.toml", "uv.lock", ".env.example"]
+  "ignore": [
+    "docs/**",
+    "**/*.md",
+    "pyproject.toml",
+    "uv.lock",
+    ".env.example"
+  ]
 }
 ```
 
@@ -314,10 +381,18 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 10,
   "summary": "The web app people use to track what is in their cupboards.",
   "description": "React app built with Vite. Talks to the API only through `web/src/api.ts`; no page calls `fetch` directly.",
-  "paths": ["web/"],
+  "paths": [
+    "web/"
+  ],
   "uses": [
-    { "to": "items-api", "how": "calls" },
-    { "to": "billing-api", "how": "calls" }
+    {
+      "to": "items-api",
+      "how": "calls"
+    },
+    {
+      "to": "billing-api",
+      "how": "calls"
+    }
   ],
   "risks": []
 }
@@ -335,12 +410,21 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 10,
   "summary": "Adds, lists and removes pantry items.",
   "description": "FastAPI routes under `/items`, plus the app setup in `api/main.py`. Every route requires a signed-in user.",
-  "paths": ["api/main.py", "api/routes/items.py"],
+  "paths": [
+    "api/main.py",
+    "api/routes/items.py"
+  ],
   "uses": [
-    { "to": "items", "how": "calls" }
+    {
+      "to": "items",
+      "how": "calls"
+    }
   ],
   "risks": [
-    { "level": "watch", "note": "The mobile app (another repo) reads these responses; renaming a field breaks it." }
+    {
+      "level": "watch",
+      "note": "The mobile app (another repo) reads these responses; renaming a field breaks it."
+    }
   ]
 }
 ```
@@ -357,9 +441,14 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 20,
   "summary": "Starts a checkout when someone upgrades.",
   "description": "One route, `POST /billing/checkout`, which returns a Stripe Checkout link.",
-  "paths": ["api/routes/billing.py"],
+  "paths": [
+    "api/routes/billing.py"
+  ],
   "uses": [
-    { "to": "billing", "how": "calls" }
+    {
+      "to": "billing",
+      "how": "calls"
+    }
   ],
   "risks": []
 }
@@ -377,13 +466,25 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 30,
   "summary": "Hears from Stripe when a payment succeeds or a plan ends.",
   "description": "Verifies the signature, then hands the event to billing. Stripe retries for three days if this returns an error.",
-  "paths": ["api/routes/stripe_webhook.py"],
+  "paths": [
+    "api/routes/stripe_webhook.py"
+  ],
   "uses": [
-    { "to": "stripe", "how": "calls", "note": "signature check only" },
-    { "to": "billing", "how": "calls" }
+    {
+      "to": "stripe",
+      "how": "calls",
+      "note": "signature check only"
+    },
+    {
+      "to": "billing",
+      "how": "calls"
+    }
   ],
   "risks": [
-    { "level": "high", "note": "If this fails, people pay but stay on the free plan." }
+    {
+      "level": "high",
+      "note": "If this fails, people pay but stay on the free plan."
+    }
   ]
 }
 ```
@@ -400,11 +501,22 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 10,
   "summary": "The rules for pantry items: limits, expiry dates, photos.",
   "description": "Free accounts can keep 50 items. Photos are resized before upload.",
-  "paths": ["api/services/items.py"],
+  "paths": [
+    "api/services/items.py"
+  ],
   "uses": [
-    { "to": "items-table", "how": "writes" },
-    { "to": "photo-store", "how": "writes" },
-    { "to": "sqlalchemy", "how": "imports" }
+    {
+      "to": "items-table",
+      "how": "writes"
+    },
+    {
+      "to": "photo-store",
+      "how": "writes"
+    },
+    {
+      "to": "sqlalchemy",
+      "how": "imports"
+    }
   ],
   "risks": []
 }
@@ -422,13 +534,24 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 20,
   "summary": "Keeps each account's plan in step with Stripe.",
   "description": "The plan on the account row is a copy; Stripe is the source of truth.",
-  "paths": ["api/services/billing.py"],
+  "paths": [
+    "api/services/billing.py"
+  ],
   "uses": [
-    { "to": "stripe", "how": "calls" },
-    { "to": "plans-table", "how": "writes" }
+    {
+      "to": "stripe",
+      "how": "calls"
+    },
+    {
+      "to": "plans-table",
+      "how": "writes"
+    }
   ],
   "risks": [
-    { "level": "watch", "note": "Plan changes are not idempotent yet; a replayed webhook can double a period." }
+    {
+      "level": "watch",
+      "note": "Plan changes are not idempotent yet; a replayed webhook can double a period."
+    }
   ]
 }
 ```
@@ -445,13 +568,24 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 30,
   "summary": "Emails each person a list of food that expires this week.",
   "description": "Runs every morning at 07:00 UTC from the platform scheduler.",
-  "paths": ["api/jobs/"],
+  "paths": [
+    "api/jobs/"
+  ],
   "uses": [
-    { "to": "items-table", "how": "reads" },
-    { "to": "postmark", "how": "calls" }
+    {
+      "to": "items-table",
+      "how": "reads"
+    },
+    {
+      "to": "postmark",
+      "how": "calls"
+    }
   ],
   "risks": [
-    { "level": "watch", "note": "Reads every item in one query; slow past about 100k items." }
+    {
+      "level": "watch",
+      "note": "Reads every item in one query; slow past about 100k items."
+    }
   ]
 }
 ```
@@ -468,10 +602,17 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "order": 10,
   "summary": "Postgres: the models and their migrations.",
   "description": "SQLAlchemy models in `api/models.py`; Alembic migrations in `alembic/versions/`. Open it to see the tables.",
-  "paths": ["api/models.py", "alembic/", "alembic.ini"],
+  "paths": [
+    "api/models.py",
+    "alembic/",
+    "alembic.ini"
+  ],
   "uses": [],
   "risks": [
-    { "level": "info", "note": "Migrations run on deploy, before the new code starts." }
+    {
+      "level": "info",
+      "note": "Migrations run on deploy, before the new code starts."
+    }
   ]
 }
 ```
@@ -592,11 +733,34 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "title": "Someone adds an item",
   "actor": "Person using the app",
   "steps": [
-    { "from": null, "to": "pantry-ui", "label": "adds a jar of jam" },
-    { "from": "pantry-ui", "to": "items-api", "label": "POST /items", "carries": "name, expiry date, photo" },
-    { "from": "items-api", "to": "items", "label": "check the free-plan limit" },
-    { "from": "items", "to": "photo-store", "label": "upload the photo", "carries": "resized image" },
-    { "from": "items", "to": "items-table", "label": "save the item", "carries": "item row" }
+    {
+      "from": null,
+      "to": "pantry-ui",
+      "label": "adds a jar of jam"
+    },
+    {
+      "from": "pantry-ui",
+      "to": "items-api",
+      "label": "POST /items",
+      "carries": "name, expiry date, photo"
+    },
+    {
+      "from": "items-api",
+      "to": "items",
+      "label": "check the free-plan limit"
+    },
+    {
+      "from": "items",
+      "to": "photo-store",
+      "label": "upload the photo",
+      "carries": "resized image"
+    },
+    {
+      "from": "items",
+      "to": "items-table",
+      "label": "save the item",
+      "carries": "item row"
+    }
   ]
 }
 ```
@@ -609,9 +773,23 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "title": "Stripe confirms a payment",
   "actor": "Stripe",
   "steps": [
-    { "from": null, "to": "stripe-webhook", "label": "checkout.session.completed", "carries": "signed event" },
-    { "from": "stripe-webhook", "to": "billing", "label": "apply the new plan" },
-    { "from": "billing", "to": "plans-table", "label": "record the plan", "carries": "plan, period end" }
+    {
+      "from": null,
+      "to": "stripe-webhook",
+      "label": "checkout.session.completed",
+      "carries": "signed event"
+    },
+    {
+      "from": "stripe-webhook",
+      "to": "billing",
+      "label": "apply the new plan"
+    },
+    {
+      "from": "billing",
+      "to": "plans-table",
+      "label": "record the plan",
+      "carries": "plan, period end"
+    }
   ]
 }
 ```
@@ -624,9 +802,22 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "title": "The morning expiry email",
   "actor": "Scheduler",
   "steps": [
-    { "from": null, "to": "expiry-digest", "label": "runs at 07:00 UTC" },
-    { "from": "expiry-digest", "to": "items-table", "label": "find items expiring this week" },
-    { "from": "expiry-digest", "to": "postmark", "label": "send one email per person", "carries": "list of items" }
+    {
+      "from": null,
+      "to": "expiry-digest",
+      "label": "runs at 07:00 UTC"
+    },
+    {
+      "from": "expiry-digest",
+      "to": "items-table",
+      "label": "find items expiring this week"
+    },
+    {
+      "from": "expiry-digest",
+      "to": "postmark",
+      "label": "send one email per person",
+      "carries": "list of items"
+    }
   ]
 }
 ```

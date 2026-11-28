@@ -32,6 +32,10 @@ test("the complete example in format.md is clean, with full coverage", () => {
   assert.deepEqual(result.info, []);
   assert.equal(result.coverage.percent, 100);
   assert.equal(exitCodeFor(result), 0);
+  // every map file in the example is in the on-disk layout the format requires
+  for (const b of blocks) {
+    assert.equal(b.text, JSON.stringify(JSON.parse(b.text), null, 2) + "\n", `${b.path} is not in JSON.stringify(value, null, 2) layout`);
+  }
   // the prose quotes this number
   assert.match(md, new RegExp(`coverage 100% \\(${result.coverage.claimed} of ${result.coverage.total} files\\)`));
 });

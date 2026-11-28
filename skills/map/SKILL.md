@@ -221,7 +221,9 @@ not "validateQuota()"); `carries` says what data moves.
 
 ### 10. Write, check, read it back
 
-1. Write every file exactly as `references/format.md` lays it out.
+1. Write every file exactly as `references/format.md` lays it out: the value serialised
+   with `JSON.stringify(value, null, 2)` plus a trailing newline, keys in the documented
+   order, so every path, edge, risk and step sits on its own line.
 2. Run the check. Fix and re-run until it exits `0`. If a size limit bites, regroup (step
    5) — do not delete coverage.
 3. Read it back as a newcomer: just `map.json` and the top-level summaries. Do they tell
@@ -317,8 +319,9 @@ diff, and ask:
   where it belongs. Respace a band only when no gap is left, and only that band.
 - **Titles may change; ids do not.** Change an id only when the node now means something
   else — and then it is a new node and the old one is retired.
-- **Touch only files that need a change**, and keep their key order and layout. A refresh
-  diff should read as a list of real changes, not a reformat.
+- **Touch only files that need a change**, and keep their key order and layout
+  (`JSON.stringify(value, null, 2)` plus a trailing newline). A refresh diff should read
+  as a list of real changes, not a reformat.
 - A refresh that would push a band past 12 top-level nodes groups siblings under a parent;
   it never drops coverage.
 
