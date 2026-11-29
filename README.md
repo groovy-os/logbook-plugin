@@ -50,6 +50,7 @@ point it at the board you actually want this repo writing to.
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
+| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
@@ -115,6 +116,37 @@ conflict over it. Flight Deck's Map tab is being built to draw it.
 or writes the map yet. The check is a plain Node script with no packages
 (`skills/map/scripts/map-check.mjs`); its tests run with
 `node --test 'skills/map/scripts/test/*.test.mjs'`.
+
+---
+
+## Ideate
+
+`/logbook:ideate <your idea>` is the deliberate way to turn an idea into work a builder can
+run with. Weak builds usually trace back to thin specs; this fixes that before the build,
+without a questionnaire.
+
+It runs in the terminal as six short, numbered steps: it restates the idea for you to
+confirm, reads the code (and the map, when the repo has one), shows where the idea lands —
+the parts it changes or adds, grouped by area, with contracts, shared parts, recorded risks
+and other repos marked — then asks only the decisions the code can't settle. Questions come
+in rounds of at most four, each with a recommended answer and the reason, so agreeing is one
+keystroke. A readiness checklist, not a question count, decides when it has enough; say
+"file it" at any point and whatever is still open is written into the logs as a labelled
+assumption. You see the plan as a short table, approve it, and it files the epic and its
+logs — each in `/logbook:add`'s shape, plus the map parts it touches and its assumptions —
+with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command to build it.
+
+- `--depth quick|standard|deep` sets how much it may assume without asking (`standard` by
+  default).
+- **Read-only on code.** It never edits the repo. It writes a draft file and, after you
+  approve, the board.
+- **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json` (or `$LOGBOOK_DRAFT`),
+  never in the repo; `/logbook:ideate resume` picks one up where you left it.
+- **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
+  added as files under `skills/ideate/references/modes/`.
+
+The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
+script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
 
 ---
 
