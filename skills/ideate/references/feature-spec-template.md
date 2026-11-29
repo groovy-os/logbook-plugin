@@ -20,6 +20,9 @@ non-developer on the board should be able to read the first three sections.
 
 <!-- Written by /logbook:ideate (<mode>, <depth>) on <date>, from the draft <slug>. -->
 
+<!-- When the session started from a log, one line: -->
+Started from <LOG-46> (<its title>), which this epic <replaces | is linked to>.
+
 ### The idea
 <the pitch: what it does and for whom, two or three sentences>
 
@@ -62,6 +65,7 @@ non-developer on the board should be able to read the first three sections.
 <one or two lines>
 
 ### Plan
+<!-- When the plan spans more than one repo, add a Repo column after Log (owner/name). -->
 | # | Log | Size | Touches | Blocked by |
 |---|---|---|---|---|
 | 1 | <title> (<ref>) | M | `<node>`, `<node>` | — |

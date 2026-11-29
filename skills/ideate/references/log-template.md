@@ -8,7 +8,17 @@
 > pointed at. **When `add`'s template changes, copy the change here.**
 >
 > Ideate adds two sections to the brief, marked **(ideate)**: **Touches**, after Affected
-> modules & files, and **Assumptions**, after Out of scope. Nothing else differs. Fill the
+> modules & files, and **Assumptions**, after Out of scope. And Context & background opens
+> with up to two lines of its own:
+>
+> - When the plan spans more than one repo, a bold line naming the repo to build in and,
+>   when known, the branch to start from: **Build in groovy-os/logbook-mac, from `main`.**
+>   (`logbook:loop` builds only in the repo it is run from.)
+> - When the session started from a log: "Replaces LOG-46 (<its title>), the rough log this
+>   plan came from." (or "Planned from LOG-46 …" when it stays open, or nothing when it is
+>   the log being updated in place).
+>
+> Nothing else differs. Fill the
 > template from the draft: the log's `acceptance` are its Acceptance criteria (and its
 > `tasks`), its `touches` are its Touches, the draft's assumptions that affect it are its
 > Assumptions, and what you read in step 2 fills Affected modules & files, Test plan,

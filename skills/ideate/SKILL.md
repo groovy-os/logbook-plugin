@@ -1,7 +1,7 @@
 ---
 name: ideate
-description: Turns an idea into an epic and build-ready logs through a short guided session in the terminal — reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Read-only on code: it writes only its draft file and, through MCP, the board.
-argument-hint: "[feature] [--depth quick|standard|deep] <the idea in your words> | resume [slug]"
+description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Read-only on code: it writes only its draft file and, through MCP, the board.
+argument-hint: "[feature] [--depth quick|standard|deep] [--draft <path>] <the idea in your words, or LOG-NN> | resume [slug] [--draft <path>]"
 ---
 
 # Ideate: from an idea to logs a builder can run with
@@ -37,8 +37,10 @@ where you were, or file now if they want that.
 ## Invocation
 
 ```
-/logbook:ideate [mode] [--depth quick|standard|deep] <the idea in the person's words>
+/logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] <the idea in the person's words>
+/logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] LOG-NN
 /logbook:ideate resume [slug]
+/logbook:ideate resume --draft <path>
 ```
 
 - **`mode`** is the first word when it names a file in `references/modes/` (`feature` today).
@@ -48,6 +50,11 @@ where you were, or file now if they want that.
   `feature`.
 - **`--depth`**: `standard` unless given. The person may also say "quick" or "go deep" at any
   point; switch and say so in one line. What each depth does is in the mode file.
+- **A log ref as the idea** (the idea text is just `LOG-46`): start from that log. See
+  **Starting from a log**, below.
+- **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose where the draft
+  lives. It means the same as `$LOGBOOK_DRAFT`; when both are set, the flag wins. The slug is
+  then the name of the draft file's folder, never one you make.
 - **No idea given**: ask for it in one line ("What's the idea, in a sentence or two?") and
   wait.
 - **`resume`**: see **Resuming** below.
@@ -60,16 +67,28 @@ where you were, or file now if they want that.
    spec template and the UX spec template are read at step 5.
 2. **Where you are.** `git rev-parse --show-toplevel`; `git remote get-url origin` reduced to
    `owner/name` (the draft's `repo`; `null` with no remote).
-3. **Start the draft.** Make a slug from the idea (kebab-case, a few words, at most 60
-   characters; it never changes), then get its path:
+3. **Start the draft.** (`<skill dir>` is the base directory shown when this skill loads.)
+   - **A path was handed in** (`--draft`, or `$LOGBOOK_DRAFT`): check it and take the slug
+     it gives —
 
-   ```bash
-   node <skill dir>/scripts/draft.mjs path <slug>
-   ```
+     ```bash
+     node <skill dir>/scripts/draft.mjs path --draft "<path>" --json
+     ```
 
-   (`<skill dir>` is the base directory shown when this skill loads.) If a draft already
-   exists there, ask whether to resume it or start fresh under a new slug. Save the first
-   draft now with `status: "understanding"`.
+     (with only `$LOGBOOK_DRAFT` set, `path --json` alone). If a draft already exists there,
+     ask: "Resume it" (Recommended) or "Start over here" (replaces it).
+   - **Otherwise** make a slug from the idea, or from the source log's title when you start
+     from a log (kebab-case, a few words, at most 60 characters; it never changes), then
+     get its path:
+
+     ```bash
+     node <skill dir>/scripts/draft.mjs path <slug>
+     ```
+
+     If a draft already exists there, ask whether to resume it or start fresh under a new
+     slug.
+
+   Save the first draft now with `status: "understanding"`.
 4. **The logbook tools.** If no logbook MCP server is connected, say so in one line: you can
    still read, show and ask, and the draft is saved, but nothing can be filed until it is
    connected. Resume later to file.
@@ -94,10 +113,10 @@ viewer may be reading it while you work. Never write the draft any other way.
 | Step banner | One line: `Step 2 of 6 · Reading your code` |
 | Step 1 summary | The two-line restatement, one line on who it's for, then the confirm question |
 | Step 2 summary | At most 5 lines |
-| Step 3 picture | At most about 30 lines, then at most 2 lines of summary |
+| Step 3 picture | At most about 30 lines (at most 6 file lines per repo with no map), then at most 2 lines of summary |
 | A question round | One intro line, then the question tool; after it, the readiness list (one line per item) and one line on what's next |
-| Step 5 plan | The table, at most 6 lines of assumptions, then the approval question |
-| Step 6 | The refs (one line each), the next command, and a plain paragraph of at most 80 words |
+| Step 5 plan | The table (with a Repo column when the plan spans repos), at most 6 lines of assumptions, then the approval question (which says what happens to a source log) |
+| Step 6 | The refs (one line each), the next command (one line per repo when the logs span repos), and a plain paragraph of at most 80 words |
 
 Plain words throughout. No walls of text, no headings inside a message, no restating what
 the person just said. If you need more than the budget, the content is wrong, not the
@@ -118,9 +137,22 @@ one confirm question with the question tool (AskUserQuestion in Claude Code):
 - "Close, but…" (they type the correction)
 
 Read nothing yet beyond what you need to restate it. Fold a correction in and restate once
-more only if it changed the job. Save: `title`, `pitch`, `readiness` with every item of the
-mode's checklist (in its order, all `open`) except `who-and-job`, which is now `person`, and
-`status: "reading"`.
+more only if it changed the job. Save: `title`, `pitch`, `source` (when you started from a
+log), `readiness` with every item of the mode's checklist (in its order, all `open`) except
+`who-and-job`, which is now `person`, and `status: "reading"`.
+
+#### Starting from a log
+
+When the idea is a log ref (`/logbook:ideate LOG-46`), `pull_item` it before you make the
+slug. Its title, problem and description are the idea: restate them in step 1 as you would
+the person's words, and save its ref as the draft's `source`. Its notes and links are context
+for step 2. That log is where the idea came from, so it is never treated as a duplicate.
+
+- **Not found**, or no logbook tools connected: say so in one line and ask for the idea in
+  words.
+- **Already done**: say so in one line and ask whether to plan a follow-up to it. If yes, it
+  is prior art the briefs name in Context, not a `source`.
+- **An open log**: carry on. What happens to it is part of the plan's approval in step 5.
 
 ### Step 2 of 6 · Reading your code
 
@@ -137,7 +169,8 @@ Read before you ask anything.
      `git -C <path> show origin/<default>:.logbook/map/...`; find `<default>` with
      `git -C <path> symbolic-ref --short refs/remotes/origin/HEAD`, or
      `git -C <path> ls-remote --symref origin HEAD`). If it is not readable, the other repo
-     stays one node and you say so.
+     stays one node and you say so. Note the branch work there starts from (its remote
+     default branch, unless the person or that repo's docs say otherwise); the briefs name it.
    - **No map.** Say so in one line — "No map in this repo; working from the code. `/logbook:map
      init` would draw one." — and carry on: find the touched code by search, and record
      touches with `node: null` and `paths`.
@@ -147,8 +180,12 @@ Read before you ask anything.
    (`file:line`).
 3. **The board.** `list_backlog` (filtered by the touched areas' labels, open and recently
    done) and `pull_items(search: …)` with the idea's distinctive words: prior art, an open
-   log that already covers part of it, a done one it would undo. `history_for_files` on the
-   touched nodes' paths, where the server offers it, for why they are the way they are.
+   log that already covers part of it, a done one it would undo (the `source` log is none of
+   these). `history_for_files` on the touched nodes' paths, where the server offers it, for
+   why they are the way they are.
+   **`list_labels`**, and find the label that marks UI work: `front-end`, `frontend` or
+   `ui`, compared case-insensitively. Save its name as `ui_label`, or `null` when there is
+   none; `logbook:loop` requires a UX spec only on logs carrying that label.
 4. **The repo's rules.** `CLAUDE.md` / `AGENTS.md` and contributor docs: migration rules,
    UX gates, docs to update. These are facts the logs must meet, never questions.
 
@@ -162,18 +199,27 @@ exposes, and collapse them if it exposes one.
 |---|---|---|
 | **Board scout** | a fast, cheap model | Board search, related open and done logs, `history_for_files`. Returns refs and one-liners. |
 | **Area reader** | a mid-tier coding model | One area or one other repo: the code behind its touched nodes, which checklist items the code settles (with `file:line`), what the mode's Reading asks for. Read-only. |
-| **Director** | you | The touches, the picture, every question, the draft, the plan, the filing. |
+| **Brief writer** | a mid-tier coding model | Step 6, plans of more than three logs: one log's brief and overview, returned as text. See step 6. |
+| **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing. |
 
 Give each area reader its node ids and paths, the checklist items with their "settled when",
-and the rule that every claim carries `file:line`. Dispatch them as parallel `Agent` calls in
-one message.
+and the rule that every claim carries `file:line`. Ask it to end its report with a **reading
+note** of at most 2,000 characters for whoever writes the briefs: the files that will change,
+the nearest pattern to copy, the test command and where tests live, rules that apply, what
+must not be touched, each with its `file:line`. Dispatch them as parallel `Agent` calls in
+one message. Readers never write the draft; you do.
+
+**Keep the reading.** Save one `reading` entry per repo and area read (`repo`, `area`,
+`notes`): the readers' notes, or your own when you read alone. The briefs in step 6 are
+written from them, so they must survive the session, including a resume.
 
 **Summary (at most 5 lines):** what you read, what the code already settles ("the code
 answers 6 of 11"), related logs found (by ref), and whether there is a map. Save:
-`touches`, `proposed`, `risks`, readiness from the code, `map`, `status: "reading"`.
+`touches`, `reading`, `ui_label`, `proposed`, `risks`, readiness from the code, `map`,
+`status: "reading"`.
 
-If an open log already covers the idea, stop and say so: offer to enrich that log
-(`logbook:add` style, `add_note`) instead of planning a twin.
+If an open log already covers the idea (other than the log you started from), stop and say
+so: offer to enrich that log (`logbook:add` style, `add_note`) instead of planning a twin.
 
 ### Step 3 of 6 · Where it lands
 
@@ -199,6 +245,12 @@ New edges
 Other repos
   <owner/name>: <node id> (<changed|new|read>) · …      or "none"
 
+<owner/name> (no map)
+  <mark> <file or folder>
+  …
+  +<N> more
+No map in <name>, …; /logbook:map init in each would draw one.
+
 ~ changed   + new   · read only
 ```
 
@@ -209,8 +261,41 @@ Other repos
 - Marks, only those that apply: `contract` (others depend on its shape),
   `relies on <x>'s shape` (an edge `contract` the idea uses), `shared`, each recorded risk as
   `risk <id> (<level>)`, `under <parent>` for a new child, `UI: logbook:ux gates the build`
-  for a surface.
-- No map: list the touched files grouped by directory instead, under "No map — files".
+  for a surface (`UI: spec filed with it` when the board has no UI label).
+- **A repo with no map** (this one or another) gets its own block, under its name and
+  "(no map)": one line per touched file or folder (the touches' `paths`), with the same
+  marks, at most six lines per repo, then "+N more". Prefer a folder line to six files in
+  it. One line at the end names every repo with no map and suggests `/logbook:map init`
+  there. Leave "Other repos" out when every other repo is shown this way.
+
+An example, for an idea spanning a mapped server and two repos without maps:
+
+```
+Step 3 of 6 · Where it lands
+
+Data
+  ~ item-content-table   table    changed  shared
+  · items-table          table    read
+Server
+  ~ mcp-endpoint         route    changed  contract · risk tool-reply-contract (high)
+  ~ desktop-api          route    changed  contract · risk response-shape-contract (high)
+
+groovy-os/logbook-plugin (no map)
+  ~ skills/map/references/format.md
+  ~ skills/map/scripts/
+  ~ skills/build/SKILL.md
+  ~ skills/review/SKILL.md
+  ~ skills/add/SKILL.md
+  ~ skills/ideate/SKILL.md
+  +1 more
+groovy-os/logbook-mac (no map)
+  ~ Sources/FlightDeckCore/Map/MapLoader.swift
+  ~ Sources/FlightDeck/MapNodePanel.swift
+  ~ Sources/LogbookCore/LogbookAPI.swift
+No map in logbook-plugin or logbook-mac; /logbook:map init in each would draw one.
+
+~ changed   + new   · read only
+```
 
 Then at most two lines: how many decisions remain and roughly how many rounds ("4 decisions,
 one round"), or "Nothing to ask — going straight to the plan" when the code settled
@@ -229,10 +314,18 @@ kind — and the question is asked **only if the code and the map do not already
 | A recorded `risk` on a touched node | **Surfaced** in the picture always; a question only when the plan has a real choice about it (fix it in this epic, work around it, or leave it). Never ask "should we be careful?". | the item the risk is about |
 | A new `table` or `data` node | **Migration, tenancy, backfill**: how rows are scoped to a tenant, whether existing records are backfilled, and anything the repo's migration rules require deciding. | `data-and-migrations`, `permissions-and-tenancy` |
 | A touched node in another repo | **Sequencing**: which repo ships first, and does the first one have to work alone? | `rollout-and-sequencing` |
-| A touched `surface` node | **UI depth**: the job, the main states and the primary action — and the note that `logbook:ux` gates the build of any surface log. Ask only what the plan needs; the UX spec is `logbook:ux`'s job. | `ui-depth` |
+| A touched `surface` node | **UI depth**: the job, the main states and the primary action — and the note that `logbook:ux` gates the build of any surface log carrying the board's UI label. Ask only what the plan needs; the UX spec is `logbook:ux`'s job. With no UI label on the board, these must be settled here (below). | `ui-depth` |
+| A changed or new `surface` (or UI code in a repo with no map), and `ui_label` is `null` | **Which label marks UI work?** Once, in the first round: up to three of the board's labels that might (`web`, `mac`, …), and "None of them: attach the UX spec now" (Recommended). Never offer to create a label. | `ui-depth` |
 
 Then the mode's own questions (its "Questions this mode raises"), for checklist items still
 open that the depth says must be settled.
+
+**When the board has no UI label.** If the person names a label, save it as `ui_label` and
+carry on as usual. If they choose "None of them", nothing will run `logbook:ux` before a
+surface log is built, so every surface log is filed `ux: "attached"`, with a UX spec written
+from this session. That needs each surface's job, main states and primary action settled
+(`ui-depth` from the code or the person, whatever the depth says). If the rounds have not
+covered them, run one short round for them before step 5.
 
 **How a round runs** (the rules and examples are in `references/interview.md`):
 
@@ -283,10 +376,35 @@ Assumptions
   - Invoice PDFs are kept as long as the account exists.
 ```
 
+**Logs in other repos.** Set each log's `repo` to where it is built (`owner/name`; leave it
+out for this repo). When the plan spans more than one repo, add a **Repo** column after Log,
+with the repo's name part (`logbook-plugin`), or `owner/name` when two repos share a name:
+
+```
+ #  Log                                   Repo            Size  Blocked by
+ 1  Map format: a document per part       logbook-plugin  M     —
+ 2  A log records the parts it touches    logbook         M     —
+ 3  The node panel shows the document     logbook-mac     S     1, 2
+```
+
+Drop the Touches column when the Repo column would push lines past about 90 characters; the
+briefs carry the touches.
+
 Then one question with the question tool: "File these?" — "File it" (Recommended),
 "Change something" (they type what), "Not now" (the draft stays saved; tell them
 `/logbook:ideate resume <slug>` picks it up). Apply changes and show the table again; no
-new round of questions unless a change opens a checklist item that must be settled.
+new round of questions unless a change opens a checklist item that must be settled (then
+`status` goes back to `asking` for that round).
+
+**With a source log**, the same question says what happens to it, so no separate question
+is needed:
+
+- **An epic** (the usual case): "File these? LOG-46 will be closed as replaced by the new
+  epic, and linked to it." Options: "File it" (Recommended), "File it, keep LOG-46 open"
+  (linked to the epic instead of closed), "Change something", "Not now". Save `plan.source`
+  as `close` or `keep`.
+- **A single log**: the plan rewrites the source log instead of filing a second one: "File
+  this? It updates LOG-46 in place." Save `plan.source: "update"`.
 
 Check the draft against the mode's "Done well looks like" before showing it. Save with the
 `plan`, `status: "drafting"`; on approval, `status: "ready"`.
@@ -296,23 +414,61 @@ Check the draft against the mode's "Done well looks like" before showing it. Sav
 Only after the person approved in step 5 (or said "file it", below). Write each log's brief
 from `references/log-template.md` — `logbook:add`'s template plus **Touches** and
 **Assumptions** — and the epic's `feature-spec.md` from
-`references/feature-spec-template.md`. Then, in this order:
+`references/feature-spec-template.md`.
 
-1. **Labels — mandatory.** `list_labels` first. Every label on every log must exist on the
-   board: pick the closest existing one. Never create a label unasked; if a new one is truly
-   needed, ask once (a recommendation and a reason, as any question). Surface logs carry the
-   board's front-end label, since that label is what makes `logbook:loop` require a UX spec.
+**Logs built in other repos.** When the plan spans more than one repo, each brief's Context
+starts with a bold line naming the repo to build in, and the branch to start from when step 2
+found it: **Build in groovy-os/logbook-mac, from `main`.** `logbook:loop` builds only in the
+repo it is run from, so this line is what tells a person or an agent where to start it.
+
+**Writing the briefs in parallel.** Writing many full briefs one after another is the slow
+part of a session. When the plan has more than three logs, dispatch one **brief writer** per
+log (a mid-tier coding model; see the roles in step 2), as parallel `Agent` calls in one
+message. Give each:
+
+- the draft's path (read-only) and the log's `key`;
+- the path to `references/log-template.md`, and whether the server takes `overview` (so it
+  writes one or not);
+- the `reading` entries for that log's repo, and the rule that it may open the files they
+  name to confirm a line, read-only, and nothing else;
+- the rules: every section of the template is filled; the Acceptance criteria are the log's
+  `acceptance`, word for word, in order; Touches are the log's `touches`; Assumptions are the
+  draft's assumptions that affect this log; in a plan spanning repos, Context starts with the
+  repo line above.
+
+Each returns the filled brief and the overview as text. It never calls a board tool and
+never writes the draft or any file. While they work, write `feature-spec.md` yourself. Then
+check every brief before filing: every section present, the criteria word for word, the
+Touches and Assumptions right, the overview's Done-when list the same criteria. Fix small
+gaps yourself; write a brief yourself if one comes back badly wrong. With three logs or
+fewer, write the briefs yourself.
+
+Then, in this order:
+
+1. **Labels — mandatory.** `list_labels` again (it may have changed since step 2). Every
+   label on every log must exist on the board: pick the closest existing one. Never create a
+   label unasked; if a new one is truly needed, ask once (a recommendation and a reason, as
+   any question). Surface logs carry the board's UI label (`ui_label`) when there is one,
+   since that label is what makes `logbook:loop` require a UX spec. With `ui_label: null`,
+   every surface log is `ux: "attached"` (step 4).
 2. **Read the tool schemas as loaded in this session** — never probe by sending an argument.
-   Note whether `create_items` entries take `external_id`, `epic_index` and `overview`, and
-   whether `update_item` takes `blocked_by`. What follows uses each only when it is there.
+   Note whether `create_items` entries take `external_id`, `epic_index`, `overview` and
+   `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
+   is there.
 3. **One `create_items` call**: the epic first (`kind: "epic"`, title, summary, problem,
    description; **no size**), then each log (`title`, `summary`, `size`, `problem`,
    `description` = the filled template, `priority`, `tasks` = its acceptance criteria word
    for word, `labels`, `epic_index: 0`). Add `external_id: "ideate:<slug>:<key>"` to every
    entry (the epic's key is `epic`) when entries take it, so a retry returns the existing
    items instead of filing twins. Add each log's `overview` (derived as the log template's
-   overview section says; the epic's has no Done-when list) only when entries take it. A
-   single-log plan files one log and no epic.
+   overview section says; the epic's has no Done-when list) only when entries take it. When
+   the plan spans more than one repo and entries take `links`, give each log
+   `links: [{ "kind": "url", "value": "https://github.com/<owner>/<name>" }]` for the repo
+   it is built in. A single-log plan files one log and no epic.
+   **A single-log plan from a source log** (`plan.source: "update"`) files nothing new:
+   `update_item` the source log with the new `description`, `problem`, `summary`, `size`,
+   `labels` and `overview` (when the tool takes it), then `add_task` each acceptance
+   criterion it does not already have. Its `filed` ref is the source's own.
 4. **Save the refs at once** into `filed` (the epic's ref and each log's by key), before
    anything else can fail.
 5. **Blockers between siblings.** Their numbers exist only now, so set them after the batch:
@@ -323,17 +479,22 @@ from `references/log-template.md` — `logbook:add`'s template plus **Touches** 
 6. **`attach_document(<epic>, "feature-spec.md", …)`** with the refs filled into its Plan
    table.
 7. **Surface logs.** `ux: "attached"`: `attach_document(<log>, "ux-spec.md", …)` from
-   `references/ux-spec-template.md`, only when step 4 covered that surface's job, states and
-   primary action. `ux: "at-build"`: nothing to attach — the brief says plainly that
-   `logbook:ux` will run before it is built, and the front-end label makes the loop enforce
-   it.
-8. Save with `status: "filed"`.
+   `references/ux-spec-template.md`, written from what step 4 settled about that surface's
+   job, states and primary action. `ux: "at-build"` (only when the board has a UI label):
+   nothing to attach — the brief says plainly that `logbook:ux` will run before it is built,
+   and the UI label makes the loop enforce it.
+8. **The source log**, when there is one and it was not updated in place: `link_items` it
+   with the epic. With `plan.source: "close"`, close it with `update_item(status: "done",
+   resolution: "Replaced by LOG-47 (<epic title>), planned in full by /logbook:ideate from
+   this log.")`. With `keep`, leave it open and `add_note` on it: "Planned as LOG-47
+   (<epic title>)."
+9. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
 is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`)
 and the refs already in `filed`; never file a title twice.
 
-**Hand-off** (the last message):
+**Hand-off** (the last message). One repo:
 
 ```
 Filed
@@ -343,6 +504,22 @@ Filed
   LOG-53  Invoices list on the billing page — logbook:ux runs before it is built
 
 Next: /logbook:loop LOG-50
+```
+
+When the logs are built in more than one repo, group the next commands by repo, in build
+order, and say that each runs from inside that repo:
+
+```
+Filed
+  LOG-47  Living documents for map parts (epic)
+  LOG-48  Map format: a document per part
+  …
+  LOG-46  closed, replaced by LOG-47
+
+Next, each from inside its repo:
+  In groovy-os/logbook-plugin: /logbook:loop LOG-48 LOG-49 LOG-52 LOG-53
+  In groovy-os/logbook:        /logbook:loop LOG-50 LOG-51
+  In groovy-os/logbook-mac:    /logbook:loop LOG-54 LOG-55 LOG-56
 ```
 
 Then one plain paragraph (at most 80 words) a non-developer could read: what will be built,
@@ -359,19 +536,27 @@ The person can say "file it" (or "that's enough", "just file it") at any point:
   ask the one approval question — filing always follows an approval of the plan the person
   has seen. If the plan was already shown, file.
 - Say in one line how many items were assumed, so the person knows what they skipped.
+- One exception: when the board has no UI label and a surface's job, states and primary
+  action are still open, ask that one short round first and say why in one line: nothing
+  else will ask them before the build.
 
 ## Resuming
 
-`/logbook:ideate resume [slug]`:
+`/logbook:ideate resume [slug]` or `/logbook:ideate resume --draft <path>`:
 
-```bash
-node <skill dir>/scripts/draft.mjs list
-```
+- **A path handed in** (`--draft`, or `$LOGBOOK_DRAFT`): load that file; there is nothing to
+  choose.
+- **Otherwise**
 
-lists this repo's saved drafts, newest first (slug, status, when, title). With no slug, show
-them and ask which (the question tool, the newest first and recommended). With a slug, load
-`~/.logbook/ideate/<repo>/<slug>/draft.json` (or `$LOGBOOK_DRAFT`), check it with
-`draft-check.mjs`, and continue from its `status`:
+  ```bash
+  node <skill dir>/scripts/draft.mjs list
+  ```
+
+  lists this repo's saved drafts, newest first (slug, status, when, title). With no slug,
+  show them and ask which (the question tool, the newest first and recommended). With a
+  slug, load `~/.logbook/ideate/<repo>/<slug>/draft.json`.
+
+Check it with `draft-check.mjs`, and continue from its `status`:
 
 | Status | Continue with |
 |---|---|
@@ -379,11 +564,13 @@ them and ask which (the question tool, the newest first and recommended). With a
 | `reading` | Step 2 — re-read: the code may have moved since |
 | `asking` | Step 3 (show the picture again, briefly), then the next round |
 | `drafting` | Step 5: show the plan and ask for approval |
-| `ready` | Step 6 |
-| `filed` | Show the refs and the next command; nothing to do |
+| `ready` | Step 6, skipping anything whose ref is already in `filed` |
+| `filed` | Show the refs and the next command(s); nothing to do |
 
-Before continuing a draft older than a day, re-read the touched nodes' code and say in one
-line if anything that settled a checklist item has changed.
+Before continuing a draft older than a day, re-read the touched nodes' code, refresh the
+`reading` notes it changes, and say in one line if anything that settled a checklist item has
+changed. With a `source`, `pull_item` it again; if it was closed or rewritten meanwhile, say
+so before going on.
 
 ## Anti-patterns
 
@@ -392,13 +579,24 @@ line if anything that settled a checklist item has changed.
 - **Questions without recommendations**, or open questions ("anything else?"). The person
   should be able to agree with one key.
 - **Filing before approval**, or filing labels that do not exist.
+- **Assuming a UI label.** Find the board's own in step 2. Never create one unasked; with
+  none, surface logs carry their UX spec from the start.
+- **A twin of the log you started from.** The source log is closed as replaced, kept open
+  and linked, or (for a single log) updated in place; it is never filed again as a new log,
+  and never stopped on as a duplicate.
+- **Next commands without a repo.** When logs are built in different repos, every brief
+  names its repo and the hand-off groups the commands by repo: `logbook:loop` builds in the
+  repo it is run from.
+- **Workers writing.** Area readers and brief writers return text. You are the only writer
+  of the draft and the only caller of board tools.
 - **A picture that wraps**: boxes, long lines, more than about 30 lines.
 - **Thin logs under a fat epic.** Every log carries the full template; the epic does not
   excuse a one-line child.
 - **Hiding assumptions.** Every assumed item is in the logs it affects, under Assumptions.
 - **Touching the repo.** No edits, no map refresh, no commits. The map is updated by the
   build that lands the change.
-- **Writing the draft by hand** or into the repo.
+- **Writing the draft by hand** or into the repo, or making a slug when a draft path was
+  handed in.
 
 ## Related skills
 

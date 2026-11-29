@@ -138,10 +138,17 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 
 - `--depth quick|standard|deep` sets how much it may assume without asking (`standard` by
   default).
+- **Start from a rough log** with `/logbook:ideate LOG-46`: that log is the idea, and once
+  the plan is filed it is closed as replaced by the new epic (or kept open and linked, if you
+  say so). A plan that comes out as a single log rewrites it in place instead.
+- **Features across repos.** Each log says which repo it is built in, and the hand-off
+  groups the `/logbook:loop` commands by repo, since the loop builds in the repo it is run
+  from. Repos without a map are shown by the files the idea touches.
 - **Read-only on code.** It never edits the repo. It writes a draft file and, after you
   approve, the board.
-- **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json` (or `$LOGBOOK_DRAFT`),
-  never in the repo; `/logbook:ideate resume` picks one up where you left it.
+- **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json`, never in the repo;
+  `/logbook:ideate resume` picks one up where you left it. A viewer can choose the path with
+  `--draft <absolute path>` (or `$LOGBOOK_DRAFT`); the draft's folder name is then its slug.
 - **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
   added as files under `skills/ideate/references/modes/`.
 

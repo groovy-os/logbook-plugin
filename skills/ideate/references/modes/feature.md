@@ -95,7 +95,8 @@ N/A — this mode is interview-led; SKILL.md's six steps run as written.
 - **Splitting**: one log per independent change that can land on its own — typically data
   first (table, migration), then the logic that writes it, then each surface that shows it,
   then anything in another repo. Each log S or M where possible; L only for a real reason;
-  never XL (split it). Logs in different repos are separate logs.
+  never XL (split it). Logs in different repos are separate logs, each with its `repo` set
+  to where it is built.
 - `blocked_by` follows the split: logic is blocked by its data, a surface by the logic it
   shows, another repo's log by the contract it consumes (or the reverse, as the
   sequencing answer said).
@@ -105,11 +106,15 @@ N/A — this mode is interview-led; SKILL.md's six steps run as written.
 - **Logs with a surface**: `ux: attached` with a `ux-spec.md` from
   `references/ux-spec-template.md` when step 4 covered the job, the states and the primary
   action for that surface; otherwise `ux: at-build`, and the log says `logbook:ux` will run
-  before it is built.
+  before it is built. `at-build` needs the board's UI label on the log; on a board with no
+  UI label, every surface log is `attached`.
+- **Started from a log**: that log is closed as replaced by the epic (or kept, linked, if the
+  person chose so), or, for a single-log plan, rewritten in place.
 
 ## Done well looks like
 
 - Every touched node in the Show step appears in at least one log's Touches.
+- Every log built outside this repo says where (`repo`).
 - Every proposed new table or data node has a log that creates it, with its migration.
 - Every touched contract node has a compatibility line in some log's acceptance criteria.
 - Every `assumed` readiness item is an assumption in the logs it affects.
