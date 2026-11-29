@@ -1,0 +1,127 @@
+#!/usr/bin/env node
+// The ideate draft file: where it lives, saving it safely, listing saved ones.
+// No dependencies.
+//
+//   node draft.mjs path <slug>          print this repo's draft path for <slug>
+//   node draft.mjs save <path>          read a draft as JSON on stdin, check it,
+//                                       write it atomically (refused if invalid)
+//   node draft.mjs list [--json]        this repo's saved drafts, newest first
+//
+// Exit codes: 0 done, 1 the draft is invalid (nothing written), 3 could not run.
+// Rules (validation, paths, listing order) live in draft-rules.mjs.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { checkDraft, draftPath, listDrafts, report } from "./draft-rules.mjs";
+
+const USAGE = `usage:
+  node draft.mjs path <slug>
+  node draft.mjs save <path>      (draft JSON on stdin)
+  node draft.mjs list [--json]`;
+
+class CannotRun extends Error {}
+
+const home = () => process.env.HOME || homedir();
+
+// This repo's short name: the remote's repo name (stable across worktrees and
+// clones with odd directory names), else the top-level directory's name.
+function repoName() {
+  const git = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let top;
+  try {
+    top = git(["rev-parse", "--show-toplevel"]);
+  } catch {
+    throw new CannotRun("not inside a git repository");
+  }
+  try {
+    const url = git(["remote", "get-url", "origin"]);
+    const name = url.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:]/).pop();
+    if (name) return name;
+  } catch {
+    // no origin: fall back to the directory name
+  }
+  return basename(top);
+}
+
+function readStdin() {
+  try {
+    return readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function save(path) {
+  const text = readStdin();
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (e) {
+    process.stderr.write(`draft: stdin is not JSON (${e.message}); nothing written\n`);
+    return 1;
+  }
+  const out = JSON.stringify(value, null, 2) + "\n";
+  const result = checkDraft(out);
+  if (result.errors.length > 0) {
+    process.stderr.write(report(result));
+    process.stderr.write("draft: not saved\n");
+    return 1;
+  }
+  if (result.warnings.length > 0) process.stderr.write(report(result));
+  // Atomic: write a temp file beside the target, then rename over it, so a
+  // reader watching the file never sees half a draft.
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  try {
+    writeFileSync(tmp, out);
+    renameSync(tmp, path);
+  } catch (e) {
+    if (existsSync(tmp)) rmSync(tmp, { force: true });
+    throw new CannotRun(`cannot write ${path}: ${e.code ?? e.message}`);
+  }
+  process.stdout.write(`${path}\n`);
+  return 0;
+}
+
+function list(json) {
+  const root = join(home(), ".logbook", "ideate", repoName());
+  let slugs = [];
+  try {
+    slugs = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    slugs = [];
+  }
+  const entries = slugs
+    .filter((slug) => existsSync(join(root, slug, "draft.json")))
+    .map((slug) => ({ slug, text: readFileSync(join(root, slug, "draft.json"), "utf8") }));
+  const rows = listDrafts(entries);
+  if (json) {
+    process.stdout.write(JSON.stringify(rows, null, 2) + "\n");
+  } else if (rows.length === 0) {
+    process.stdout.write(`No saved drafts for this repo (${root}).\n`);
+  } else {
+    const w = Math.max(...rows.map((r) => r.slug.length));
+    for (const r of rows) process.stdout.write(`${r.slug.padEnd(w)}  ${r.status.padEnd(13)}  ${r.updated_at.slice(0, 16).replace("T", " ")}  ${r.title}\n`);
+  }
+  return 0;
+}
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  try {
+    if (cmd === "path" && rest.length === 1) {
+      process.stdout.write(draftPath({ env: process.env, home: home(), repoName: process.env.LOGBOOK_DRAFT ? "-" : repoName(), slug: rest[0] }) + "\n");
+      return 0;
+    }
+    if (cmd === "save" && rest.length === 1) return save(rest[0]);
+    if (cmd === "list" && rest.every((a) => a === "--json")) return list(rest.includes("--json"));
+    throw new CannotRun(`unknown command\n${USAGE}`);
+  } catch (e) {
+    process.stderr.write(`draft: ${e.message}\n`);
+    return 3;
+  }
+}
+
+process.exitCode = main(process.argv.slice(2));
