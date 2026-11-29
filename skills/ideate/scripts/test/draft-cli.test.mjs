@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readyDraft } from "./fixtures.mjs";
+import { readyDraft, openingDraft } from "./fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECK = join(HERE, "..", "draft-check.mjs");
@@ -105,6 +105,14 @@ describe("draft save", () => {
     assert.equal(run(DRAFT, ["save", ok], { input: JSON.stringify(readyDraft()) }).stderr, "");
   });
 
+  test("the first-second draft saves under a Lab folder name, with no warnings", () => {
+    const path = join(scratch, "lab", "session-20261129-143210", "draft.json");
+    const r = run(DRAFT, ["save", path], { input: JSON.stringify(openingDraft()) });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    assert.equal(readFileSync(path, "utf8"), text(openingDraft()));
+  });
+
   test("not JSON on stdin: exit 1, nothing written", () => {
     const path = join(scratch, "save4", "draft.json");
     assert.equal(run(DRAFT, ["save", path], { input: "{ nope" }).code, 1);
@@ -174,6 +182,9 @@ describe("draft path and list", () => {
     assert.deepEqual(JSON.parse(r.stdout).map((x) => `${x.slug} ${x.status}`), ["two filed", "one asking"]);
     const t = run(DRAFT, ["list"], { cwd: dir });
     assert.match(t.stdout, /two\s+filed/);
+    mkdirSync(join(base, "session-1"), { recursive: true });
+    writeFileSync(join(base, "session-1", "draft.json"), text({ ...openingDraft("session-1"), updated_at: "2026-11-03T00:00:00.000Z" }));
+    assert.match(run(DRAFT, ["list"], { cwd: dir }).stdout, /session-1\s+understanding.*\(no title yet\)/);
   });
 
   test("list with no drafts says so and exits 0", () => {

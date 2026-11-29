@@ -4,8 +4,8 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkDraft, draftPath, givenDraft, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX } from "../draft-rules.mjs";
-import { readyDraft } from "./fixtures.mjs";
+import { checkDraft, draftPath, givenDraft, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX, SAID_MAX } from "../draft-rules.mjs";
+import { readyDraft, openingDraft } from "./fixtures.mjs";
 
 const run = (d) => checkDraft(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n");
 const codes = (list) => list.map((f) => f.code);
@@ -26,8 +26,9 @@ describe("a valid draft", () => {
     assert.deepEqual(run(d).errors, []);
   });
 
-  test("the optional keys (source, ui_label, reading, a log's repo, plan.source) may all be absent", () => {
+  test("the optional keys (source, said, ui_label, reading, a log's repo, plan.source) may all be absent", () => {
     const d = readyDraft();
+    delete d.said;
     delete d.ui_label;
     delete d.reading;
     assert.deepEqual(run(d).errors, []);
@@ -350,6 +351,57 @@ describe("a session shaped like a real one", () => {
     d.plan.source = "close";
     assert.deepEqual(run(d).errors, []);
     assert.deepEqual(run(d).warnings, []);
+  });
+});
+
+describe("the opening: a draft from the first second", () => {
+  test("no mode, no title, nothing said, at understanding, is valid and quiet", () => {
+    const r = run(openingDraft());
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  test("once past understanding, the mode and the title are set", () => {
+    const d = openingDraft();
+    d.status = "reading";
+    assert.deepEqual(keys(run(d).errors).sort(), ["incomplete mode", "invalid-value title"]);
+    d.mode = "feature";
+    d.title = "PDF invoices";
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("a planned mode is known; an unknown one is a warning, not an error", () => {
+    const d = openingDraft();
+    d.mode = "security";
+    assert.deepEqual(run(d).warnings, []);
+    d.mode = "performance";
+    assert.deepEqual(keys(run(d).warnings), ["unknown-mode mode"]);
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("a title is still a string while opening", () => {
+    const d = openingDraft();
+    d.title = null;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value title"]);
+  });
+});
+
+describe("said", () => {
+  test("each entry is a non-empty string, capped one by one and in all", () => {
+    const d = readyDraft();
+    d.said.push("", 7, "x".repeat(SAID_MAX + 1));
+    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value said[1]", "invalid-value said[2]", "invalid-value said[3]"]);
+    const t = readyDraft();
+    t.said = Array.from({ length: 6 }, () => "y".repeat(SAID_MAX));
+    assert.deepEqual(keys(run(t).errors), ["invalid-value said"]);
+  });
+
+  test("said is optional, and an array when present", () => {
+    const d = readyDraft();
+    d.said = "everything";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value said"]);
+    delete d.said;
+    assert.deepEqual(run(d).errors, []);
   });
 });
 

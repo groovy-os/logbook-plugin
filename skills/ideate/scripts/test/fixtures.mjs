@@ -1,6 +1,7 @@
 // A complete, valid draft (status `ready`) for an invented feature, used by
 // the rule tests. Each test copies it and breaks one thing. It carries the
-// optional `ui_label` and `reading`; `source` is added by the tests that need it.
+// optional `said`, `ui_label` and `reading`; `source` is added by the tests
+// that need it.
 
 export function readyDraft() {
   return {
@@ -11,6 +12,9 @@ export function readyDraft() {
     repo: "acme/pantry",
     title: "PDF invoices for each payment",
     pitch: "Account owners can download a PDF invoice for every payment, so their accountant stops asking for screenshots of Stripe emails.",
+    said: [
+      "Our accountant keeps asking for screenshots of Stripe emails every month. Owners should just be able to download a proper PDF invoice for each payment. Admins too, but not regular members.",
+    ],
     status: "ready",
     updated_at: "2026-11-28T15:04:05.000Z",
     map: true,
@@ -127,6 +131,32 @@ export function readyDraft() {
         },
       ],
     },
+    filed: null,
+  };
+}
+
+// The draft as it is saved in the first second of a session opened with no
+// idea (`/logbook:ideate --draft <path>`): no mode, no title, nothing said yet.
+export function openingDraft(slug = "session-20261129-143210") {
+  return {
+    version: 1,
+    mode: null,
+    depth: "standard",
+    slug,
+    repo: "acme/pantry",
+    title: "",
+    pitch: "",
+    said: [],
+    status: "understanding",
+    updated_at: "2026-11-29T14:32:10.000Z",
+    map: false,
+    touches: [],
+    proposed: { nodes: [], edges: [] },
+    questions: [],
+    readiness: [],
+    assumptions: [],
+    risks: [],
+    plan: null,
     filed: null,
   };
 }

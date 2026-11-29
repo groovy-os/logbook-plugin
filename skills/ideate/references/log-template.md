@@ -19,7 +19,8 @@
 >   the log being updated in place).
 >
 > Nothing else differs. Fill the
-> template from the draft: the log's `acceptance` are its Acceptance criteria (and its
+> template from the draft (the person's own words in `said` inform Problem and Context;
+> quote them where they carry intent): the log's `acceptance` are its Acceptance criteria (and its
 > `tasks`), its `touches` are its Touches, the draft's assumptions that affect it are its
 > Assumptions, and what you read in step 2 fills Affected modules & files, Test plan,
 > Patterns to follow and Do not touch.

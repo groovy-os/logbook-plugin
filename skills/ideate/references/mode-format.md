@@ -24,6 +24,7 @@ Every mode file has these headings, so the agent can find each part without gues
 
 Shape: interview-led | audit-led
 Status: built | planned
+Name: <the plain name the session opener shows, e.g. "A new feature or a change">
 
 ## What it is for
 Two or three sentences: which ideas this mode is for, and which it is not (and what to use

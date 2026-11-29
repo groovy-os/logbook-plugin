@@ -6,9 +6,9 @@ first build, in two or three short rounds.
 
 ## The rules
 
-1. **Read before asking.** Never ask what the map, the code, the repo's docs or the board
-   can answer. If you catch yourself asking "does X exist?" or "how does Y work today?",
-   stop and look.
+1. **Read before asking.** Never ask what the map, the code, the repo's docs, the board or
+   the person's own words (`said`) can answer. If you catch yourself asking "does X exist?"
+   or "how does Y work today?", stop and look. If they already told you, it is settled.
 2. **Ask decisions, not facts.** Scope, behaviour at the edges, who may do what, what is out
    of scope, what done looks like, which repo ships first.
 3. **Every question is a choice with a recommendation.** Two to four options, the
@@ -26,6 +26,20 @@ first build, in two or three short rounds.
    take it as given, and ask one follow-up only if it contradicts something already settled.
 9. **Stop when the checklist is clear, not when the questions run out.** No round exists to
    reach a count.
+
+## The opener is different, on purpose
+
+The session's opening (SKILL.md, step 1) breaks rules 2 and 3 (decisions only, each with a
+recommendation), and that is deliberate:
+
+- **"What kind of session is this?"** is the one question with no recommendation. Only the
+  person knows what they came to do; a recommended answer would be a guess dressed as advice.
+- **The invitation is open.** It asks for as much as they like, in their own words, because a
+  paragraph about who it is for and what worries them settles more checklist items than a
+  round of choices. Long, messy answers are welcome.
+- **At most one open follow-up**, and only when the answer was a sentence or less.
+
+After that, every question follows the rules above.
 
 ## A good question
 

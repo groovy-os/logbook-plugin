@@ -1,7 +1,7 @@
 ---
 name: ideate
-description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Read-only on code: it writes only its draft file and, through MCP, the board.
-argument-hint: "[feature] [--depth quick|standard|deep] [--draft <path>] <the idea in your words, or LOG-NN> | resume [slug] [--draft <path>]"
+description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — opens by asking what kind of session it is and inviting the person to say as much as they like, reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Read-only on code: it writes only its draft file and, through MCP, the board.
+argument-hint: "[feature] [--depth quick|standard|deep] [--draft <path>] [the idea in your words, or LOG-NN] | resume [slug] [--draft <path>]"
 ---
 
 # Ideate: from an idea to logs a builder can run with
@@ -20,6 +20,11 @@ Two constraints, both binding:
   count. Anything not asked is written down as an assumption the builder and reviewer can
   see.
 
+**The more the person tells you up front, the better the logs and the fewer build rounds.**
+A small input box gets a sentence; an open terminal gets paragraphs. So a session usually
+opens with nothing but an invitation to talk, and everything the person says is kept, word
+for word, and never asked again.
+
 **The terminal is the whole experience, and you lead it.** The session runs as six numbered
 steps the person can see. Each step starts with a one-line banner and ends with a short plain
 summary before the next begins. There is no other UI to rely on.
@@ -37,6 +42,7 @@ where you were, or file now if they want that.
 ## Invocation
 
 ```
+/logbook:ideate [--draft <path>]
 /logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] <the idea in the person's words>
 /logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] LOG-NN
 /logbook:ideate resume [slug]
@@ -48,15 +54,18 @@ where you were, or file now if they want that.
   When it names a planned mode that has no file yet (`security`, `cleanup`, `e2e`,
   `frontend`, `backend`), say in one line that the mode is not built yet and offer
   `feature`.
-- **`--depth`**: `standard` unless given. The person may also say "quick" or "go deep" at any
-  point; switch and say so in one line. What each depth does is in the mode file.
+- **`--depth`**: `standard` unless given; never asked up front. After the reading, suggest
+  deep in one line when the idea touches money, permissions or another repo (step 2). The
+  person may also say "quick" or "go deep" at any point; switch and say so in one line. What
+  each depth does is in the mode file.
 - **A log ref as the idea** (the idea text is just `LOG-46`): start from that log. See
   **Starting from a log**, below.
 - **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose where the draft
   lives. It means the same as `$LOGBOOK_DRAFT`; when both are set, the flag wins. The slug is
   then the name of the draft file's folder, never one you make.
-- **No idea given**: ask for it in one line ("What's the idea, in a sentence or two?") and
-  wait.
+- **Nothing given** (`/logbook:ideate`, or `/logbook:ideate --draft <path>` as Flight
+  Deck's Lab tab starts every session): the main way in. You open the session yourself; see
+  **Opening the session**, in step 1.
 - **`resume`**: see **Resuming** below.
 
 ## Before step 1
@@ -76,7 +85,8 @@ where you were, or file now if they want that.
      ```
 
      (with only `$LOGBOOK_DRAFT` set, `path --json` alone). If a draft already exists there,
-     ask: "Resume it" (Recommended) or "Start over here" (replaces it).
+     ask: "Resume it" (Recommended) or "Start over here" (replaces it). The folder's name
+     need not describe the idea (`session-20261129-143210`); the title will.
    - **Otherwise** make a slug from the idea, or from the source log's title when you start
      from a log (kebab-case, a few words, at most 60 characters; it never changes), then
      get its path:
@@ -86,9 +96,13 @@ where you were, or file now if they want that.
      ```
 
      If a draft already exists there, ask whether to resume it or start fresh under a new
-     slug.
+     slug. With nothing given and no path handed in, there is no idea to make a slug from
+     yet: open the session first, and make the slug from what the person says.
 
-   Save the first draft now with `status: "understanding"`.
+   **Save the first draft at once**, before asking anything, so a viewer can list the session
+   from its first second: `status: "understanding"`, `mode` (or `null` when not given yet),
+   `depth`, `title: ""` and `pitch: ""` until step 1 settles them, `said: []`, `map: false`
+   until step 2, and every list empty.
 4. **The logbook tools.** If no logbook MCP server is connected, say so in one line: you can
    still read, show and ask, and the draft is saved, but nothing can be filed until it is
    connected. Resume later to file.
@@ -111,6 +125,7 @@ viewer may be reading it while you work. Never write the draft any other way.
 | Moment | Length |
 |---|---|
 | Step banner | One line: `Step 2 of 6 · Reading your code` |
+| The opener | The kind-of-session question; then the invitation, about 10 lines, exactly as below |
 | Step 1 summary | The two-line restatement, one line on who it's for, then the confirm question |
 | Step 2 summary | At most 5 lines |
 | Step 3 picture | At most about 30 lines (at most 6 file lines per repo with no map), then at most 2 lines of summary |
@@ -130,6 +145,66 @@ The banner names the step and the count: `Step 1 of 6 · Understanding the idea`
 
 ### Step 1 of 6 · Understanding the idea
 
+#### Opening the session
+
+When no idea was given, open the session yourself, warmly and briefly. Show the banner, then:
+
+**a. What kind of session.** Skip this when the first word of the invocation named a mode, or
+an idea or a log ref was given (then the mode is `feature`). Otherwise one question with the
+question tool, header "Session":
+
+> **What kind of session is this?**
+>
+> - A new feature or a change
+> - A security audit (not built yet)
+> - UI and UX work (not built yet)
+> - Cleanup or tests (not built yet)
+
+Built modes come first, by the plain name in their mode file (`Name:`); planned ones fill the
+remaining places, marked "not built yet" (`security`; `frontend`; `cleanup` and `e2e`). As
+more modes are built they take places first; the question tool allows four, and "Other" is
+always there. **This is the one question with no recommendation**: only the person knows what
+they came to do. Choosing a planned mode: say in one line that it is not built yet, and ask
+"Run it as a feature session" (Recommended) or "Stop here". Save the `mode` (`feature` when
+they run it as one; the planned id when they stop, so the draft records what they wanted).
+
+**b. The invitation.** In plain text, not the question tool, then wait:
+
+```
+Tell me about it, in as much detail as you like. Long and messy is fine; nothing needs
+structuring. The more you say now, the fewer questions later and the better the logs.
+Things that help:
+
+  - who it's for, and what they do today instead
+  - what prompted it: a customer, a bug, a hunch
+  - anything you've already decided
+  - what worries you about it
+  - anything to paste: notes, a customer's message, a screenshot path
+```
+
+Skip it when an idea or a log ref was given: that is what they chose to say.
+
+**c. Then the restatement**, below.
+
+#### Keep their words
+
+Everything the person types in free text (the answer to the invitation, the follow-up, a
+"Close, but…" correction, an answer typed under "Other") is appended to `said`, **verbatim**,
+and the draft saved at once. Read a screenshot path or pasted notes they give, and keep their
+words about it, not the file. `said` goes to the area readers in step 2 and the brief writers
+in step 6, and the feature spec quotes it under "In their words".
+
+**Anything the person already said is never asked again.** When their words settle a
+checklist item, mark it `person` with the short quote as its evidence
+(`"owners and admins, not regular members"`), at step 1 and whenever the reading confirms it.
+
+#### The restatement
+
+If what the person said is thin (a sentence or less, whether typed after the invitation or
+given with the command), first ask **one** open follow-up in plain text, fitted to what is
+missing ("What made you want this now?"), and never more than one. After that, the reading
+and the choice questions take over.
+
 Restate the idea in two plain lines — what it does, and the job it does for whom — and ask
 one confirm question with the question tool (AskUserQuestion in Claude Code):
 
@@ -137,9 +212,10 @@ one confirm question with the question tool (AskUserQuestion in Claude Code):
 - "Close, but…" (they type the correction)
 
 Read nothing yet beyond what you need to restate it. Fold a correction in and restate once
-more only if it changed the job. Save: `title`, `pitch`, `source` (when you started from a
-log), `readiness` with every item of the mode's checklist (in its order, all `open`) except
-`who-and-job`, which is now `person`, and `status: "reading"`.
+more only if it changed the job. Save: `mode`, `title`, `pitch`, `said`, `source` (when you
+started from a log), `readiness` with every item of the mode's checklist (in its order, all
+`open`, except the items their words settled) with `who-and-job` now `person`, and
+`status: "reading"`.
 
 #### Starting from a log
 
@@ -203,7 +279,7 @@ exposes, and collapse them if it exposes one.
 | **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing. |
 
 Give each area reader its node ids and paths, the checklist items with their "settled when",
-and the rule that every claim carries `file:line`. Ask it to end its report with a **reading
+the person's words (`said`), and the rule that every claim carries `file:line`. Ask it to end its report with a **reading
 note** of at most 2,000 characters for whoever writes the briefs: the files that will change,
 the nearest pattern to copy, the test command and where tests live, rules that apply, what
 must not be touched, each with its `file:line`. Dispatch them as parallel `Agent` calls in
@@ -213,8 +289,11 @@ one message. Readers never write the draft; you do.
 `notes`): the readers' notes, or your own when you read alone. The briefs in step 6 are
 written from them, so they must survive the session, including a resume.
 
-**Summary (at most 5 lines):** what you read, what the code already settles ("the code
-answers 6 of 11"), related logs found (by ref), and whether there is a map. Save:
+**Summary (at most 5 lines):** what you read, what the code and their words already settle
+("6 of 11 settled already"), related logs found (by ref), and whether there is a map. When the
+depth is `standard` and the idea touches money, permissions or another repo, one of the lines
+suggests deep: "This touches billing and another repo; say "go deep" and I'll settle every
+item instead of assuming some." It is a suggestion, not a question. Save:
 `touches`, `reading`, `ui_label`, `proposed`, `risks`, readiness from the code, `map`,
 `status: "reading"`.
 
@@ -334,8 +413,9 @@ covered them, run one short round for them before step 5.
   (a word or two), the question in plain words ending with a one-line reason for the
   recommendation, and two to four options with the **recommended option first, its label
   ending "(Recommended)"**. Single choice unless the decision is genuinely "pick any".
-- Never a question the code or map answers; never an open "tell me more"; never one without
-  a recommendation.
+- Never a question the code or map answers, or that the person already answered in their
+  own words (`said`); never an open "tell me more"; never one without a recommendation (the
+  opener in step 1 is the only exception).
 - Record each question in the draft (`round`, `readiness`, `trigger`, `text`, `options`,
   `recommended`, `reason`, `answer`), update the readiness items it settles to `person`,
   and save.
@@ -426,7 +506,8 @@ part of a session. When the plan has more than three logs, dispatch one **brief 
 log (a mid-tier coding model; see the roles in step 2), as parallel `Agent` calls in one
 message. Give each:
 
-- the draft's path (read-only) and the log's `key`;
+- the draft's path (read-only) and the log's `key`; the person's words are in it (`said`),
+  for the Problem and Context;
 - the path to `references/log-template.md`, and whether the server takes `overview` (so it
   writes one or not);
 - the `reading` entries for that log's repo, and the rule that it may open the files they
@@ -560,7 +641,7 @@ Check it with `draft-check.mjs`, and continue from its `status`:
 
 | Status | Continue with |
 |---|---|
-| `understanding` | Step 1 |
+| `understanding` | Step 1: with no `mode`, the opener from **a**; with a mode and empty `said`, the invitation (**b**); otherwise the restatement |
 | `reading` | Step 2 — re-read: the code may have moved since |
 | `asking` | Step 3 (show the picture again, briefly), then the next round |
 | `drafting` | Step 5: show the plan and ask for approval |
@@ -576,8 +657,13 @@ so before going on.
 
 - **Asking what the code answers.** The commonest failure, and the one that makes this
   annoying. Read first.
+- **Asking what they already told you.** Read `said` before every round. A question whose
+  answer is in their opening paragraphs tells them nobody listened.
+- **A form before the conversation.** Do not open with a list of fields, a depth question or
+  several choices at once: one kind-of-session question, then the open invitation.
 - **Questions without recommendations**, or open questions ("anything else?"). The person
-  should be able to agree with one key.
+  should be able to agree with one key. The opener (the kind of session, the invitation and
+  at most one follow-up) is the only exception.
 - **Filing before approval**, or filing labels that do not exist.
 - **Assuming a UI label.** Find the board's own in step 2. Never create one unasked; with
   none, surface logs carry their UX spec from the start.

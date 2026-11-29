@@ -109,7 +109,7 @@ function list(json) {
     process.stdout.write(`No saved drafts for this repo (${root}).\n`);
   } else {
     const w = Math.max(...rows.map((r) => r.slug.length));
-    for (const r of rows) process.stdout.write(`${r.slug.padEnd(w)}  ${r.status.padEnd(13)}  ${r.updated_at.slice(0, 16).replace("T", " ")}  ${r.title}\n`);
+    for (const r of rows) process.stdout.write(`${r.slug.padEnd(w)}  ${r.status.padEnd(13)}  ${r.updated_at.slice(0, 16).replace("T", " ")}  ${r.title || "(no title yet)"}\n`);
   }
   return 0;
 }

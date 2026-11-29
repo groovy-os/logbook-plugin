@@ -22,6 +22,13 @@ export const EXTERNAL_ID_MAX = 200; // the server's limit on external_id
 export const SLUG_MAX = 60;
 export const NOTES_MAX = 2000; // one reading note: enough for a brief writer, short enough to keep the draft small
 export const SOURCE_ACTIONS = ["close", "keep", "update"];
+export const SAID_MAX = 4000; // one thing the person typed, verbatim
+export const SAID_TOTAL_MAX = 20000; // everything in `said` together
+// Mode ids a draft may carry: the built ones have a file in references/modes/;
+// the planned ones are named so a viewer can label them. Unknown ids are a
+// warning, not an error, so a new mode does not break an older viewer.
+export const MODES_BUILT = ["feature"];
+export const MODES_PLANNED = ["security", "cleanup", "e2e", "frontend", "backend"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -129,7 +136,17 @@ export function checkDraft(text, { folder } = {}) {
 
   // ---- top level
   if (v.has(d, "version") && d.version !== VERSION) err("unsupported-version", "version", `version ${JSON.stringify(d.version)} is not supported (expected ${VERSION})`);
-  if (v.has(d, "mode")) v.id(d.mode, "mode");
+  const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
+  const opening = status === "understanding";
+  // mode: null only while the session opens (status understanding), before the
+  // person has said what kind of session it is.
+  if (v.has(d, "mode")) {
+    if (d.mode === null) {
+      if (status !== null && !opening) err("incomplete", "mode", `at ${status} the session has a mode`);
+    } else if (v.id(d.mode, "mode") && !MODES_BUILT.includes(d.mode) && !MODES_PLANNED.includes(d.mode)) {
+      warn("unknown-mode", "mode", `mode "${d.mode}" is not one this version knows`);
+    }
+  }
   if (v.has(d, "depth")) v.oneOf(d.depth, DEPTHS, "depth");
   const slugOk = v.has(d, "slug") && v.id(d.slug, "slug") && (d.slug.length <= SLUG_MAX || v.bad("slug", `at most ${SLUG_MAX} characters`));
   if (slugOk && isString(folder) && isSlug(folder) && folder !== d.slug) warn("slug-not-folder", "slug", `the slug "${d.slug}" is not the name of the draft's folder ("${folder}")`);
@@ -140,9 +157,20 @@ export function checkDraft(text, { folder } = {}) {
     if (isString(d.source) && REF_RE.test(d.source)) source = d.source;
     else v.bad("source", "the board ref of the log the session started from, such as LOG-46, or null");
   }
-  if (v.has(d, "title")) v.nonEmpty(d.title, "title");
+  // title: may be "" only while the session opens; the idea names it in step 1.
+  if (v.has(d, "title") && v.string(d.title, "title") && d.title.trim() === "" && !opening) v.bad("title", "must be a non-empty string once step 1 is done");
   if (v.has(d, "pitch")) v.string(d.pitch, "pitch");
-  const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
+  // said: what the person typed, verbatim, so nothing they said is asked again.
+  if ("said" in d && v.array(d.said, "said")) {
+    let total = 0;
+    d.said.forEach((x, i) => {
+      if (!v.nonEmpty(x, `said[${i}]`)) return;
+      const n = [...x].length;
+      total += n;
+      if (n > SAID_MAX) v.bad(`said[${i}]`, `at most ${SAID_MAX} characters; keep the part that carries intent, verbatim`);
+    });
+    if (total > SAID_TOTAL_MAX) v.bad("said", `at most ${SAID_TOTAL_MAX} characters in all; drop the parts that carry no intent`);
+  }
   if (v.has(d, "updated_at")) v.nonEmpty(d.updated_at, "updated_at");
   if (v.has(d, "map")) v.boolean(d.map, "map");
   // ui_label: absent until the board's labels are read; then the label that

@@ -62,6 +62,7 @@ Every key is required unless marked optional. Keys in this order.
   "source": "LOG-46",
   "title": "PDF invoices for each payment",
   "pitch": "Account owners can download a PDF invoice for every payment, so their accountant stops asking for screenshots.",
+  "said": ["Our accountant keeps asking for screenshots of Stripe emails every month…"],
   "status": "asking",
   "updated_at": "2026-11-28T15:04:05.000Z",
   "map": true,
@@ -81,13 +82,14 @@ Every key is required unless marked optional. Keys in this order.
 | Key | Type | Rule |
 |---|---|---|
 | `version` | number | Always `1`. |
-| `mode` | string | The mode's id (kebab-case), e.g. `feature`. |
+| `mode` | string or null | The mode's id (kebab-case), e.g. `feature`. `null` only at `understanding`, before the person has said what kind of session it is. An id this version does not know is a warning. |
 | `depth` | string | `quick`, `standard` or `deep`. |
-| `slug` | string | Kebab-case, at most 60 characters, made from the title when the session starts and **never changed** afterwards: it is the folder name and part of every item's external id. |
+| `slug` | string | Kebab-case, at most 60 characters, and **never changed** once the draft exists: it is the folder name and part of every item's external id. Made from the idea, or, when a path is handed in, the folder's name (which need not describe the idea: `session-20261129-143210` is fine; the title carries the meaning). |
 | `repo` | string or null | This repo as `owner/name` (from the `origin` remote), or `null` when there is no remote. |
 | `source` | string or null | **Optional.** The log the session started from (`/logbook:ideate LOG-46`), as its board ref. Absent or `null` otherwise. |
-| `title` | string | Short, plain: what the feature is called. |
+| `title` | string | Short, plain: what the feature is called. May be `""` only at `understanding`. |
 | `pitch` | string | The two-line restatement from step 1: what it does, for whom. May be `""` until step 1 ends. |
+| `said` | array | **Optional.** What the person typed, verbatim: the opener, the follow-up, corrections and free-text answers, one string each, saved as soon as they are typed. At most 4,000 characters an entry and 20,000 in all (keep the parts that carry intent, word for word). Anything in it is never asked again. |
 | `status` | string | `understanding`, `reading`, `asking`, `drafting`, `ready`, `filed` — the step the session is in (see below). |
 | `updated_at` | string | ISO 8601 time of this save. |
 | `map` | boolean | Whether this repo has a `.logbook/map/`. |
@@ -102,7 +104,7 @@ Every key is required unless marked optional. Keys in this order.
 | `plan` | object or null | The proposed epic and logs; `null` until step 5. |
 | `filed` | object or null | The board refs once filed; `null` until then. |
 
-**Status follows the steps**: `understanding` (step 1), `reading` (steps 2 and 3),
+**Status follows the steps**: `understanding` (step 1, including the opener), `reading` (steps 2 and 3),
 `asking` (step 4), `drafting` (step 5, the plan is shown), `ready` (the person approved
 the plan), `filed` (the items exist). At `ready` and `filed` the check requires a plan with
 at least one log, acceptance criteria on every log, and **no readiness item left `open`**
@@ -284,8 +286,22 @@ that file. It may rely on:
 
 - **The path.** It passes `--draft <absolute path>` (or sets `$LOGBOOK_DRAFT`); the session
   writes there and nowhere else. The folder's name is the slug, so pick the path as
-  `<anywhere>/<slug>/draft.json` with a kebab-case slug of at most 60 characters. The file
-  does not exist until the session's first save, which comes before step 1's question.
+  `<anywhere>/<slug>/draft.json` with a kebab-case slug of at most 60 characters; it need
+  not describe the idea (`session-20261129-143210`). The session saves the draft as its
+  very first act, before asking anything, so the file exists within a second or two of
+  the start.
+- **The first second.** A session opened with no idea (`/logbook:ideate --draft <path>`)
+  first saves `mode: null`, `title: ""`, `pitch: ""`, `said: []`, `status: "understanding"`,
+  `depth: "standard"`, `map: false` and empty `touches`, `proposed`, `questions`,
+  `readiness`, `assumptions` and `risks`, with `plan` and `filed` `null` (`map` is only
+settled in step 2). Show it as a new,
+  untitled session. `mode` is set when the person picks the kind of session, `said` grows as
+  they type, and `title` and `pitch` arrive at the end of step 1. Past `understanding`,
+  `mode` and `title` are always set.
+- **Mode ids.** `feature` is the one built today. Planned ones a viewer may meet later:
+  `security`, `cleanup`, `e2e`, `frontend`, `backend`. Show an id you do not know as it is.
+- **`said`.** The person's own words, verbatim, in the order typed. A viewer may show them as
+  the session's opening text.
 - **Atomic saves.** Every save is a whole, valid draft written to a temp file beside it and
   renamed over it. Watch the folder (or the file by path, re-opening on change); a read never
   sees half a draft. Temp files start with `.` and end in `.tmp`; ignore them.

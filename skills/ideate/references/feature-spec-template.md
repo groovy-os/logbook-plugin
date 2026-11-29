@@ -29,6 +29,13 @@ Started from <LOG-46> (<its title>), which this epic <replaces | is linked to>.
 ### Why
 <the job it does and what people do today instead, one short paragraph>
 
+### In their words
+<!-- Short verbatim quotes from the draft's `said` that carry intent: who it is for,
+     what prompted it, what was already decided, what worries them. Three to six
+     quotes, each a sentence or two; leave out what carries no intent. Leave the
+     section out when `said` is empty. -->
+> <"Our accountant keeps asking for screenshots of Stripe emails every month.">
+
 ### Where it lands
 <!-- The Show step's picture, as a list. Group by area (the map's features), then by
      repo when more than one. Mark each node changed / new / read and add the marks

@@ -121,9 +121,12 @@ or writes the map yet. The check is a plain Node script with no packages
 
 ## Ideate
 
-`/logbook:ideate <your idea>` is the deliberate way to turn an idea into work a builder can
-run with. Weak builds usually trace back to thin specs; this fixes that before the build,
-without a questionnaire.
+`/logbook:ideate` is the deliberate way to turn an idea into work a builder can run with.
+Weak builds usually trace back to thin specs; this fixes that before the build, without a
+questionnaire. Run it with nothing after it and it asks what kind of session this is, then
+invites you to say as much as you like: who it's for, what prompted it, what you've decided,
+what worries you, anything to paste. Everything you say is kept word for word and never asked
+again. (`/logbook:ideate <your idea>` skips straight to the idea.)
 
 It runs in the terminal as six short, numbered steps: it restates the idea for you to
 confirm, reads the code (and the map, when the repo has one), shows where the idea lands —
