@@ -20,7 +20,8 @@ export const ROUND_MAX = 4;
 export const SUMMARY_MAX = 80; // a proposed node's summary, as in the map
 export const EXTERNAL_ID_MAX = 200; // the server's limit on external_id
 export const SLUG_MAX = 60;
-export const UI_LABELS = ["front-end", "frontend", "ui"];
+export const NOTES_MAX = 2000; // one reading note: enough for a brief writer, short enough to keep the draft small
+export const SOURCE_ACTIONS = ["close", "keep", "update"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -29,7 +30,13 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const isString = (v) => typeof v === "string";
 const isId = (v) => isString(v) && ID_RE.test(v);
 const isRepo = (v) => isString(v) && REPO_RE.test(v) && !v.split("/").some((p) => p === "." || p === "..");
+const isSlug = (v) => isId(v) && v.length <= SLUG_MAX;
 const at = (status, name) => STATUSES.indexOf(status) >= STATUSES.indexOf(name);
+// A file:line citation somewhere in a note ("lib/auth.ts:40", "MapLoader.swift:72").
+const EVIDENCE_RE = /[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+:\d+/;
+// A path named by a plan log is covered by a draft touch's path when it is that
+// path or sits under it (a folder, with or without its trailing slash).
+const covers = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
 
 /** The idempotency key an item is filed with: stable across retries. */
 export function externalId(draft, key) {
@@ -37,17 +44,39 @@ export function externalId(draft, key) {
 }
 
 /**
- * Where the draft lives. LOGBOOK_DRAFT (set by a viewer such as Flight Deck)
- * wins; otherwise ~/.logbook/ideate/<repo name>/<slug>/draft.json. Never in
- * the repo.
+ * Where the draft lives, and its slug. A path handed in (`--draft <path>`,
+ * else LOGBOOK_DRAFT, both set by a viewer such as Flight Deck) wins, and then
+ * the slug is the name of the draft file's folder, so the viewer knows the
+ * path before the session starts. Otherwise the slug is the one made from the
+ * idea and the path is ~/.logbook/ideate/<repo name>/<slug>/draft.json. Never
+ * in the repo. Returns { path, slug, given }.
  */
-export function draftPath({ env, home, repoName, slug }) {
-  if (env.LOGBOOK_DRAFT) return env.LOGBOOK_DRAFT;
-  if (!isId(slug) || slug.length > SLUG_MAX) throw new Error(`slug must be kebab-case, at most ${SLUG_MAX} characters: ${JSON.stringify(slug)}`);
+export function draftPath({ env, home, repoName, slug, flag }) {
+  const handed = isString(flag) && flag !== "" ? flag : env.LOGBOOK_DRAFT || null;
+  if (handed !== null) {
+    const { path, slug: folder } = givenDraft(handed);
+    if (slug != null && slug !== folder) throw new Error(`the draft path names its slug "${folder}" (its folder); do not pass a different one (${JSON.stringify(slug)})`);
+    return { path, slug: folder, given: true };
+  }
+  if (!isSlug(slug)) throw new Error(`slug must be kebab-case, at most ${SLUG_MAX} characters: ${JSON.stringify(slug)}`);
   if (!isString(repoName) || repoName === "" || repoName.includes("/") || repoName.startsWith(".")) {
     throw new Error(`bad repo name: ${JSON.stringify(repoName)}`);
   }
-  return `${home.replace(/\/+$/, "")}/.logbook/ideate/${repoName}/${slug}/draft.json`;
+  return { path: `${home.replace(/\/+$/, "")}/.logbook/ideate/${repoName}/${slug}/draft.json`, slug, given: false };
+}
+
+/**
+ * Check a draft path handed in by a viewer: absolute, a .json file, no `.` or
+ * `..` segments, inside a folder whose name is a valid slug. Returns { path, slug }.
+ */
+export function givenDraft(path) {
+  if (!isString(path) || !path.startsWith("/")) throw new Error(`the draft path must be absolute: ${JSON.stringify(path)}`);
+  const parts = path.split("/").filter((p) => p !== "");
+  if (parts.some((p) => p === "." || p === "..")) throw new Error(`the draft path must not contain . or .. segments: ${JSON.stringify(path)}`);
+  if (parts.length < 2 || !parts[parts.length - 1].endsWith(".json")) throw new Error(`the draft path must name a .json file inside a folder: ${JSON.stringify(path)}`);
+  const folder = parts[parts.length - 2];
+  if (!isSlug(folder)) throw new Error(`the draft's folder is its slug, so it must be kebab-case, at most ${SLUG_MAX} characters: ${JSON.stringify(folder)}`);
+  return { path: "/" + parts.join("/"), slug: folder };
 }
 
 /** Summaries of saved drafts ({slug, text} each), newest first; broken ones last. */
@@ -77,8 +106,12 @@ export function exitCodeFor(result) {
   return result.errors.length > 0 ? 1 : 0;
 }
 
-/** Check a draft's text. Returns { errors, warnings }, each finding { code, key, message }. */
-export function checkDraft(text) {
+/**
+ * Check a draft's text. Returns { errors, warnings }, each finding
+ * { code, key, message }. `folder`, when given, is the name of the folder the
+ * draft is saved in; a slug that differs from it is a warning.
+ */
+export function checkDraft(text, { folder } = {}) {
   const errors = [];
   const warnings = [];
   const err = (code, key, message) => errors.push({ code, key, message });
@@ -99,15 +132,27 @@ export function checkDraft(text) {
   if (v.has(d, "mode")) v.id(d.mode, "mode");
   if (v.has(d, "depth")) v.oneOf(d.depth, DEPTHS, "depth");
   const slugOk = v.has(d, "slug") && v.id(d.slug, "slug") && (d.slug.length <= SLUG_MAX || v.bad("slug", `at most ${SLUG_MAX} characters`));
+  if (slugOk && isString(folder) && isSlug(folder) && folder !== d.slug) warn("slug-not-folder", "slug", `the slug "${d.slug}" is not the name of the draft's folder ("${folder}")`);
   if (v.has(d, "repo") && d.repo !== null && !isRepo(d.repo)) v.bad("repo", "must be owner/name, or null");
+  // source: the log the session started from (/logbook:ideate LOG-46), or null.
+  let source = null;
+  if ("source" in d && d.source !== null) {
+    if (isString(d.source) && REF_RE.test(d.source)) source = d.source;
+    else v.bad("source", "the board ref of the log the session started from, such as LOG-46, or null");
+  }
   if (v.has(d, "title")) v.nonEmpty(d.title, "title");
   if (v.has(d, "pitch")) v.string(d.pitch, "pitch");
   const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
   if (v.has(d, "updated_at")) v.nonEmpty(d.updated_at, "updated_at");
   if (v.has(d, "map")) v.boolean(d.map, "map");
+  // ui_label: absent until the board's labels are read; then the label that
+  // marks UI work (it makes logbook:loop require a UX spec), or null for none.
+  const uiLabel = "ui_label" in d ? d.ui_label : undefined;
+  if (uiLabel !== undefined && uiLabel !== null) v.nonEmpty(uiLabel, "ui_label");
 
   // ---- touches
   const touched = new Set(); // "repo\nnode" and "repo\nnode\nnew"
+  const touchedPaths = new Map(); // repo -> paths of its no-map touches
   if (v.has(d, "touches") && v.array(d.touches, "touches")) {
     d.touches.forEach((t, i) => {
       const k = `touches[${i}]`;
@@ -117,13 +162,32 @@ export function checkDraft(text) {
       if (v.has(t, "node", k) && t.node !== null && v.id(t.node, `${k}.node`)) node = t.node;
       if (t.node === null) {
         if (!("paths" in t)) err("missing-key", `${k}.paths`, `missing "${k}.paths": a touch with no node names the paths it changes`);
-        else if (v.array(t.paths, `${k}.paths`)) t.paths.forEach((p, j) => v.nonEmpty(p, `${k}.paths[${j}]`));
+        else if (v.array(t.paths, `${k}.paths`)) {
+          t.paths.forEach((p, j) => v.nonEmpty(p, `${k}.paths[${j}]`));
+          const list = touchedPaths.get(t.repo) ?? [];
+          list.push(...t.paths.filter(isString));
+          touchedPaths.set(t.repo, list);
+        }
       }
       if (v.has(t, "change", k)) v.oneOf(t.change, CHANGES, `${k}.change`);
       if (v.has(t, "why", k)) v.string(t.why, `${k}.why`);
       if (node !== null) {
         touched.add(`${t.repo}\n${node}`);
         if (t.change === "new") touched.add(`${t.repo}\n${node}\nnew`);
+      }
+    });
+  }
+
+  // ---- reading: what step 2 read, kept for the brief writers in step 6
+  if ("reading" in d && v.array(d.reading, "reading")) {
+    d.reading.forEach((r, i) => {
+      const k = `reading[${i}]`;
+      if (!v.object(r, k)) return;
+      if (v.has(r, "repo", k) && r.repo !== null && !isRepo(r.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
+      if (v.has(r, "area", k)) v.nonEmpty(r.area, `${k}.area`);
+      if (v.has(r, "notes", k) && v.nonEmpty(r.notes, `${k}.notes`)) {
+        if ([...r.notes].length > NOTES_MAX) v.bad(`${k}.notes`, `at most ${NOTES_MAX} characters; keep what a brief needs and its file:line evidence`);
+        else if (!EVIDENCE_RE.test(r.notes)) warn("reading-unevidenced", `${k}.notes`, "a reading note carries its file:line evidence");
       }
     });
   }
@@ -266,15 +330,42 @@ export function checkDraft(text) {
           if (v.has(l, "summary", k) && v.nonEmpty(l.summary, `${k}.summary`) && [...l.summary].length > 120) v.bad(`${k}.summary`, "at most 120 characters (the board's index row)");
           if (v.has(l, "size", k) && v.oneOf(l.size, SIZES, `${k}.size`) && l.size === "XL") warn("xl-log", `${k}.size`, "an XL log is almost always an epic of smaller logs");
           const labels = v.has(l, "labels", k) && v.array(l.labels, `${k}.labels`) ? l.labels.filter((x) => v.nonEmpty(x, `${k}.labels`)) : [];
+          // repo: where the log is built; optional, defaulting to the draft's.
+          let logRepo = d.repo;
+          if ("repo" in l) {
+            if (l.repo !== null && !isRepo(l.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
+            else logRepo = l.repo;
+          }
           if (v.has(l, "touches", k) && v.array(l.touches, `${k}.touches`)) {
+            const repos = new Set();
             l.touches.forEach((t, j) => {
               const tk = `${k}.touches[${j}]`;
               if (!v.object(t, tk)) return;
-              if (v.has(t, "repo", tk) && t.repo !== null && !isRepo(t.repo)) v.bad(`${tk}.repo`, "must be owner/name, or null");
-              if (v.has(t, "node", tk) && v.id(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
+              if (v.has(t, "repo", tk)) {
+                if (t.repo !== null && !isRepo(t.repo)) v.bad(`${tk}.repo`, "must be owner/name, or null");
+                else repos.add(t.repo);
+              }
+              if (!v.has(t, "node", tk)) return;
+              if (t.node === null) {
+                // A repo with no map: the touch names paths, matched against the
+                // draft's no-map touches for the same repo.
+                if (!("paths" in t)) err("missing-key", `${tk}.paths`, `missing "${tk}.paths": a touch with no node names the paths it changes`);
+                else if (v.array(t.paths, `${tk}.paths`)) {
+                  const known = touchedPaths.get(t.repo) ?? [];
+                  t.paths.forEach((p, n) => {
+                    if (v.nonEmpty(p, `${tk}.paths[${n}]`) && !known.some((q) => covers(q, p))) {
+                      warn("untracked-touch", `${tk}.paths[${n}]`, `"${p}" is not among the draft's touched paths for ${t.repo ?? "this repo"}`);
+                    }
+                  });
+                }
+              } else if (v.id(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
                 warn("untracked-touch", tk, `"${t.node}" is not in the draft's touches`);
               }
             });
+            if (repos.size === 1 && !repos.has(logRepo)) {
+              const [only] = repos;
+              warn("repo-unsaid", `${k}.repo`, `every touch of this log is in ${only ?? "this repo"}, but it would be built in ${logRepo ?? "this repo"}; set its repo`);
+            }
           }
           if (v.has(l, "blocked_by", k) && v.array(l.blocked_by, `${k}.blocked_by`)) {
             for (const b of l.blocked_by) {
@@ -287,12 +378,32 @@ export function checkDraft(text) {
             l.acceptance.forEach((a, j) => v.nonEmpty(a, `${k}.acceptance[${j}]`));
             if (l.acceptance.length === 0 && status !== null && at(status, "ready")) err("incomplete", `${k}.acceptance`, "a log has acceptance criteria before it is ready");
           }
-          if (v.has(l, "ux", k) && v.oneOf(l.ux, UX, `${k}.ux`) && l.ux === "none" && labels.some((x) => UI_LABELS.includes(x))) {
-            warn("ux-unsaid", `${k}.ux`, "a log labelled as UI work should say ux: at-build or attached");
+          if (v.has(l, "ux", k) && v.oneOf(l.ux, UX, `${k}.ux`)) {
+            if (l.ux === "none" && isString(uiLabel) && labels.some((x) => x.toLowerCase() === uiLabel.toLowerCase())) {
+              warn("ux-unsaid", `${k}.ux`, `a log labelled "${uiLabel}" (the board's UI label) should say ux: at-build or attached`);
+            }
+            if (l.ux === "at-build" && uiLabel === null) {
+              // No UI label on the board: nothing makes logbook:loop run logbook:ux
+              // later, so the spec has to be attached at filing.
+              const f = status !== null && at(status, "ready") ? err : warn;
+              f("ux-unenforced", `${k}.ux`, "the board has no UI label, so nothing will run logbook:ux before the build; attach the UX spec (ux: attached)");
+            } else if (l.ux === "at-build" && isString(uiLabel) && !labels.some((x) => x.toLowerCase() === uiLabel.toLowerCase())) {
+              warn("ux-unenforced", `${k}.labels`, `ux: at-build relies on the board's UI label "${uiLabel}", which this log does not carry`);
+            }
           }
         });
         const cycle = findCycle(p.logs);
         if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.join(" → ")}`);
+      }
+      // source: what happens to the log the session started from.
+      if ("source" in p && p.source !== null) {
+        if (v.oneOf(p.source, SOURCE_ACTIONS, "plan.source")) {
+          if (source === null) v.bad("plan.source", "says what happens to the source log, but the draft has no source");
+          else if (p.source === "update" && !(p.epic === null && Array.isArray(p.logs) && p.logs.length === 1)) v.bad("plan.source", "update (the source log is rewritten in place) needs a single-log plan with no epic");
+          else if (p.source !== "update" && p.epic === null && Array.isArray(p.logs) && p.logs.length === 1) warn("source-twin", "plan.source", `a single-log plan updates ${source} in place (source: update) rather than filing a second log`);
+        }
+      } else if (source !== null && status !== null && at(status, "ready")) {
+        err("incomplete", "plan.source", `at ${status} the plan says what happens to ${source}: close, keep or update`);
       }
     }
   }
@@ -313,6 +424,9 @@ export function checkDraft(text) {
         });
         const missing = logKeys.filter((key) => key !== null && !got.has(key));
         if (status === "filed" && missing.length > 0) err("incomplete", "filed.logs", `no ref for ${missing.join(", ")}`);
+        if (source !== null && isObject(d.plan) && d.plan.source === "update" && d.filed.logs.length === 1 && isObject(d.filed.logs[0]) && d.filed.logs[0].ref !== source) {
+          warn("source-twin", "filed.logs[0].ref", `the plan updates ${source} in place, but the log was filed as ${d.filed.logs[0].ref}`);
+        }
       }
     }
   }

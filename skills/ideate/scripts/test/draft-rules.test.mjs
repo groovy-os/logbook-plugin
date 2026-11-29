@@ -4,7 +4,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkDraft, draftPath, externalId, listDrafts, exitCodeFor, STATUSES } from "../draft-rules.mjs";
+import { checkDraft, draftPath, givenDraft, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX } from "../draft-rules.mjs";
 import { readyDraft } from "./fixtures.mjs";
 
 const run = (d) => checkDraft(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n");
@@ -24,6 +24,14 @@ describe("a valid draft", () => {
     Object.assign(d, { status: "understanding", touches: [], questions: [], readiness: [], assumptions: [], risks: [], plan: null });
     d.proposed = { nodes: [], edges: [] };
     assert.deepEqual(run(d).errors, []);
+  });
+
+  test("the optional keys (source, ui_label, reading, a log's repo, plan.source) may all be absent", () => {
+    const d = readyDraft();
+    delete d.ui_label;
+    delete d.reading;
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(run(d).warnings, []);
   });
 
   test("the statuses, in order", () => {
@@ -217,10 +225,203 @@ describe("warnings (never block)", () => {
     assert.deepEqual(codes(run(d).warnings), ["xl-log"]);
   });
 
-  test("a log with UI and no word on UX", () => {
+  test("a log carrying the board's UI label with no word on UX", () => {
     const d = readyDraft();
     d.plan.logs[2].ux = "none";
     assert.deepEqual(keys(run(d).warnings), ["ux-unsaid plan.logs[2].ux"]);
+    // the board's own label, whatever it is called, case-insensitive
+    d.ui_label = "Web";
+    d.plan.logs[2].labels = ["web", "billing"];
+    assert.deepEqual(keys(run(d).warnings), ["ux-unsaid plan.logs[2].ux"]);
+    // not known yet: the script cannot tell, so it says nothing
+    delete d.ui_label;
+    assert.deepEqual(run(d).warnings, []);
+  });
+
+  test("ux: at-build on a log without the board's UI label is not enforced by anything", () => {
+    const d = readyDraft();
+    d.plan.logs[2].labels = ["billing"];
+    assert.deepEqual(keys(run(d).warnings), ["ux-unenforced plan.logs[2].labels"]);
+  });
+
+  test("a log in another repo that does not say so", () => {
+    const d = readyDraft();
+    d.touches.push({ repo: "acme/pantry-ios", node: null, paths: ["Sources/Billing/"], change: "changed", why: "the iOS billing screen" });
+    d.plan.logs[0].touches = [{ repo: "acme/pantry-ios", node: null, paths: ["Sources/Billing/InvoiceList.swift"] }];
+    assert.deepEqual(keys(run(d).warnings), ["repo-unsaid plan.logs[0].repo"]);
+    d.plan.logs[0].repo = "acme/pantry-ios";
+    assert.deepEqual(run(d).warnings, []);
+  });
+
+  test("a reading note with no file:line evidence", () => {
+    const d = readyDraft();
+    d.reading[0].notes = "Billing is handled in the billing module.";
+    assert.deepEqual(keys(run(d).warnings), ["reading-unevidenced reading[0].notes"]);
+  });
+
+  test("a single-log plan from a source log should update it, not file a twin", () => {
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.plan.epic = null;
+    d.plan.logs = [d.plan.logs[0]];
+    d.plan.source = "close";
+    assert.deepEqual(keys(run(d).warnings), ["source-twin plan.source"]);
+    d.plan.source = "update";
+    assert.deepEqual(run(d).warnings, []);
+    d.status = "filed";
+    d.filed = { epic: null, logs: [{ key: "invoices-table", ref: "LOG-60" }] };
+    assert.deepEqual(keys(run(d).warnings), ["source-twin filed.logs[0].ref"]);
+    d.filed.logs[0].ref = "LOG-46";
+    assert.deepEqual(run(d).warnings, []);
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("a slug that is not its folder's name, when the folder is known", () => {
+    const text = JSON.stringify(readyDraft());
+    assert.deepEqual(keys(checkDraft(text, { folder: "other-name" }).warnings), ["slug-not-folder slug"]);
+    assert.deepEqual(checkDraft(text, { folder: "pdf-invoices" }).warnings, []);
+    assert.deepEqual(checkDraft(text, { folder: "Not A Slug" }).warnings, []);
+  });
+});
+
+describe("plan logs: repos and touches with no map", () => {
+  test("a plan log may touch a repo with no map by paths, matched by repo and path", () => {
+    const d = readyDraft();
+    d.touches.push({ repo: "acme/pantry-ios", node: null, paths: ["Sources/Billing/", "Package.swift"], change: "changed", why: "the iOS billing screen" });
+    d.plan.logs.push({
+      key: "ios-invoices",
+      repo: "acme/pantry-ios",
+      title: "Invoices on the iOS billing screen",
+      summary: "List and open invoices on the iOS billing screen",
+      size: "S",
+      labels: ["billing"],
+      touches: [{ repo: "acme/pantry-ios", node: null, paths: ["Sources/Billing/InvoiceList.swift", "Package.swift"] }],
+      blocked_by: [1],
+      acceptance: ["Owners see every invoice on the billing screen"],
+      ux: "attached",
+    });
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(run(d).warnings, []);
+  });
+
+  test("a no-map plan touch needs paths, and paths the draft does not list are a warning", () => {
+    const d = readyDraft();
+    d.touches.push({ repo: "acme/pantry-ios", node: null, paths: ["Sources/Billing"], change: "changed", why: "x" });
+    d.plan.logs[0].touches = [{ repo: "acme/pantry-ios", node: null }];
+    d.plan.logs[0].repo = "acme/pantry-ios";
+    assert.deepEqual(keys(run(d).errors), ["missing-key plan.logs[0].touches[0].paths"]);
+    d.plan.logs[0].touches[0].paths = ["Sources/Billing/A.swift", "Sources/BillingKit/B.swift"];
+    assert.deepEqual(run(d).errors, []);
+    // under a listed folder counts; a sibling with the same prefix does not
+    assert.deepEqual(keys(run(d).warnings), ["untracked-touch plan.logs[0].touches[0].paths[1]"]);
+    // the same path in a different repo does not count either
+    d.plan.logs[0].touches[0].paths = ["Sources/Billing/A.swift"];
+    d.plan.logs[0].touches[0].repo = "acme/other";
+    d.plan.logs[0].repo = "acme/other";
+    assert.deepEqual(keys(run(d).warnings), ["untracked-touch plan.logs[0].touches[0].paths[0]"]);
+  });
+
+  test("a log's repo is owner/name or null", () => {
+    const d = readyDraft();
+    d.plan.logs[0].repo = "pantry";
+    d.plan.logs[1].repo = null;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.logs[0].repo"]);
+  });
+});
+
+describe("a session shaped like a real one", () => {
+  test("three repos, two without a map, started from a rough log, on a board with no UI label", () => {
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.ui_label = null;
+    d.touches.push(
+      { repo: "acme/pantry-plugin", node: null, paths: ["skills/map/references/format.md", "skills/map/scripts/"], change: "changed", why: "the format gains a document per node" },
+      { repo: "acme/pantry-mac", node: null, paths: ["Sources/MapNodePanel.swift"], change: "changed", why: "the panel shows the document" },
+    );
+    d.reading.push(
+      { repo: "acme/pantry-plugin", area: "map skill", notes: "The check ignores unknown files under .logbook/map (skills/map/scripts/map-rules.mjs:116)." },
+      { repo: "acme/pantry-mac", area: "map panel", notes: "The panel is 380 points wide (Sources/MapNodePanel.swift:19)." },
+    );
+    d.plan.logs[2].ux = "attached";
+    d.plan.logs.push(
+      { key: "format-docs", repo: "acme/pantry-plugin", title: "Map format: a document per part", summary: "Add docs/<id>.md to the map format and its check", size: "M", labels: ["feature"], touches: [{ repo: "acme/pantry-plugin", node: null, paths: ["skills/map/references/format.md", "skills/map/scripts/map-check.mjs"] }], blocked_by: [], acceptance: ["format.md defines the document"], ux: "none" },
+      { key: "panel-document", repo: "acme/pantry-mac", title: "The node panel shows the document", summary: "Show a part's document at the top of its panel", size: "S", labels: ["mac"], touches: [{ repo: "acme/pantry-mac", node: null, paths: ["Sources/MapNodePanel.swift"] }], blocked_by: [3], acceptance: ["The document is the first thing in the panel"], ux: "attached" },
+    );
+    d.plan.source = "close";
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(run(d).warnings, []);
+  });
+});
+
+describe("reading", () => {
+  test("each note names a repo and an area and stays short", () => {
+    const d = readyDraft();
+    d.reading.push({ repo: "pantry", area: "", notes: "x:1" });
+    d.reading.push({ repo: null, area: "ios", notes: "see a.swift:1 " + "x".repeat(NOTES_MAX) });
+    d.reading.push({ area: "web" });
+    d.reading.push("billing");
+    assert.deepEqual(keys(run(d).errors).sort(), [
+      "invalid-value reading[1].area",
+      "invalid-value reading[1].repo",
+      "invalid-value reading[2].notes",
+      "invalid-value reading[4]",
+      "missing-key reading[3].notes",
+      "missing-key reading[3].repo",
+    ]);
+  });
+
+  test("reading must be an array when present", () => {
+    const d = readyDraft();
+    d.reading = {};
+    assert.deepEqual(keys(run(d).errors), ["invalid-value reading"]);
+  });
+});
+
+describe("the source log and the UI label", () => {
+  test("source is a board ref, and at ready the plan says what happens to it", () => {
+    const d = readyDraft();
+    d.source = "log 46";
+    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value source"]);
+    d.source = "LOG-46";
+    assert.deepEqual(keys(run(d).errors), ["incomplete plan.source"]);
+    d.plan.source = "close";
+    assert.deepEqual(run(d).errors, []);
+    d.plan.source = "keep";
+    assert.deepEqual(run(d).errors, []);
+    d.status = "drafting";
+    delete d.plan.source;
+    assert.deepEqual(run(d).errors, []);
+    d.source = null;
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("plan.source: one of close, keep, update; update needs a single log; none without a source", () => {
+    const d = readyDraft();
+    d.plan.source = "close";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
+    d.source = "LOG-46";
+    d.plan.source = "delete";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
+    d.plan.source = "update";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
+  });
+
+  test("ui_label is a label name or null", () => {
+    const d = readyDraft();
+    d.ui_label = "";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value ui_label"]);
+    d.ui_label = null;
+    d.plan.logs[2].ux = "attached";
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("with no UI label on the board, a surface log built later has nothing to gate it", () => {
+    const d = readyDraft();
+    d.ui_label = null;
+    assert.deepEqual(keys(run(d).errors), ["ux-unenforced plan.logs[2].ux"]);
+    d.status = "drafting";
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(keys(run(d).warnings), ["ux-unenforced plan.logs[2].ux"]);
   });
 });
 
@@ -230,11 +431,35 @@ describe("external ids, paths and listings", () => {
     assert.equal(externalId({ slug: "pdf-invoices" }, "invoices-table"), "ideate:pdf-invoices:invoices-table");
   });
 
-  test("the draft path: LOGBOOK_DRAFT wins, else under the home directory, never in the repo", () => {
-    assert.equal(draftPath({ env: { LOGBOOK_DRAFT: "/tmp/x/draft.json" }, home: "/Users/a", repoName: "pantry", slug: "pdf-invoices" }), "/tmp/x/draft.json");
-    assert.equal(draftPath({ env: {}, home: "/Users/a", repoName: "pantry", slug: "pdf-invoices" }), "/Users/a/.logbook/ideate/pantry/pdf-invoices/draft.json");
-    assert.equal(draftPath({ env: { LOGBOOK_DRAFT: "" }, home: "/Users/a", repoName: "pantry", slug: "s" }), "/Users/a/.logbook/ideate/pantry/s/draft.json");
+  test("the draft path: under the home directory by slug, never in the repo", () => {
+    assert.deepEqual(draftPath({ env: {}, home: "/Users/a/", repoName: "pantry", slug: "pdf-invoices" }), {
+      path: "/Users/a/.logbook/ideate/pantry/pdf-invoices/draft.json",
+      slug: "pdf-invoices",
+      given: false,
+    });
+    assert.equal(draftPath({ env: { LOGBOOK_DRAFT: "" }, home: "/Users/a", repoName: "pantry", slug: "s" }).path, "/Users/a/.logbook/ideate/pantry/s/draft.json");
     assert.throws(() => draftPath({ env: {}, home: "/Users/a", repoName: "pantry", slug: "../etc" }));
+    assert.throws(() => draftPath({ env: {}, home: "/Users/a", repoName: "pantry", slug: null }));
+  });
+
+  test("a handed-in path wins (--draft over LOGBOOK_DRAFT), and its folder is the slug", () => {
+    const env = { LOGBOOK_DRAFT: "/lab/from-env/draft.json" };
+    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null }), { path: "/lab/from-env/draft.json", slug: "from-env", given: true });
+    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null, flag: "/lab/from-flag/draft.json" }), {
+      path: "/lab/from-flag/draft.json",
+      slug: "from-flag",
+      given: true,
+    });
+    // the same slug may be passed; a different one is refused
+    assert.equal(draftPath({ env: {}, home: "/h", repoName: "p", slug: "x", flag: "/lab/x/draft.json" }).slug, "x");
+    assert.throws(() => draftPath({ env: {}, home: "/h", repoName: "p", slug: "y", flag: "/lab/x/draft.json" }), /folder/);
+  });
+
+  test("a handed-in path is absolute, a .json file, in a folder named like a slug", () => {
+    assert.deepEqual(givenDraft("/Users/a/Lab//pdf-invoices/draft.json"), { path: "/Users/a/Lab/pdf-invoices/draft.json", slug: "pdf-invoices" });
+    for (const bad of ["lab/x/draft.json", "/lab/x/", "/lab/x/draft.txt", "/draft.json", "/lab/Not A Slug/draft.json", "/lab/../x/draft.json", `/lab/${"a".repeat(61)}/draft.json`, null]) {
+      assert.throws(() => givenDraft(bad), undefined, String(bad));
+    }
   });
 
   test("listing saved drafts: newest first, broken files named, not hidden", () => {

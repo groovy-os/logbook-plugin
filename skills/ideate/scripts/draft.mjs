@@ -2,10 +2,15 @@
 // The ideate draft file: where it lives, saving it safely, listing saved ones.
 // No dependencies.
 //
-//   node draft.mjs path <slug>          print this repo's draft path for <slug>
+//   node draft.mjs path <slug> [--json]          this repo's draft path for <slug>
+//   node draft.mjs path --draft <path> [--json]  check a path a viewer handed in;
+//                                                its folder's name is the slug
 //   node draft.mjs save <path>          read a draft as JSON on stdin, check it,
 //                                       write it atomically (refused if invalid)
 //   node draft.mjs list [--json]        this repo's saved drafts, newest first
+//
+// With LOGBOOK_DRAFT set, `path` behaves as if given `--draft $LOGBOOK_DRAFT`
+// (an explicit --draft wins). --json prints { "path", "slug", "given" }.
 //
 // Exit codes: 0 done, 1 the draft is invalid (nothing written), 3 could not run.
 // Rules (validation, paths, listing order) live in draft-rules.mjs.
@@ -17,7 +22,8 @@ import { basename, dirname, join } from "node:path";
 import { checkDraft, draftPath, listDrafts, report } from "./draft-rules.mjs";
 
 const USAGE = `usage:
-  node draft.mjs path <slug>
+  node draft.mjs path <slug> [--json]
+  node draft.mjs path --draft <path> [--json]
   node draft.mjs save <path>      (draft JSON on stdin)
   node draft.mjs list [--json]`;
 
@@ -63,7 +69,7 @@ function save(path) {
     return 1;
   }
   const out = JSON.stringify(value, null, 2) + "\n";
-  const result = checkDraft(out);
+  const result = checkDraft(out, { folder: basename(dirname(path)) });
   if (result.errors.length > 0) {
     process.stderr.write(report(result));
     process.stderr.write("draft: not saved\n");
@@ -108,13 +114,31 @@ function list(json) {
   return 0;
 }
 
+function path(args) {
+  let flag = null;
+  let slug = null;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--json") json = true;
+    else if (a === "--draft") {
+      if (i + 1 >= args.length) throw new CannotRun(`--draft needs a path\n${USAGE}`);
+      flag = args[++i];
+    } else if (a.startsWith("--draft=")) flag = a.slice("--draft=".length);
+    else if (slug === null && !a.startsWith("--")) slug = a;
+    else throw new CannotRun(`unexpected argument ${JSON.stringify(a)}\n${USAGE}`);
+  }
+  const handed = (flag !== null && flag !== "") || Boolean(process.env.LOGBOOK_DRAFT);
+  if (!handed && slug === null) throw new CannotRun(`path needs a slug, or --draft <path>\n${USAGE}`);
+  const r = draftPath({ env: process.env, home: home(), repoName: handed ? "-" : repoName(), slug, flag });
+  process.stdout.write(json ? JSON.stringify(r, null, 2) + "\n" : `${r.path}\n`);
+  return 0;
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   try {
-    if (cmd === "path" && rest.length === 1) {
-      process.stdout.write(draftPath({ env: process.env, home: home(), repoName: process.env.LOGBOOK_DRAFT ? "-" : repoName(), slug: rest[0] }) + "\n");
-      return 0;
-    }
+    if (cmd === "path") return path(rest);
     if (cmd === "save" && rest.length === 1) return save(rest[0]);
     if (cmd === "list" && rest.every((a) => a === "--json")) return list(rest.includes("--json"));
     throw new CannotRun(`unknown command\n${USAGE}`);

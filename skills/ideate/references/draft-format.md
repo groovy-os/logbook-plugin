@@ -2,19 +2,32 @@
 
 The draft is the session's memory and the only file this skill writes. It holds the idea,
 what it touches, what was asked and answered, what is still assumed, and the proposed epic
-and logs. A viewer (Flight Deck's Ideate tab, later) watches it while the session runs and
-draws the touched nodes lit and the proposed ones as ghosts; `resume` reads it to carry on.
+and logs. A viewer (Flight Deck's Lab tab) starts sessions and watches the draft while they
+run, drawing the touched nodes lit and the proposed ones as ghosts; `resume` reads it to carry
+on. What a viewer may rely on is under **For viewers** at the end.
 
 ## Where it lives
 
-- `$LOGBOOK_DRAFT` when that is set (a viewer hands the path in).
+- **A path handed in.** `--draft <absolute path>` on the invocation, else `$LOGBOOK_DRAFT`;
+  the flag wins when both are set. The path is used exactly as given, and **the slug is the
+  name of the draft file's folder** (`/Users/a/Lab/pdf-invoices/draft.json` → `pdf-invoices`),
+  not one made from the idea, so the viewer knows the path before the session starts. The
+  folder name must be a valid slug and the file must end in `.json`.
 - Otherwise `~/.logbook/ideate/<repo name>/<slug>/draft.json`. `<repo name>` is the name
   part of the `origin` remote (`acme/pantry` → `pantry`), so every worktree and clone of
   one repo shares its drafts; with no remote, the top-level directory's name.
 - **Never inside the repo.** A draft is not part of the code and is never committed.
 
-`node <skill dir>/scripts/draft.mjs path <slug>` prints the path; use it rather than
-building one by hand.
+Get the path from the script rather than building one by hand:
+
+```bash
+node <skill dir>/scripts/draft.mjs path <slug> --json                # made from the idea
+node <skill dir>/scripts/draft.mjs path --draft "<path>" --json      # handed in
+```
+
+Both print `{ "path": …, "slug": …, "given": true|false }` (without `--json`, just the path).
+With `$LOGBOOK_DRAFT` set, `path --json` alone checks that path. A handed-in path that is not
+absolute, or whose folder is not a valid slug, is refused (exit `3`).
 
 ## Writing it
 
@@ -29,7 +42,7 @@ JSON
 `save` checks the draft first and refuses an invalid one (exit `1`, nothing written, the
 errors on stderr). A valid one is written **atomically** — a temp file beside it, then a
 rename — so a viewer never reads half a draft. Warnings are printed and do not stop the
-save. The file is laid out as `JSON.stringify(value, null, 2)` plus a newline, keys in the
+save; one of them (`slug-not-folder`) says the slug differs from the folder it is saved in. The file is laid out as `JSON.stringify(value, null, 2)` plus a newline, keys in the
 order below.
 
 `node <skill dir>/scripts/draft-check.mjs <path> [--json]` checks a draft without writing
@@ -46,12 +59,15 @@ Every key is required unless marked optional. Keys in this order.
   "depth": "standard",
   "slug": "pdf-invoices",
   "repo": "acme/pantry",
+  "source": "LOG-46",
   "title": "PDF invoices for each payment",
   "pitch": "Account owners can download a PDF invoice for every payment, so their accountant stops asking for screenshots.",
   "status": "asking",
   "updated_at": "2026-11-28T15:04:05.000Z",
   "map": true,
+  "ui_label": "front-end",
   "touches": [],
+  "reading": [],
   "proposed": { "nodes": [], "edges": [] },
   "questions": [],
   "readiness": [],
@@ -69,12 +85,15 @@ Every key is required unless marked optional. Keys in this order.
 | `depth` | string | `quick`, `standard` or `deep`. |
 | `slug` | string | Kebab-case, at most 60 characters, made from the title when the session starts and **never changed** afterwards: it is the folder name and part of every item's external id. |
 | `repo` | string or null | This repo as `owner/name` (from the `origin` remote), or `null` when there is no remote. |
+| `source` | string or null | **Optional.** The log the session started from (`/logbook:ideate LOG-46`), as its board ref. Absent or `null` otherwise. |
 | `title` | string | Short, plain: what the feature is called. |
 | `pitch` | string | The two-line restatement from step 1: what it does, for whom. May be `""` until step 1 ends. |
 | `status` | string | `understanding`, `reading`, `asking`, `drafting`, `ready`, `filed` — the step the session is in (see below). |
 | `updated_at` | string | ISO 8601 time of this save. |
 | `map` | boolean | Whether this repo has a `.logbook/map/`. |
+| `ui_label` | string or null | **Optional.** The board label that marks UI work (the one that makes `logbook:loop` require a UX spec), found in step 2; `null` when the board has none. Absent until the labels are read. |
 | `touches` | array | What the idea touches. See below. |
+| `reading` | array | **Optional.** What step 2 read, per repo and area, kept for the brief writers in step 6. See below. |
 | `proposed` | object | `{ "nodes": [...], "edges": [...] }`: the map changes the idea would make. See below. |
 | `questions` | array | Every question asked, with its recommendation and answer. |
 | `readiness` | array | The mode's readiness checklist, item by item. |
@@ -104,7 +123,26 @@ At `filed` it requires a ref for the epic and every log.
   it).
 - `why`: one plain line.
 
-A node in another repo is a touch with that repo's `owner/name` and that map's node id.
+A node in another repo is a touch with that repo's `owner/name` and that map's node id. A
+file in another repo with no map is a touch with that repo's `owner/name`, `node: null` and
+`paths`.
+
+### `reading[]` (optional)
+
+```json
+{ "repo": "acme/pantry", "area": "billing", "notes": "Payments arrive through app/api/stripe/route.ts:31, which calls recordPayment (lib/billing.ts:88). Tests: lib/billing.test.ts, npm test -- billing. Nearest feature of the same shape: receipts (lib/receipts.ts:12)." }
+```
+
+Step 2 fills it from the area readers' reports (or from your own reading when you did not fan
+out), one entry per repo and area read. It is what lets the brief writers in step 6 work
+without reading the code again.
+
+- `repo`: `owner/name`, or `null` for this repo when it has no remote.
+- `area`: the map area or node, or the folder, that was read; a short name.
+- `notes`: what a brief needs — the files that will change, the nearest pattern to copy, the
+  test command and where tests live, rules that apply, anything that must not be touched —
+  each claim with its `file:line`. At most 2,000 characters (more is an error: keep what a
+  brief needs). A note with no `file:line` in it is a warning.
 
 ### `proposed`
 
@@ -136,7 +174,7 @@ with optional `at`, `contract` and `note` exactly as in the map.
 `round` counts from 1; at most four questions per round (more is a warning). `readiness`
 is the checklist item it settles, or `null`. `trigger` (optional) says what raised it: a map
 trigger from SKILL.md (`contract`, `edge-contract`, `shared`, `risk:<node>/<id>`, `new-table`,
-`new-data`, `other-repo`, `surface`) or `checklist`. `answer` is the person's choice in
+`new-data`, `other-repo`, `surface`, `ui-label`) or `checklist`. `answer` is the person's choice in
 their words, or `null` until answered — a question left unanswered when the person says
 "file it" stays `null` and its readiness item becomes `assumed` with the recommendation as
 the assumption.
@@ -188,13 +226,15 @@ what would go wrong, in this feature's terms.
       "title": "Invoices table and numbering",
       "summary": "Add the invoices table with gapless per-account numbers",
       "size": "M",
+      "repo": "acme/pantry",
       "labels": ["backend", "billing"],
       "touches": [{ "repo": "acme/pantry", "node": "invoices-table" }],
       "blocked_by": [],
       "acceptance": ["Each account's invoice numbers start at 1 and have no gaps"],
       "ux": "none"
     }
-  ]
+  ],
+  "source": "close"
 }
 ```
 
@@ -205,14 +245,27 @@ what would go wrong, in this feature's terms.
   plan.
 - `size`: `S`, `M`, `L` or `XL` (XL is a warning: split it).
 - `summary`: at most 120 characters, imperative, as `logbook:add` requires.
+- `repo` (optional): the repo the log is built in, `owner/name` or `null`; defaults to the
+  draft's `repo`. Set it on every log built somewhere else. A log whose touches are all in
+  one repo other than the one it would be built in is a warning (`repo-unsaid`).
 - `labels`: names that exist on the board (`list_labels`), checked before filing.
-- `touches`: entries of the draft's `touches`, by repo and node (one not listed there is a
-  warning).
+- `touches`: entries of the draft's `touches`. A map node is `{ "repo", "node" }`, matched by
+  repo and node. A file in a repo with no map is `{ "repo", "node": null, "paths": [...] }`,
+  matched by repo and path: each path must be one of that repo's no-map touched paths, or sit
+  under one of them (a folder). One not listed there is a warning.
 - `blocked_by`: indexes into `logs` of the logs that must land first; no self, no cycles.
 - `acceptance`: the checkable criteria, the same strings that become the log's tasks.
 - `ux`: `none` (no surface), `at-build` (`logbook:ux` will run when it is built) or
-  `attached` (a `ux-spec.md` is filed with it). A log labelled `front-end`, `frontend` or
-  `ui` with `none` is a warning.
+  `attached` (a `ux-spec.md` is filed with it). `at-build` works only through the board's UI
+  label, so with `ui_label: null` it is an error from `ready` on (a warning before): attach
+  the spec. A log carrying the UI label with `none`, or `at-build` without the label, is a
+  warning. With `ui_label` absent the check says nothing about labels.
+- `source` (optional, on the plan): what happens to the draft's `source` log, decided with
+  the plan's approval. `close` (closed as replaced by the new epic, and linked to it),
+  `keep` (left open, linked to the epic) or `update` (a single-log plan rewrites the source
+  log in place; needs `epic: null` and one log). Required from `ready` on when the draft has
+  a `source`; an error when it has none. A single-log plan with `close` or `keep` is a
+  warning: it would file a twin of the source.
 
 ### `filed`
 
@@ -221,4 +274,25 @@ what would go wrong, in this feature's terms.
 ```
 
 `epic` is `null` when there was no epic. Write each ref as soon as the server returns it, so
-a retry after a failure knows what already exists.
+a retry after a failure knows what already exists. When the plan updates the source log in
+place, its one log's ref is the source's ref.
+
+## For viewers
+
+A viewer (Flight Deck's Lab tab) may start a session with a draft path it chose and watch
+that file. It may rely on:
+
+- **The path.** It passes `--draft <absolute path>` (or sets `$LOGBOOK_DRAFT`); the session
+  writes there and nowhere else. The folder's name is the slug, so pick the path as
+  `<anywhere>/<slug>/draft.json` with a kebab-case slug of at most 60 characters. The file
+  does not exist until the session's first save, which comes before step 1's question.
+- **Atomic saves.** Every save is a whole, valid draft written to a temp file beside it and
+  renamed over it. Watch the folder (or the file by path, re-opening on change); a read never
+  sees half a draft. Temp files start with `.` and end in `.tmp`; ignore them.
+- **`status` and the steps.** `understanding` → step 1 (understanding the idea);
+  `reading` → steps 2 and 3 (reading the code, where it lands); `asking` → step 4
+  (questions); `drafting` → step 5 (the plan is shown, waiting for approval); `ready` →
+  approved, step 6 (filing) in progress; `filed` → done, `filed` holds the refs. Status only
+  moves forward, except that a change at step 5 may send it back to `asking`.
+- **Unknown keys.** New optional keys may appear in a later release without a version change;
+  ignore keys you do not know. `version` changes only when an existing key changes meaning.

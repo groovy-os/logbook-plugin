@@ -96,6 +96,15 @@ describe("draft save", () => {
     assert.ok(existsSync(path));
   });
 
+  test("a slug that is not the name of the folder it is saved in is a warning", () => {
+    const path = join(scratch, "save5", "another-slug", "draft.json");
+    const r = run(DRAFT, ["save", path], { input: JSON.stringify(readyDraft()) });
+    assert.equal(r.code, 0);
+    assert.match(r.stderr, /slug-not-folder/);
+    const ok = join(scratch, "save5", "pdf-invoices", "draft.json");
+    assert.equal(run(DRAFT, ["save", ok], { input: JSON.stringify(readyDraft()) }).stderr, "");
+  });
+
   test("not JSON on stdin: exit 1, nothing written", () => {
     const path = join(scratch, "save4", "draft.json");
     assert.equal(run(DRAFT, ["save", path], { input: "{ nope" }).code, 1);
@@ -111,10 +120,40 @@ describe("draft path and list", () => {
     assert.equal(r.stdout.trim(), join(home, ".logbook", "ideate", "pantry", "pdf-invoices", "draft.json"));
   });
 
-  test("path: the directory name when there is no remote; LOGBOOK_DRAFT wins", () => {
+  test("path: the directory name when there is no remote", () => {
     const dir = repo("no-remote");
     assert.equal(run(DRAFT, ["path", "x"], { cwd: dir }).stdout.trim(), join(home, ".logbook", "ideate", "no-remote", "x", "draft.json"));
-    assert.equal(run(DRAFT, ["path", "x"], { cwd: dir, env: { LOGBOOK_DRAFT: "/tmp/given.json" } }).stdout.trim(), "/tmp/given.json");
+  });
+
+  test("path --draft: a viewer's path is used as given and its folder is the slug; --json says so", () => {
+    const dir = repo("viewer");
+    const given = join(scratch, "lab", "node-documents", "draft.json");
+    const r = run(DRAFT, ["path", "--draft", given, "--json"], { cwd: dir });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { path: given, slug: "node-documents", given: true });
+    assert.equal(run(DRAFT, ["path", `--draft=${given}`], { cwd: dir }).stdout.trim(), given);
+    // no git needed: a viewer may ask before anything else
+    assert.equal(run(DRAFT, ["path", "--draft", given]).stdout.trim(), given);
+  });
+
+  test("path: LOGBOOK_DRAFT works like --draft, and --draft wins over it", () => {
+    const dir = repo("env-viewer");
+    const fromEnv = join(scratch, "lab", "from-env", "draft.json");
+    const fromFlag = join(scratch, "lab", "from-flag", "draft.json");
+    const env = { LOGBOOK_DRAFT: fromEnv };
+    assert.deepEqual(JSON.parse(run(DRAFT, ["path", "--json"], { cwd: dir, env }).stdout), { path: fromEnv, slug: "from-env", given: true });
+    assert.equal(run(DRAFT, ["path", "from-env"], { cwd: dir, env }).stdout.trim(), fromEnv);
+    assert.equal(run(DRAFT, ["path", "--draft", fromFlag], { cwd: dir, env }).stdout.trim(), fromFlag);
+    // a slug that is not the folder's name is refused
+    assert.equal(run(DRAFT, ["path", "other"], { cwd: dir, env }).code, 3);
+  });
+
+  test("path --draft refuses a relative path, a folder that is not a slug, or no path at all", () => {
+    const dir = repo("viewer-bad");
+    assert.equal(run(DRAFT, ["path", "--draft", "lab/x/draft.json"], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path", "--draft", join(scratch, "Lab Folder", "draft.json")], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path", "--draft"], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path"], { cwd: dir }).code, 3);
   });
 
   test("path refuses a slug that is not kebab-case", () => {

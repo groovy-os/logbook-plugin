@@ -1,5 +1,6 @@
 // A complete, valid draft (status `ready`) for an invented feature, used by
-// the rule tests. Each test copies it and breaks one thing.
+// the rule tests. Each test copies it and breaks one thing. It carries the
+// optional `ui_label` and `reading`; `source` is added by the tests that need it.
 
 export function readyDraft() {
   return {
@@ -13,12 +14,20 @@ export function readyDraft() {
     status: "ready",
     updated_at: "2026-11-28T15:04:05.000Z",
     map: true,
+    ui_label: "front-end",
     touches: [
       { repo: "acme/pantry", node: "billing", change: "changed", why: "creates an invoice when a payment succeeds" },
       { repo: "acme/pantry", node: "stripe-webhook", change: "changed", why: "hands the paid event to billing" },
       { repo: "acme/pantry", node: "invoices-table", change: "new", why: "one row per invoice, numbered per account" },
       { repo: "acme/pantry", node: "pantry-ui", change: "changed", why: "an Invoices list on the billing page" },
       { repo: "acme/pantry", node: "photo-store", change: "read", why: "the PDFs are stored beside photos, private" },
+    ],
+    reading: [
+      {
+        repo: "acme/pantry",
+        area: "billing",
+        notes: "Payments arrive through app/api/stripe/route.ts:31, which calls recordPayment in lib/billing.ts:88. Tests live in lib/billing.test.ts; run npm test -- billing.",
+      },
     ],
     proposed: {
       nodes: [
