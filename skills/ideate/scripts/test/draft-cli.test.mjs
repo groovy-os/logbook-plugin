@@ -144,6 +144,15 @@ describe("draft save", () => {
     assert.ok(existsSync(dotted));
   });
 
+  test("save checks the path before it reads stdin", () => {
+    // Not JSON on stdin and a bad path: a refusal of the path (exit 3) shows the
+    // path was checked first; reading stdin first would fail on the JSON (exit 1).
+    const r = run(DRAFT, ["save", join(scratch, "x", "Not A Slug", "evil.txt")], { input: "{ nope" });
+    assert.equal(r.code, 3, r.stderr);
+    assert.match(r.stderr, /draft path/);
+    assert.doesNotMatch(r.stderr, /not JSON/);
+  });
+
   test("not JSON on stdin: exit 1, nothing written", () => {
     const path = draftAt("save4");
     assert.equal(run(DRAFT, ["save", path], { input: "{ nope" }).code, 1);

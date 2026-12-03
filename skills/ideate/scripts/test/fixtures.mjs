@@ -160,3 +160,22 @@ export function openingDraft(slug = "session-20261129-143210") {
     filed: null,
   };
 }
+
+// Where a source log stood when the session read it (`source_seen`): open,
+// nobody on it, no pull request, nothing waiting on it — not live.
+export function quietSource() {
+  return { status: "backlog", assignees: [], prs: [], blocked_by: [], blocks: [], seen_at: "2026-11-28T15:00:00.000Z" };
+}
+
+// A source log someone is working on: in progress, assigned, a pull request
+// linked, two logs waiting on it — live.
+export function liveSource() {
+  return {
+    status: "in_progress",
+    assignees: ["ana@acme.test"],
+    prs: ["https://github.com/acme/pantry/pull/12"],
+    blocked_by: ["LOG-40"],
+    blocks: ["LOG-87", "LOG-89"],
+    seen_at: "2026-11-28T15:00:00.000Z",
+  };
+}

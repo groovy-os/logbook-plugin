@@ -66,6 +66,7 @@ Every key is required unless marked optional. Keys in this order.
   "slug": "pdf-invoices",
   "repo": "acme/pantry",
   "source": "LOG-46",
+  "source_seen": { "status": "backlog", "assignees": [], "prs": [], "blocked_by": [], "blocks": [], "seen_at": "2026-11-28T15:00:00.000Z" },
   "title": "PDF invoices for each payment",
   "pitch": "Account owners can download a PDF invoice for every payment, so their accountant stops asking for screenshots.",
   "said": ["Our accountant keeps asking for screenshots of Stripe emails every month…"],
@@ -93,6 +94,7 @@ Every key is required unless marked optional. Keys in this order.
 | `slug` | string | Kebab-case, at most 60 characters, and **never changed** once the draft exists: it is the folder name and part of every item's external id. Made from the idea, or, when a path is handed in, the folder's name (which need not describe the idea: `session-20261129-143210` is fine; the title carries the meaning). |
 | `repo` | string or null | This repo as `owner/name` (from the `origin` remote), or `null` when there is no remote. |
 | `source` | string or null | **Optional.** The log the session started from (`/logbook:ideate LOG-46`), as its board ref. Absent or `null` otherwise. |
+| `source_seen` | object or null | **Optional; required from `ready` on when there is a `source`.** Where the source log stood when the session last read it (see below). Only with a `source`. |
 | `title` | string | Short, plain: what the feature is called. May be `""` only at `understanding`. |
 | `pitch` | string | The two-line restatement from step 1: what it does, for whom. May be `""` until step 1 ends. |
 | `said` | array | **Optional.** What the person typed, verbatim: the opener, the follow-up, corrections and free-text answers, one string each, saved as soon as they are typed. At most 4,000 characters an entry and 20,000 in all (keep the parts that carry intent, word for word). Anything in it is never asked again. |
@@ -242,7 +244,7 @@ what would go wrong, in this feature's terms.
       "ux": "none"
     }
   ],
-  "source": "close"
+  "source": "keep"
 }
 ```
 
@@ -269,23 +271,65 @@ what would go wrong, in this feature's terms.
   the spec. A log carrying the UI label with `none`, or `at-build` without the label, is a
   warning. With `ui_label` absent the check says nothing about labels.
 - `source` (optional, on the plan): what happens to the draft's `source` log, decided with
-  the plan's approval. `close` (closed as replaced by the new epic or log, and linked to
-  it), `keep` (left open, linked to the epic) or `update` (a single-log plan rewrites the
-  source log in place, its tasks included; needs `epic: null` and one log). Required from
-  `ready` on when the draft has a `source`; an error when it has none. A single-log plan
-  normally uses `update`; it uses `close` when the source has tasks the plan drops and the
-  board's tools cannot remove a task (SKILL.md step 5). A single-log plan with `keep` is a
-  warning: it would leave a twin of the source open.
+  the plan's approval. `update` (a single-log plan rewrites the source log in place; needs
+  `epic: null` and one log) is the default for a single log, and `keep` (left open, linked
+  to the epic) for an epic. `close` replaces the source: the new log, or the epic's logs,
+  take over its blockers, the logs waiting on it, its links and its assignees, and only
+  then is it closed as replaced (SKILL.md step 6.8). It is only ever the person's explicit
+  choice. Required from `ready` on when the draft has a `source`; an error when it has
+  none. A single-log plan with `keep` is a warning (`source-twin`): it would leave a twin
+  of the source open.
+- `replace_confirmed` (optional, on the plan): `true` when the person confirmed, in a
+  second question naming the consequences, that a **live** source is to be replaced. A live
+  source is one `source_seen` shows `in_progress` or `stuck`, assigned to someone, with a
+  pull request linked, or blocking another log. From `ready` on, `source: "close"` on a
+  live source without it is an error (`unconfirmed-replace`; a warning before). `true`
+  without `source: "close"` is an error.
+- `superseded_tasks` (optional, on the plan): the source's old tasks, word for word, that
+  an in-place update leaves on its checklist marked superseded because the board's tools
+  cannot remove a task. Only with `source: "update"`; none may also be an acceptance
+  criterion.
+
+### `source_seen`
+
+```json
+{
+  "status": "in_progress",
+  "assignees": ["ana@acme.test"],
+  "prs": ["https://github.com/acme/pantry/pull/12"],
+  "blocked_by": ["LOG-40"],
+  "blocks": ["LOG-87", "LOG-89"],
+  "seen_at": "2026-11-28T15:00:00.000Z"
+}
+```
+
+From `pull_item` (and `linked_logs`) on the source: its `status` (`backlog`,
+`in_progress`, `done` or `stuck`; another value is a warning), its assignees (names or
+emails), the pull requests linked to it, the logs it is `blocked_by` and the logs it
+`blocks` (board refs), and when it was read. Refreshed at step 5. Resume compares the board
+with it before it changes the source. Every key is required.
 
 ### `filed`
 
 ```json
-{ "epic": "LOG-50", "logs": [{ "key": "invoices-table", "ref": "LOG-51" }] }
+{
+  "epic": "LOG-50",
+  "logs": [{ "key": "invoices-table", "ref": "LOG-51" }],
+  "documents": [{ "ref": "LOG-50", "name": "feature-spec.md", "size": 4210 }],
+  "source_closed": false
+}
 ```
 
 `epic` is `null` when there was no epic. Write each ref as soon as the server returns it, so
 a retry after a failure knows what already exists. When the plan updates the source log in
 place, its one log's ref is the source's ref.
+
+- `documents` (optional): each document this session attached (`ref`, `name`, and the
+  `size` in bytes the tool reported), saved as soon as it is attached. A resume skips a
+  document still at its recorded size, and asks before replacing anything else.
+- `source_closed` (optional): `true` once this session closed the source, the last step of
+  a replacement. Only with `source: "close"`. A resume that finds the source open again
+  with this set knows someone reopened it, and asks.
 
 ## For viewers
 

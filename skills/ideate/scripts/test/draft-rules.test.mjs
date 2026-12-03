@@ -5,7 +5,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { checkDraft, draftPath, draftsRoot, givenDraft, isRepoName, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX, SAID_MAX } from "../draft-rules.mjs";
-import { readyDraft, openingDraft } from "./fixtures.mjs";
+import { quietSource, liveSource, readyDraft, openingDraft } from "./fixtures.mjs";
 
 const run = (d) => checkDraft(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n");
 const codes = (list) => list.map((f) => f.code);
@@ -282,6 +282,7 @@ describe("warnings (never block)", () => {
   test("a single-log plan from a source log should update it, not file a twin", () => {
     const d = readyDraft();
     d.source = "LOG-46";
+    d.source_seen = quietSource();
     d.plan.epic = null;
     d.plan.logs = [d.plan.logs[0]];
     d.plan.source = "keep";
@@ -356,6 +357,7 @@ describe("a session shaped like a real one", () => {
   test("three repos, two without a map, started from a rough log, on a board with no UI label", () => {
     const d = readyDraft();
     d.source = "LOG-46";
+    d.source_seen = quietSource();
     d.ui_label = null;
     d.touches.push(
       { repo: "acme/pantry-plugin", node: null, paths: ["skills/map/references/format.md", "skills/map/scripts/"], change: "changed", why: "the format gains a document per node" },
@@ -457,6 +459,8 @@ describe("the source log and the UI label", () => {
     d.source = "log 46";
     assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value source"]);
     d.source = "LOG-46";
+    assert.deepEqual(keys(run(d).errors).sort(), ["incomplete plan.source", "incomplete source_seen"]);
+    d.source_seen = quietSource();
     assert.deepEqual(keys(run(d).errors), ["incomplete plan.source"]);
     d.plan.source = "close";
     assert.deepEqual(run(d).errors, []);
@@ -466,6 +470,8 @@ describe("the source log and the UI label", () => {
     delete d.plan.source;
     assert.deepEqual(run(d).errors, []);
     d.source = null;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value source_seen"]);
+    delete d.source_seen;
     assert.deepEqual(run(d).errors, []);
   });
 
@@ -474,10 +480,111 @@ describe("the source log and the UI label", () => {
     d.plan.source = "close";
     assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
     d.source = "LOG-46";
+    d.source_seen = quietSource();
     d.plan.source = "delete";
     assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
     d.plan.source = "update";
     assert.deepEqual(keys(run(d).errors), ["invalid-value plan.source"]);
+  });
+
+  test("source_seen: where the source stood, each list of the right shape", () => {
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.plan.source = "keep";
+    d.source_seen = { ...quietSource(), status: "", assignees: [""], prs: [3], blocked_by: ["log 40"], blocks: "LOG-87" };
+    assert.deepEqual(keys(run(d).errors).sort(), [
+      "invalid-value source_seen.assignees[0]",
+      "invalid-value source_seen.blocked_by[0]",
+      "invalid-value source_seen.blocks",
+      "invalid-value source_seen.prs[0]",
+      "invalid-value source_seen.status",
+    ]);
+    d.source_seen = quietSource();
+    delete d.source_seen.seen_at;
+    assert.deepEqual(keys(run(d).errors), ["missing-key source_seen.seen_at"]);
+    d.source_seen = { ...quietSource(), status: "archived" };
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(keys(run(d).warnings), ["unknown-status source_seen.status"]);
+    // before ready it may be absent
+    d.status = "drafting";
+    delete d.source_seen;
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("replacing a live source needs the person's named confirmation; a quiet one does not", () => {
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.plan.source = "close";
+    d.source_seen = quietSource();
+    assert.deepEqual(run(d).errors, []);
+    // each sign of life on its own makes it live
+    for (const live of [{ status: "in_progress" }, { status: "stuck" }, { assignees: ["Ana"] }, { prs: ["https://github.com/acme/pantry/pull/12"] }, { blocks: ["LOG-87"] }]) {
+      d.source_seen = { ...quietSource(), ...live };
+      assert.deepEqual(keys(run(d).errors), ["unconfirmed-replace plan.replace_confirmed"], JSON.stringify(live));
+    }
+    // its own blockers do not make it live: they move with it
+    d.source_seen = { ...quietSource(), blocked_by: ["LOG-40"] };
+    assert.deepEqual(run(d).errors, []);
+    d.source_seen = liveSource();
+    const e = run(d).errors[0];
+    assert.match(e.message, /in progress, someone is assigned, a pull request is linked, other logs wait on it/);
+    d.plan.replace_confirmed = true;
+    assert.deepEqual(run(d).errors, []);
+    // keep and update never close it, so need no confirmation
+    delete d.plan.replace_confirmed;
+    d.plan.source = "keep";
+    assert.deepEqual(run(d).errors, []);
+    // before ready it is a warning: the person has not been asked yet
+    d.plan.source = "close";
+    d.status = "drafting";
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(keys(run(d).warnings), ["unconfirmed-replace plan.replace_confirmed"]);
+    // a confirmation without a replacement is a mistake
+    d.plan.source = "keep";
+    d.plan.replace_confirmed = true;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.replace_confirmed"]);
+  });
+
+  test("superseded tasks belong to an in-place update and are not criteria", () => {
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.source_seen = liveSource();
+    d.plan.epic = null;
+    d.plan.logs = [{ ...d.plan.logs[0], blocked_by: [] }];
+    d.plan.source = "update";
+    d.plan.superseded_tasks = ["Email the invoice as an attachment"];
+    // update keeps a live source as it is: no confirmation needed
+    assert.deepEqual(run(d).errors, []);
+    d.plan.superseded_tasks.push(d.plan.logs[0].acceptance[0], "");
+    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value plan.superseded_tasks[1]", "invalid-value plan.superseded_tasks[2]"]);
+    d.plan.superseded_tasks = ["Email the invoice as an attachment"];
+    d.plan.source = "close";
+    d.plan.replace_confirmed = true;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.superseded_tasks"]);
+    d.plan.superseded_tasks = [];
+    assert.deepEqual(run(d).errors, []);
+  });
+
+  test("filed records the documents attached and whether this session closed the source", () => {
+    const d = readyDraft();
+    d.filed = { epic: "LOG-50", logs: [], documents: [{ ref: "LOG-50", name: "feature-spec.md", size: 4210 }, { ref: "LOG-53", name: "ux-spec.md", size: 0 }] };
+    assert.deepEqual(run(d).errors, []);
+    d.filed.documents.push({ ref: "log 53", name: "spec.txt", size: -1 }, { ref: "LOG-53", name: "ux-spec.md" });
+    assert.deepEqual(keys(run(d).errors).sort(), [
+      "invalid-value filed.documents[2].name",
+      "invalid-value filed.documents[2].ref",
+      "invalid-value filed.documents[2].size",
+      "missing-key filed.documents[3].size",
+    ]);
+    d.filed.documents = [];
+    d.filed.source_closed = true;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value filed.source_closed"]);
+    d.source = "LOG-46";
+    d.source_seen = quietSource();
+    d.plan.source = "close";
+    assert.deepEqual(run(d).errors, []);
+    d.filed.source_closed = "yes";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value filed.source_closed"]);
   });
 
   test("ui_label is a label name or null", () => {

@@ -22,6 +22,12 @@ export const EXTERNAL_ID_MAX = 200; // the server's limit on external_id
 export const SLUG_MAX = 60;
 export const NOTES_MAX = 2000; // one reading note: enough for a brief writer, short enough to keep the draft small
 export const SOURCE_ACTIONS = ["close", "keep", "update"];
+// A board item's statuses, as the logbook server has them. An unknown one is a
+// warning: a newer server may add one.
+export const ITEM_STATUSES = ["backlog", "in_progress", "done", "stuck"];
+// A source log someone may be working on: closing it needs the person's
+// explicit, named confirmation (plan.replace_confirmed).
+export const LIVE_STATUSES = ["in_progress", "stuck"];
 export const SAID_MAX = 4000; // one thing the person typed, verbatim
 export const SAID_TOTAL_MAX = 20000; // everything in `said` together
 // Mode ids a draft may carry: the built ones have a file in references/modes/;
@@ -196,6 +202,33 @@ export function checkDraft(text, { folder } = {}) {
   if ("source" in d && d.source !== null) {
     if (isString(d.source) && REF_RE.test(d.source)) source = d.source;
     else v.bad("source", "the board ref of the log the session started from, such as LOG-46, or null");
+  }
+  // source_seen: where the source log stood when the session read it.
+  let sourceLive = null; // null: unknown
+  const liveWhy = [];
+  if ("source_seen" in d && d.source_seen !== null) {
+    if (source === null) v.bad("source_seen", "records the source log, but the draft has no source");
+    else if (v.object(d.source_seen, "source_seen")) {
+      const ss = d.source_seen;
+      if (v.has(ss, "status", "source_seen") && v.nonEmpty(ss.status, "source_seen.status")) {
+        if (!ITEM_STATUSES.includes(ss.status)) warn("unknown-status", "source_seen.status", `status "${ss.status}" is not one this version knows`);
+        if (LIVE_STATUSES.includes(ss.status)) liveWhy.push(ss.status === "stuck" ? "it is stuck" : "it is in progress");
+      }
+      const list = (key, test, what) => {
+        const k = `source_seen.${key}`;
+        if (!v.has(ss, key, "source_seen") || !v.array(ss[key], k)) return [];
+        ss[key].forEach((x, i) => { if (!test(x)) v.bad(`${k}[${i}]`, what); });
+        return ss[key];
+      };
+      if (list("assignees", (x) => isString(x) && x.trim() !== "", "a non-empty name or email").length > 0) liveWhy.push("someone is assigned");
+      if (list("prs", (x) => isString(x) && x.trim() !== "", "a pull request's URL").length > 0) liveWhy.push("a pull request is linked");
+      list("blocked_by", (x) => isString(x) && REF_RE.test(x), "a board ref such as LOG-12");
+      if (list("blocks", (x) => isString(x) && REF_RE.test(x), "a board ref such as LOG-12").length > 0) liveWhy.push("other logs wait on it");
+      if (v.has(ss, "seen_at", "source_seen")) v.nonEmpty(ss.seen_at, "source_seen.seen_at");
+      sourceLive = liveWhy.length > 0;
+    }
+  } else if (source !== null && status !== null && at(status, "ready")) {
+    err("incomplete", "source_seen", `at ${status} the draft records where ${source} stood (source_seen)`);
   }
   // title: may be "" only while the session opens; the idea names it in step 1.
   if (v.has(d, "title") && v.string(d.title, "title") && d.title.trim() === "" && !opening) v.bad("title", "must be a non-empty string once step 1 is done");
@@ -471,10 +504,29 @@ export function checkDraft(text, { folder } = {}) {
           // A single log that replaces the source closes it (close is right when
           // the source has tasks the plan drops and the board cannot remove
           // tasks); keeping the source open beside it files a twin.
-          else if (p.source === "keep" && p.epic === null && Array.isArray(p.logs) && p.logs.length === 1) warn("source-twin", "plan.source", `a single-log plan with keep leaves ${source} open beside a second log for the same work; update it in place (source: update), or close it as replaced`);
+          else if (p.source === "keep" && p.epic === null && Array.isArray(p.logs) && p.logs.length === 1) warn("source-twin", "plan.source", `a single-log plan with keep leaves ${source} open beside a second log for the same work; update it in place (source: update), or replace it (close) if the person chose that`);
+          // close replaces the source: never on a live source without the
+          // person's explicit, named confirmation.
+          if (p.source === "close" && source !== null && sourceLive === true && p.replace_confirmed !== true) {
+            const f = status !== null && at(status, "ready") ? err : warn;
+            f("unconfirmed-replace", "plan.replace_confirmed", `${source} is live (${liveWhy.join(", ")}); replacing it needs the person's explicit confirmation (plan.replace_confirmed: true)`);
+          }
         }
       } else if (source !== null && status !== null && at(status, "ready")) {
         err("incomplete", "plan.source", `at ${status} the plan says what happens to ${source}: close, keep or update`);
+      }
+      if ("replace_confirmed" in p && v.boolean(p.replace_confirmed, "plan.replace_confirmed") && p.replace_confirmed && p.source !== "close") {
+        v.bad("plan.replace_confirmed", "confirms replacing the source, but the plan does not replace it (source: close)");
+      }
+      // superseded_tasks: the source's old tasks an in-place update leaves on its
+      // checklist, marked superseded, because the board cannot remove them.
+      if ("superseded_tasks" in p && v.array(p.superseded_tasks, "plan.superseded_tasks")) {
+        const criteria = new Set(Array.isArray(p.logs) ? p.logs.flatMap((l) => (isObject(l) && Array.isArray(l.acceptance) ? l.acceptance : [])) : []);
+        p.superseded_tasks.forEach((t, i) => {
+          if (!v.nonEmpty(t, `plan.superseded_tasks[${i}]`)) return;
+          if (criteria.has(t)) v.bad(`plan.superseded_tasks[${i}]`, "is also an acceptance criterion; a task either holds or is superseded");
+        });
+        if (p.superseded_tasks.length > 0 && p.source !== "update") v.bad("plan.superseded_tasks", "belongs to an in-place update of the source (source: update)");
       }
     }
   }
@@ -490,6 +542,22 @@ export function checkDraft(text, { folder } = {}) {
         // its ref must be here. null is right only for a single-log plan, or
         // at ready, while filing is still under way.
         if (d.filed.epic === null && status === "filed" && isObject(d.plan) && isObject(d.plan.epic)) err("incomplete", "filed.epic", "no ref for the epic; the plan has one");
+      }
+      // documents: what this session attached, so a resume never overwrites a
+      // document someone changed since.
+      if ("documents" in d.filed && v.array(d.filed.documents, "filed.documents")) {
+        d.filed.documents.forEach((x, i) => {
+          const k = `filed.documents[${i}]`;
+          if (!v.object(x, k)) return;
+          if (v.has(x, "ref", k) && !(isString(x.ref) && REF_RE.test(x.ref))) v.bad(`${k}.ref`, "a board ref such as LOG-12");
+          if (v.has(x, "name", k) && v.nonEmpty(x.name, `${k}.name`) && !x.name.endsWith(".md")) v.bad(`${k}.name`, "a markdown file name such as ux-spec.md");
+          if (v.has(x, "size", k) && !(Number.isInteger(x.size) && x.size >= 0)) v.bad(`${k}.size`, "the size in bytes the tool reported");
+        });
+      }
+      // source_closed: this session closed the source (the last step of a
+      // replacement), so a resume can tell "not closed yet" from "reopened".
+      if ("source_closed" in d.filed && v.boolean(d.filed.source_closed, "filed.source_closed") && d.filed.source_closed && !(isObject(d.plan) && d.plan.source === "close")) {
+        v.bad("filed.source_closed", "only a plan that replaces its source (source: close) closes it");
       }
       if (v.has(d.filed, "logs", "filed") && v.array(d.filed.logs, "filed.logs")) {
         const got = new Set();
