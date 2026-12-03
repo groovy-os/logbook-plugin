@@ -674,9 +674,13 @@ Then, in this order:
           `source_seen`, set `plan.replace_confirmed: true` and save. On no, save
           `plan.source: "keep"`, **remove `plan.replace_confirmed`** (the check refuses a
           confirmation without a replacement), and do the `keep` steps instead: nothing is
-          closed. Anything an earlier run already handed over stays with the new log; say
-          so in the `keep` note and to the person: "LOG-87 and LOG-89 now wait on LOG-47,
-          not LOG-46; its links were copied there too."
+          closed. Anything an earlier run already handed over stays with the new log. To
+          see what that was, compare the source's `blocks`, links and assignees now with
+          `source_seen`, and the replacement's against the same. Say so in the `keep` note
+          and to the person: "LOG-87 and LOG-89 now wait on LOG-47, not LOG-46; its links
+          were copied there too." For a single-log plan this leaves two logs side by side,
+          so the check's `source-twin` warning is expected here: it was the person's
+          choice, so mention it and carry on.
      2. **Its blockers**: already on the replacement, from step 5.
      3. **The logs waiting on it.** For each log in its `blocks` that is not `done`:
         `pull_item` it and `update_item(<it>, blocked_by: <its set without the source, plus

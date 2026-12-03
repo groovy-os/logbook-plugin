@@ -104,10 +104,13 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   see whether the map changed at all:
 
   ```bash
-  git status --porcelain -- .logbook/map
+  git status --porcelain --untracked-files=all --ignored -- .logbook/map
   ```
 
-  Empty means the map is already true (a `refresh` that found nothing to fix): there is
+  The two flags matter: without them, map files git ignores (`.logbook/` in `.gitignore`)
+  or hides (`status.showUntrackedFiles=no`) print nothing, and new files would be skipped
+  as "up to date". With them, ignored files show as `!!`, so the add below runs and git
+  refuses, which stops the action as it should. Empty means the map is already true (a `refresh` that found nothing to fix): there is
   nothing to commit, so skip the commit and report "the map was already up to date". This
   matters because on a branch with other changes `git commit -- .logbook/map` with an
   unchanged map says "no changes added to commit" and exits 1, which is not a failure.
@@ -655,8 +658,8 @@ Re-run the check until it exits `0`. If something cannot honestly be resolved (a
 move on another branch), leave it, and say so. Commit only the map, as Step 0 says: the
 index check, then `git add .logbook/map && git commit -m "<message>" -- .logbook/map`, with
 the message in the repo's convention, e.g. `map: <what changed>` — or no commit at all when
-`git status --porcelain -- .logbook/map` is empty (the map was already up to date; say
-so). Report nodes added, changed
+`git status --porcelain --untracked-files=all --ignored -- .logbook/map` is empty (the map
+was already up to date; say so). Report nodes added, changed
 and retired; edges and risks that changed; flows touched; drift fixed; coverage before and
 after.
 

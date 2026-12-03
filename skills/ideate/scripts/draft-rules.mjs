@@ -524,7 +524,7 @@ export function checkDraft(text, { folder } = {}) {
         const criteria = new Set(Array.isArray(p.logs) ? p.logs.flatMap((l) => (isObject(l) && Array.isArray(l.acceptance) ? l.acceptance : [])) : []);
         p.superseded_tasks.forEach((t, i) => {
           if (!v.nonEmpty(t, `plan.superseded_tasks[${i}]`)) return;
-          if (criteria.has(t)) v.bad(`plan.superseded_tasks[${i}]`, "is also an acceptance criterion; a task either holds or is superseded");
+          if (criteria.has(t)) v.bad(`plan.superseded_tasks[${i}]`, "is also an acceptance criterion; a task either still holds or no longer applies");
         });
         if (p.superseded_tasks.length > 0 && p.source !== "update") v.bad("plan.superseded_tasks", "belongs to an in-place update of the source (source: update)");
       }

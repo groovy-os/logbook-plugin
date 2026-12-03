@@ -109,8 +109,10 @@ N/A — this mode is interview-led; SKILL.md's six steps run as written.
   action for that surface; otherwise `ux: at-build`, and the log says `logbook:ux` will run
   before it is built. `at-build` needs the board's UI label on the log; on a board with no
   UI label, every surface log is `attached`.
-- **Started from a log**: that log is closed as replaced by the epic (or kept, linked, if the
-  person chose so), or, for a single-log plan, rewritten in place.
+- **Started from a log**: by default that log stays open, linked to the epic (Recommended),
+  or, for a single-log plan, is rewritten to match the plan. Replacing it (closing it as
+  replaced, not finished) is only an explicit choice, never recommended, and a log someone
+  is working on needs a second confirmation. SKILL.md step 5 is the rule; follow it.
 
 ## Done well looks like
 
