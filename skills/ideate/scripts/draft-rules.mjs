@@ -50,43 +50,77 @@ export function externalId(draft, key) {
   return `ideate:${draft.slug}:${key}`;
 }
 
+/** The folder every draft lives under: ~/.logbook/ideate. */
+export function draftsRoot(home) {
+  if (!isString(home) || !home.startsWith("/")) throw new Error(`the home directory must be an absolute path: ${JSON.stringify(home)}`);
+  const parts = home.split("/").filter((p) => p !== "");
+  return "/" + [...parts, ".logbook", "ideate"].join("/");
+}
+
+/**
+ * A repo's folder name under the drafts root: one path segment, and not `.` or
+ * `..`. A dot-prefixed name (`.work`, a checkout with no remote) is fine: it
+ * cannot leave the root.
+ */
+export const isRepoName = (v) => isString(v) && v !== "" && v !== "." && v !== ".." && !v.includes("/") && !v.includes("\0");
+
 /**
  * Where the draft lives, and its slug. A path handed in (`--draft <path>`,
  * else LOGBOOK_DRAFT, both set by a viewer such as Flight Deck) wins, and then
  * the slug is the name of the draft file's folder, so the viewer knows the
  * path before the session starts. Otherwise the slug is the one made from the
- * idea and the path is ~/.logbook/ideate/<repo name>/<slug>/draft.json. Never
- * in the repo. Returns { path, slug, given }.
+ * idea. Either way the path is ~/.logbook/ideate/<repo name>/<slug>/draft.json,
+ * never in the repo. Returns { path, slug, given }.
  */
 export function draftPath({ env, home, repoName, slug, flag }) {
   const handed = isString(flag) && flag !== "" ? flag : env.LOGBOOK_DRAFT || null;
   if (handed !== null) {
-    const { path, slug: folder } = givenDraft(handed);
+    const { path, slug: folder } = givenDraft(handed, home);
     if (slug != null && slug !== folder) throw new Error(`the draft path names its slug "${folder}" (its folder); do not pass a different one (${JSON.stringify(slug)})`);
     return { path, slug: folder, given: true };
   }
   if (!isSlug(slug)) throw new Error(`slug must be kebab-case, at most ${SLUG_MAX} characters: ${JSON.stringify(slug)}`);
-  if (!isString(repoName) || repoName === "" || repoName.includes("/") || repoName.startsWith(".")) {
-    throw new Error(`bad repo name: ${JSON.stringify(repoName)}`);
-  }
-  return { path: `${home.replace(/\/+$/, "")}/.logbook/ideate/${repoName}/${slug}/draft.json`, slug, given: false };
+  if (!isRepoName(repoName)) throw new Error(`bad repo name: ${JSON.stringify(repoName)}`);
+  return { path: `${draftsRoot(home)}/${repoName}/${slug}/draft.json`, slug, given: false };
 }
 
 /**
- * Check a draft path handed in by a viewer: absolute, a .json file, no `.` or
- * `..` segments, inside a folder whose name is a valid slug. Returns { path, slug }.
+ * Check a draft path: the one a viewer hands in, and every path `save` is
+ * given. It must be exactly <drafts root>/<repo name>/<slug>/draft.json:
+ * absolute, no `.` or `..` segments, under ~/.logbook/ideate, one folder for
+ * the repo, one named like a slug, and the file draft.json. So a draft is
+ * never written into a repo or anywhere else. Returns { path, slug }.
  */
-export function givenDraft(path) {
-  if (!isString(path) || !path.startsWith("/")) throw new Error(`the draft path must be absolute: ${JSON.stringify(path)}`);
+export function givenDraft(path, home) {
+  const root = draftsRoot(home);
+  const shape = `${root}/<repo name>/<slug>/draft.json`;
+  if (!isString(path) || !path.startsWith("/")) throw new Error(`the draft path must be absolute (${shape}): ${JSON.stringify(path)}`);
   const parts = path.split("/").filter((p) => p !== "");
   if (parts.some((p) => p === "." || p === "..")) throw new Error(`the draft path must not contain . or .. segments: ${JSON.stringify(path)}`);
-  if (parts.length < 2 || !parts[parts.length - 1].endsWith(".json")) throw new Error(`the draft path must name a .json file inside a folder: ${JSON.stringify(path)}`);
+  const rootParts = root.split("/").filter((p) => p !== "");
+  const inRoot = rootParts.every((p, i) => parts[i] === p);
+  if (!inRoot || parts.length !== rootParts.length + 3 || parts[parts.length - 1] !== "draft.json") {
+    throw new Error(`the draft path must be ${shape}: ${JSON.stringify(path)}`);
+  }
+  const repo = parts[parts.length - 3];
+  if (!isRepoName(repo)) throw new Error(`bad repo name in the draft path: ${JSON.stringify(repo)}`);
   const folder = parts[parts.length - 2];
   if (!isSlug(folder)) throw new Error(`the draft's folder is its slug, so it must be kebab-case, at most ${SLUG_MAX} characters: ${JSON.stringify(folder)}`);
   return { path: "/" + parts.join("/"), slug: folder };
 }
 
-/** Summaries of saved drafts ({slug, text} each), newest first; broken ones last. */
+// When a draft was last saved, as a number to sort by; null when it is not a
+// date. Compared as instants, not strings: "10:00+02:00" is before "09:00Z".
+const savedAt = (row) => {
+  const t = Date.parse(row.updated_at);
+  return Number.isNaN(t) ? null : t;
+};
+
+/**
+ * Summaries of saved drafts ({slug, text} each), newest first by the instant
+ * in `updated_at`; drafts with no readable date after those with one; broken
+ * ones last; ties by slug.
+ */
 export function listDrafts(entries) {
   const rows = entries.map(({ slug, text }) => {
     try {
@@ -97,7 +131,13 @@ export function listDrafts(entries) {
       return { slug, ok: false, status: "?", title: "(unreadable draft)", mode: "", updated_at: "" };
     }
   });
-  return rows.sort((a, b) => Number(b.ok) - Number(a.ok) || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || (a.slug < b.slug ? -1 : 1));
+  const byTime = (a, b) => {
+    const ta = savedAt(a);
+    const tb = savedAt(b);
+    if (ta === null || tb === null) return ta === tb ? 0 : ta === null ? 1 : -1;
+    return tb - ta;
+  };
+  return rows.sort((a, b) => Number(b.ok) - Number(a.ok) || byTime(a, b) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
 }
 
 /** The short text report both command lines print. */
@@ -428,7 +468,10 @@ export function checkDraft(text, { folder } = {}) {
         if (v.oneOf(p.source, SOURCE_ACTIONS, "plan.source")) {
           if (source === null) v.bad("plan.source", "says what happens to the source log, but the draft has no source");
           else if (p.source === "update" && !(p.epic === null && Array.isArray(p.logs) && p.logs.length === 1)) v.bad("plan.source", "update (the source log is rewritten in place) needs a single-log plan with no epic");
-          else if (p.source !== "update" && p.epic === null && Array.isArray(p.logs) && p.logs.length === 1) warn("source-twin", "plan.source", `a single-log plan updates ${source} in place (source: update) rather than filing a second log`);
+          // A single log that replaces the source closes it (close is right when
+          // the source has tasks the plan drops and the board cannot remove
+          // tasks); keeping the source open beside it files a twin.
+          else if (p.source === "keep" && p.epic === null && Array.isArray(p.logs) && p.logs.length === 1) warn("source-twin", "plan.source", `a single-log plan with keep leaves ${source} open beside a second log for the same work; update it in place (source: update), or close it as replaced`);
         }
       } else if (source !== null && status !== null && at(status, "ready")) {
         err("incomplete", "plan.source", `at ${status} the plan says what happens to ${source}: close, keep or update`);
@@ -441,7 +484,13 @@ export function checkDraft(text, { folder } = {}) {
     if (d.filed === null) {
       if (status === "filed") err("incomplete", "filed", "a filed draft records the refs it filed");
     } else if (v.object(d.filed, "filed")) {
-      if (v.has(d.filed, "epic", "filed") && d.filed.epic !== null && !(isString(d.filed.epic) && REF_RE.test(d.filed.epic))) v.bad("filed.epic", "a board ref such as LOG-12, or null");
+      if (v.has(d.filed, "epic", "filed")) {
+        if (d.filed.epic !== null && !(isString(d.filed.epic) && REF_RE.test(d.filed.epic))) v.bad("filed.epic", "a board ref such as LOG-12, or null");
+        // A plan with an epic files it in the same call as its logs; at filed
+        // its ref must be here. null is right only for a single-log plan, or
+        // at ready, while filing is still under way.
+        if (d.filed.epic === null && status === "filed" && isObject(d.plan) && isObject(d.plan.epic)) err("incomplete", "filed.epic", "no ref for the epic; the plan has one");
+      }
       if (v.has(d.filed, "logs", "filed") && v.array(d.filed.logs, "filed.logs")) {
         const got = new Set();
         d.filed.logs.forEach((f, i) => {

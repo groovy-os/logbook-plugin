@@ -152,8 +152,9 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 - **Read-only on code.** It never edits the repo. It writes a draft file and, after you
   approve, the board.
 - **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json`, never in the repo;
-  `/logbook:ideate resume` picks one up where you left it. A viewer can choose the path with
-  `--draft <absolute path>` (or `$LOGBOOK_DRAFT`); the draft's folder name is then its slug.
+  `/logbook:ideate resume` picks one up where you left it. A viewer can choose the slug folder
+  with `--draft <absolute path>` (or `$LOGBOOK_DRAFT`), still under that folder; the draft's
+  folder name is then its slug. The script refuses any other path.
 - **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
   added as files under `skills/ideate/references/modes/`.
 

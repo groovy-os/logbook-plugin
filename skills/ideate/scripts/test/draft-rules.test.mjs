@@ -4,7 +4,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkDraft, draftPath, givenDraft, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX, SAID_MAX } from "../draft-rules.mjs";
+import { checkDraft, draftPath, draftsRoot, givenDraft, isRepoName, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX, SAID_MAX } from "../draft-rules.mjs";
 import { readyDraft, openingDraft } from "./fixtures.mjs";
 
 const run = (d) => checkDraft(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n");
@@ -169,6 +169,25 @@ describe("errors", () => {
     assert.deepEqual(run(d).errors, []);
   });
 
+  test("at filed, a plan with an epic needs the epic's ref; null is only for a single log, or mid-filing", () => {
+    const d = readyDraft();
+    const logs = d.plan.logs.map((l, i) => ({ key: l.key, ref: `LOG-${51 + i}` }));
+    // ready, part-way through filing: the epic's ref may not be saved yet
+    d.filed = { epic: null, logs };
+    assert.deepEqual(run(d).errors, []);
+    d.status = "filed";
+    assert.deepEqual(keys(run(d).errors), ["incomplete filed.epic"]);
+    d.filed.epic = "LOG-50";
+    assert.deepEqual(run(d).errors, []);
+    // a single-log plan has no epic, so null is right at filed
+    const one = readyDraft();
+    one.plan.epic = null;
+    one.plan.logs = [{ ...one.plan.logs[0], blocked_by: [] }];
+    one.status = "filed";
+    one.filed = { epic: null, logs: [{ key: one.plan.logs[0].key, ref: "LOG-51" }] };
+    assert.deepEqual(run(one).errors, []);
+  });
+
   test("a proposed node has the map's node shape", () => {
     const d = readyDraft();
     delete d.proposed.nodes[0].band;
@@ -265,8 +284,11 @@ describe("warnings (never block)", () => {
     d.source = "LOG-46";
     d.plan.epic = null;
     d.plan.logs = [d.plan.logs[0]];
-    d.plan.source = "close";
+    d.plan.source = "keep";
     assert.deepEqual(keys(run(d).warnings), ["source-twin plan.source"]);
+    // close: a new log replaces the source (its old tasks cannot be removed in place)
+    d.plan.source = "close";
+    assert.deepEqual(run(d).warnings, []);
     d.plan.source = "update";
     assert.deepEqual(run(d).warnings, []);
     d.status = "filed";
@@ -494,23 +516,59 @@ describe("external ids, paths and listings", () => {
     assert.throws(() => draftPath({ env: {}, home: "/Users/a", repoName: "pantry", slug: null }));
   });
 
+  test("a dot-prefixed repo name is a folder like any other; . and .. are refused", () => {
+    assert.equal(draftPath({ env: {}, home: "/Users/a", repoName: ".work", slug: "s" }).path, "/Users/a/.logbook/ideate/.work/s/draft.json");
+    assert.equal(draftPath({ env: {}, home: "/Users/a", repoName: "..dots", slug: "s" }).path, "/Users/a/.logbook/ideate/..dots/s/draft.json");
+    for (const bad of [".", "..", "", "a/b", "../x", null, undefined, 7]) {
+      assert.equal(isRepoName(bad), false, String(bad));
+      assert.throws(() => draftPath({ env: {}, home: "/Users/a", repoName: bad, slug: "s" }), /repo name/, String(bad));
+    }
+  });
+
   test("a handed-in path wins (--draft over LOGBOOK_DRAFT), and its folder is the slug", () => {
-    const env = { LOGBOOK_DRAFT: "/lab/from-env/draft.json" };
-    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null }), { path: "/lab/from-env/draft.json", slug: "from-env", given: true });
-    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null, flag: "/lab/from-flag/draft.json" }), {
-      path: "/lab/from-flag/draft.json",
+    const root = "/Users/a/.logbook/ideate/pantry";
+    const env = { LOGBOOK_DRAFT: `${root}/from-env/draft.json` };
+    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null }), { path: `${root}/from-env/draft.json`, slug: "from-env", given: true });
+    assert.deepEqual(draftPath({ env, home: "/Users/a", repoName: "pantry", slug: null, flag: `${root}/from-flag/draft.json` }), {
+      path: `${root}/from-flag/draft.json`,
       slug: "from-flag",
       given: true,
     });
     // the same slug may be passed; a different one is refused
-    assert.equal(draftPath({ env: {}, home: "/h", repoName: "p", slug: "x", flag: "/lab/x/draft.json" }).slug, "x");
-    assert.throws(() => draftPath({ env: {}, home: "/h", repoName: "p", slug: "y", flag: "/lab/x/draft.json" }), /folder/);
+    assert.equal(draftPath({ env: {}, home: "/h", repoName: "p", slug: "x", flag: "/h/.logbook/ideate/p/x/draft.json" }).slug, "x");
+    assert.throws(() => draftPath({ env: {}, home: "/h", repoName: "p", slug: "y", flag: "/h/.logbook/ideate/p/x/draft.json" }), /folder/);
+    // a handed-in path outside the drafts root is refused, not used as given
+    assert.throws(() => draftPath({ env: { LOGBOOK_DRAFT: "/lab/from-env/draft.json" }, home: "/Users/a", repoName: "pantry", slug: null }), /must be/);
   });
 
-  test("a handed-in path is absolute, a .json file, in a folder named like a slug", () => {
-    assert.deepEqual(givenDraft("/Users/a/Lab//pdf-invoices/draft.json"), { path: "/Users/a/Lab/pdf-invoices/draft.json", slug: "pdf-invoices" });
-    for (const bad of ["lab/x/draft.json", "/lab/x/", "/lab/x/draft.txt", "/draft.json", "/lab/Not A Slug/draft.json", "/lab/../x/draft.json", `/lab/${"a".repeat(61)}/draft.json`, null]) {
-      assert.throws(() => givenDraft(bad), undefined, String(bad));
+  test("a draft path is exactly <drafts root>/<repo name>/<slug>/draft.json", () => {
+    assert.equal(draftsRoot("/Users/a/"), "/Users/a/.logbook/ideate");
+    assert.throws(() => draftsRoot("relative/home"));
+    const home = "/Users/a";
+    assert.deepEqual(givenDraft("/Users/a/.logbook//ideate/pantry/pdf-invoices/draft.json", home), { path: "/Users/a/.logbook/ideate/pantry/pdf-invoices/draft.json", slug: "pdf-invoices" });
+    assert.deepEqual(givenDraft("/Users/a/.logbook/ideate/.work/session-20261129-143210/draft.json", home).slug, "session-20261129-143210");
+    for (const bad of [
+      "lab/x/draft.json", // relative: would land wherever the shell is, the repo included
+      ".logbook/ideate/pantry/x/draft.json",
+      "/lab/x/draft.json", // outside the drafts root
+      "/tmp/x/Not A Slug/evil.txt", // the reviewer's case
+      "/Users/a/.logbook/ideate/pantry/Not A Slug/evil.txt",
+      "/Users/a/.logbook/ideate/pantry/x/evil.txt", // not draft.json
+      "/Users/a/.logbook/ideate/pantry/x/draft.txt",
+      "/Users/a/.logbook/ideate/pantry/x/", // no file
+      "/Users/a/.logbook/ideate/x/draft.json", // no repo folder
+      "/Users/a/.logbook/ideate/pantry/sub/x/draft.json", // one folder too deep
+      "/Users/a/.logbook/ideate/pantry/Not A Slug/draft.json",
+      `/Users/a/.logbook/ideate/pantry/${"a".repeat(61)}/draft.json`,
+      "/Users/a/.logbook/ideate/../ideate/pantry/x/draft.json", // .. even when it would land inside
+      "/Users/a/.logbook/ideate/pantry/../x/draft.json",
+      "/Users/a/.logbook/ideate/./pantry/x/draft.json",
+      "/Users/a/.logbook/ideate-other/pantry/x/draft.json",
+      "/Users/ab/.logbook/ideate/pantry/x/draft.json", // a prefix of the home is not the home
+      "/Users/a/repo/.logbook/ideate/pantry/x/draft.json",
+      null,
+    ]) {
+      assert.throws(() => givenDraft(bad, home), undefined, String(bad));
     }
   });
 
@@ -526,5 +584,22 @@ describe("external ids, paths and listings", () => {
       list.map((x) => `${x.slug} ${x.status} ${x.ok}`),
       ["csv-export asking true", "pdf-invoices ready true", "broken ? false"],
     );
+  });
+
+  test("listing sorts by the instant saved, not the text of the timestamp", () => {
+    const at = (slug, updated_at) => ({ slug, text: JSON.stringify({ ...readyDraft(), slug, updated_at }) });
+    // 10:00+02:00 is 08:00Z: an hour older than 09:00Z, though it sorts after it as text
+    const list = listDrafts([
+      at("offset-older", "2026-11-29T10:00:00+02:00"),
+      at("utc-newer", "2026-11-29T09:00:00Z"),
+      at("west-newest", "2026-11-29T05:30:00-05:00"),
+      at("no-date", "sometime"),
+      at("empty-date", ""),
+      { slug: "broken", text: "{" },
+    ]);
+    assert.deepEqual(list.map((x) => x.slug), ["west-newest", "utc-newer", "offset-older", "empty-date", "no-date", "broken"]);
+    // same instant, different text: ties go by slug
+    const tie = listDrafts([at("b", "2026-11-29T10:00:00+02:00"), at("a", "2026-11-29T08:00:00.000Z")]);
+    assert.deepEqual(tie.map((x) => x.slug), ["a", "b"]);
   });
 });

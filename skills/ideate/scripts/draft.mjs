@@ -6,20 +6,22 @@
 //   node draft.mjs path --draft <path> [--json]  check a path a viewer handed in;
 //                                                its folder's name is the slug
 //   node draft.mjs save <path>          read a draft as JSON on stdin, check it,
-//                                       write it atomically (refused if invalid)
+//                                       write it atomically (refused if invalid);
+//                                       <path> must be ~/.logbook/ideate/<repo>/<slug>/draft.json
 //   node draft.mjs list [--json]        this repo's saved drafts, newest first
 //
 // With LOGBOOK_DRAFT set, `path` behaves as if given `--draft $LOGBOOK_DRAFT`
 // (an explicit --draft wins). --json prints { "path", "slug", "given" }.
 //
-// Exit codes: 0 done, 1 the draft is invalid (nothing written), 3 could not run.
+// Exit codes: 0 done, 1 the draft is invalid (nothing written), 3 could not run
+// (including a save path outside the drafts root, or not shaped as above).
 // Rules (validation, paths, listing order) live in draft-rules.mjs.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { checkDraft, draftPath, listDrafts, report } from "./draft-rules.mjs";
+import { checkDraft, draftPath, draftsRoot, givenDraft, listDrafts, report } from "./draft-rules.mjs";
 
 const USAGE = `usage:
   node draft.mjs path <slug> [--json]
@@ -59,7 +61,11 @@ function readStdin() {
   }
 }
 
-function save(path) {
+function save(given) {
+  // Only ever a draft file under the drafts root: never a relative path (which
+  // would land in the repo), never `..`, never some other file. Checked before
+  // stdin is read, so a refused path writes nothing.
+  const { path, slug } = givenDraft(given, home());
   const text = readStdin();
   let value;
   try {
@@ -69,7 +75,7 @@ function save(path) {
     return 1;
   }
   const out = JSON.stringify(value, null, 2) + "\n";
-  const result = checkDraft(out, { folder: basename(dirname(path)) });
+  const result = checkDraft(out, { folder: slug });
   if (result.errors.length > 0) {
     process.stderr.write(report(result));
     process.stderr.write("draft: not saved\n");
@@ -92,7 +98,7 @@ function save(path) {
 }
 
 function list(json) {
-  const root = join(home(), ".logbook", "ideate", repoName());
+  const root = join(draftsRoot(home()), repoName());
   let slugs = [];
   try {
     slugs = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);

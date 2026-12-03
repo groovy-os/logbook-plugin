@@ -8,15 +8,21 @@ on. What a viewer may rely on is under **For viewers** at the end.
 
 ## Where it lives
 
-- **A path handed in.** `--draft <absolute path>` on the invocation, else `$LOGBOOK_DRAFT`;
-  the flag wins when both are set. The path is used exactly as given, and **the slug is the
-  name of the draft file's folder** (`/Users/a/Lab/pdf-invoices/draft.json` → `pdf-invoices`),
-  not one made from the idea, so the viewer knows the path before the session starts. The
-  folder name must be a valid slug and the file must end in `.json`.
-- Otherwise `~/.logbook/ideate/<repo name>/<slug>/draft.json`. `<repo name>` is the name
+- **Always `~/.logbook/ideate/<repo name>/<slug>/draft.json`.** `<repo name>` is the name
   part of the `origin` remote (`acme/pantry` → `pantry`), so every worktree and clone of
-  one repo shares its drafts; with no remote, the top-level directory's name.
-- **Never inside the repo.** A draft is not part of the code and is never committed.
+  one repo shares its drafts; with no remote, the top-level directory's name (a name
+  starting with `.`, such as `.work`, is used as it is; `.` and `..` are refused).
+- **A path handed in.** `--draft <absolute path>` on the invocation, else `$LOGBOOK_DRAFT`;
+  the flag wins when both are set. The path must have the shape above, and **the slug is
+  the name of the draft file's folder**
+  (`/Users/a/.logbook/ideate/pantry/session-20261129-143210/draft.json` →
+  `session-20261129-143210`), not one made from the idea, so the viewer knows the path
+  before the session starts.
+- **Never inside the repo, nor anywhere else.** A draft is not part of the code and is never
+  committed. The script enforces it: `path` and `save` both refuse any path that is not
+  exactly `~/.logbook/ideate/<repo name>/<slug>/draft.json` — a relative path, a `.` or
+  `..` segment, a path outside that folder, one folder too few or too many, or a file not
+  named `draft.json`.
 
 Get the path from the script rather than building one by hand:
 
@@ -26,8 +32,8 @@ node <skill dir>/scripts/draft.mjs path --draft "<path>" --json      # handed in
 ```
 
 Both print `{ "path": …, "slug": …, "given": true|false }` (without `--json`, just the path).
-With `$LOGBOOK_DRAFT` set, `path --json` alone checks that path. A handed-in path that is not
-absolute, or whose folder is not a valid slug, is refused (exit `3`).
+With `$LOGBOOK_DRAFT` set, `path --json` alone checks that path. A handed-in path not of the
+shape above, or whose folder is not a valid slug, is refused (exit `3`).
 
 ## Writing it
 
@@ -109,7 +115,7 @@ Every key is required unless marked optional. Keys in this order.
 the plan), `filed` (the items exist). At `ready` and `filed` the check requires a plan with
 at least one log, acceptance criteria on every log, and **no readiness item left `open`**
 — anything still open when the person says "file it" is turned into an assumption first.
-At `filed` it requires a ref for the epic and every log.
+At `filed` it requires a ref for every log, and for the epic when the plan has one.
 
 ### `touches[]`
 
@@ -263,11 +269,13 @@ what would go wrong, in this feature's terms.
   the spec. A log carrying the UI label with `none`, or `at-build` without the label, is a
   warning. With `ui_label` absent the check says nothing about labels.
 - `source` (optional, on the plan): what happens to the draft's `source` log, decided with
-  the plan's approval. `close` (closed as replaced by the new epic, and linked to it),
-  `keep` (left open, linked to the epic) or `update` (a single-log plan rewrites the source
-  log in place; needs `epic: null` and one log). Required from `ready` on when the draft has
-  a `source`; an error when it has none. A single-log plan with `close` or `keep` is a
-  warning: it would file a twin of the source.
+  the plan's approval. `close` (closed as replaced by the new epic or log, and linked to
+  it), `keep` (left open, linked to the epic) or `update` (a single-log plan rewrites the
+  source log in place, its tasks included; needs `epic: null` and one log). Required from
+  `ready` on when the draft has a `source`; an error when it has none. A single-log plan
+  normally uses `update`; it uses `close` when the source has tasks the plan drops and the
+  board's tools cannot remove a task (SKILL.md step 5). A single-log plan with `keep` is a
+  warning: it would leave a twin of the source open.
 
 ### `filed`
 
@@ -286,8 +294,9 @@ that file. It may rely on:
 
 - **The path.** It passes `--draft <absolute path>` (or sets `$LOGBOOK_DRAFT`); the session
   writes there and nowhere else. The folder's name is the slug, so pick the path as
-  `<anywhere>/<slug>/draft.json` with a kebab-case slug of at most 60 characters; it need
-  not describe the idea (`session-20261129-143210`). The session saves the draft as its
+  `~/.logbook/ideate/<repo name>/<slug>/draft.json` (the repo name as above) with a
+  kebab-case slug of at most 60 characters; it need not describe the idea
+  (`session-20261129-143210`). Any other path is refused. The session saves the draft as its
   very first act, before asking anything, so the file exists within a second or two of
   the start.
 - **The first second.** A session opened with no idea (`/logbook:ideate --draft <path>`)

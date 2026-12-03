@@ -60,9 +60,11 @@ where you were, or file now if they want that.
   each depth does is in the mode file.
 - **A log ref as the idea** (the idea text is just `LOG-46`): start from that log. See
   **Starting from a log**, below.
-- **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose where the draft
-  lives. It means the same as `$LOGBOOK_DRAFT`; when both are set, the flag wins. The slug is
-  then the name of the draft file's folder, never one you make.
+- **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose the draft's folder,
+  under `~/.logbook/ideate/<repo name>/` like every draft. It means the same as
+  `$LOGBOOK_DRAFT`; when both are set, the flag wins. The slug is then the name of the draft
+  file's folder, never one you make. The script refuses a path of any other shape: say so
+  and stop, rather than writing the draft somewhere else.
 - **Nothing given** (`/logbook:ideate`, or `/logbook:ideate --draft <path>` as Flight
   Deck's Lab tab starts every session): the main way in. You open the session yourself; see
   **Opening the session**, in step 1.
@@ -85,12 +87,15 @@ where you were, or file now if they want that.
      ```
 
      (with only `$LOGBOOK_DRAFT` set, `path --json` alone). If a draft already exists there,
-     ask: "Resume it" (Recommended) or "Start over here" (replaces it). If that draft has
-     already filed anything (`filed` is not `null`), offer only "Resume it" and say that a
-     fresh idea needs a new session (in Flight Deck, the Lab's New session): the slug is
-     part of every `external_id`, so a new plan filed under it would hand back the old
-     items instead of filing new ones. The folder's name need not describe the idea
-     (`session-20261129-143210`); the title will.
+     ask: "Resume it" (Recommended) or "Start over here" (replaces it). Once that draft has
+     reached `ready` (the plan was approved, so filing may have begun) or `filed`, offer
+     only "Resume it", **even when `filed` is still `null`**: a run that stopped between
+     `create_items` and saving the refs (step 6.4) has already created items under this
+     slug. Say that a fresh idea needs a new session (in Flight Deck, the Lab's New
+     session): the slug is part of every `external_id`, so a new plan filed under it would
+     hand back the old items instead of filing new ones. Resuming reconciles: step 6 runs
+     again, and `create_items` returns the items that already exist by `external_id`. The
+     folder's name need not describe the idea (`session-20261129-143210`); the title will.
    - **Otherwise** make a slug from the idea, or from the source log's title when you start
      from a log (kebab-case, a few words, at most 60 characters; it never changes), then
      get its path:
@@ -226,7 +231,8 @@ started from a log), `readiness` with every item of the mode's checklist (in its
 When the idea is a log ref (`/logbook:ideate LOG-46`), `pull_item` it before you make the
 slug. Its title, problem and description are the idea: restate them in step 1 as you would
 the person's words, and save its ref as the draft's `source`. Its notes and links are context
-for step 2. That log is where the idea came from, so it is never treated as a duplicate.
+for step 2; its tasks (its checklist) matter at step 5, when a single-log plan rewrites it.
+That log is where the idea came from, so it is never treated as a duplicate.
 
 - **Not found**, or no logbook tools connected: say so in one line and ask for the idea in
   words.
@@ -489,7 +495,18 @@ is needed:
   (linked to the epic instead of closed), "Change something", "Not now". Save `plan.source`
   as `close` or `keep`.
 - **A single log**: the plan rewrites the source log instead of filing a second one: "File
-  this? It updates LOG-46 in place." Save `plan.source: "update"`.
+  this? It updates LOG-46 in place." Save `plan.source: "update"`. Rewriting it in place
+  means its checklist becomes exactly the plan's acceptance criteria, so the brief and the
+  tasks agree (build and review both read the tasks). `pull_item` the source again and
+  compare its tasks with the criteria. A task that still holds goes into the criteria word
+  for word, so it stays. If a task no longer holds, it has to come off, and the loaded tool
+  schemas (read as step 6.2 says) decide how: when a tool removes or replaces tasks (an
+  `update_item` that takes `tasks`, or a tool that deletes one), update in place as above.
+  When none does (no logbook server offers it today), an in-place rewrite would leave the
+  stale task on the checklist, so file a new log that replaces the source instead: "File
+  this? It replaces LOG-46, which is closed and linked to it: LOG-46 has tasks that no
+  longer apply, and the board can't remove tasks." Save `plan.source: "close"`. Never tick
+  a stale task off to hide it: that would record work as done that never happened.
 
 Check the draft against the mode's "Done well looks like" before showing it. Save with the
 `plan`, `status: "drafting"`; on approval, `status: "ready"`.
@@ -498,8 +515,9 @@ Check the draft against the mode's "Done well looks like" before showing it. Sav
 
 Only after the person approved in step 5 (or said "file it", below). Write each log's brief
 from `references/log-template.md` — `logbook:add`'s template plus **Touches** and
-**Assumptions** — and the epic's `feature-spec.md` from
-`references/feature-spec-template.md`.
+**Assumptions** — and, when the plan has an epic, the epic's `feature-spec.md` from
+`references/feature-spec-template.md`. A single-log plan has no epic and no feature spec:
+its brief carries everything.
 
 **Logs built in other repos.** When the plan spans more than one repo, each brief's Context
 starts with a bold line naming the repo to build in, and the branch to start from when step 2
@@ -553,32 +571,47 @@ Then, in this order:
    it is built in. A single-log plan files one log and no epic.
    **A single-log plan from a source log** (`plan.source: "update"`) files nothing new:
    `update_item` the source log with the new `description`, `problem`, `summary`, `size`,
-   `labels` and `overview` (when the tool takes it), then `add_task` each acceptance
-   criterion it does not already have. Its `filed` ref is the source's own.
+   `labels` and `overview` (when the tool takes it). Then make its checklist exactly the
+   acceptance criteria: `pull_item` it, remove every task that is not one of the criteria
+   word for word (with the tool step 5 found; if that tool replaces the whole set, pass the
+   criteria and skip the rest), and `add_task` each criterion it does not already have.
+   Nothing else is on the checklist when you are done. Its `filed` ref is the source's own.
+   (With `plan.source: "close"`, a single-log plan files its one log as above, and step 8
+   closes the source.)
 4. **Save the refs at once** into `filed` (the epic's ref and each log's by key), before
    anything else can fail.
 5. **Blockers between siblings.** Their numbers exist only now, so set them after the batch:
    for each log with `blocked_by`, `update_item(number, blocked_by: [<numbers>])` when
    `update_item` takes it (it replaces the set). Otherwise `link_items` each pair and
-   `add_note` on the blocked log: "Blocked by LOG-NN (<title>) — build that first." Each
-   brief's Context already names its blockers by title.
+   `add_note` on the blocked log: "Blocked by LOG-NN (<title>) — build that first." (unless
+   `pull_item` shows that note already there). Each brief's Context already names its
+   blockers by title.
 6. **`attach_document(<epic>, "feature-spec.md", …)`** with the refs filled into its Plan
-   table.
+   table — only when the plan has an epic (`plan.epic` is not `null`). A single-log plan
+   attaches no feature spec; skip this step.
 7. **Surface logs.** `ux: "attached"`: `attach_document(<log>, "ux-spec.md", …)` from
    `references/ux-spec-template.md`, written from what step 4 settled about that surface's
    job, states and primary action. `ux: "at-build"` (only when the board has a UI label):
    nothing to attach — the brief says plainly that `logbook:ux` will run before it is built,
    and the UI label makes the loop enforce it.
 8. **The source log**, when there is one and it was not updated in place: `link_items` it
-   with the epic. With `plan.source: "close"`, close it with `update_item(status: "done",
-   resolution: "Replaced by LOG-47 (<epic title>), planned in full by /logbook:ideate from
-   this log.")`. With `keep`, leave it open and `add_note` on it: "Planned as LOG-47
-   (<epic title>)."
+   with the epic (with the one log, when a single-log plan replaces it). With
+   `plan.source: "close"`, close it with `update_item(status: "done", resolution: "Replaced
+   by LOG-47 (<title>), planned in full by /logbook:ideate from this log.")`. With `keep`,
+   leave it open and `add_note` on it: "Planned as LOG-47 (<epic title>)." (unless
+   `pull_item` shows that note already there).
 9. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
 is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`)
 and the refs already in `filed`; never file a title twice.
+
+**Steps 3 to 8 are safe to run again**, which is what a resume does. `create_items` with
+`external_id` returns the items that exist instead of filing twins; the in-place update
+writes the same fields and leaves the checklist as the criteria; `blocked_by` replaces the
+set; `link_items` says a pair is already linked; `attach_document` replaces a document of
+the same name; closing a closed log again changes nothing. The two notes (blockers without
+`blocked_by`, and `keep`) are the only steps that would repeat, so each checks first.
 
 **Hand-off** (the last message). One repo:
 
@@ -650,8 +683,18 @@ Check it with `draft-check.mjs`, and continue from its `status`:
 | `reading` | Step 2 — re-read: the code may have moved since |
 | `asking` | Step 3 (show the picture again, briefly), then the next round |
 | `drafting` | Step 5: show the plan and ask for approval |
-| `ready` | Step 6, skipping anything whose ref is already in `filed` |
+| `ready` | Step 6 from its step 1, every step run again, refs in `filed` or not (below) |
 | `filed` | Show the refs and the next command(s); nothing to do |
+
+**Resuming at `ready`.** The draft does not record how far filing got: refs are saved at
+step 6.4, before the blockers, documents and source log (6.5 to 6.8), so a session that
+stopped anywhere after 6.3 resumes with some refs in `filed` and some of the rest undone.
+Run step 6 again from its step 1, refs or not; do not skip a step because its refs are
+there. Re-running `create_items` with the same `external_id`s reconciles: it hands back
+the items that exist (and files any the earlier run did not reach), so save the refs it
+returns over `filed`. Steps 5 to 8 then run in full; they are safe to repeat (**Steps 3 to 8
+are safe to run again**, in step 6). Without `external_id`, reconcile by searching the
+board for the titles and the refs in `filed` first, as **If a call fails** says.
 
 Before continuing a draft older than a day, re-read the touched nodes' code, refresh the
 `reading` notes it changes, and say in one line if anything that settled a checklist item has
@@ -673,8 +716,9 @@ so before going on.
 - **Assuming a UI label.** Find the board's own in step 2. Never create one unasked; with
   none, surface logs carry their UX spec from the start.
 - **A twin of the log you started from.** The source log is closed as replaced, kept open
-  and linked, or (for a single log) updated in place; it is never filed again as a new log,
-  and never stopped on as a duplicate.
+  and linked to an epic, or (for a single log) updated in place, checklist included, or
+  closed as replaced when its stale tasks cannot be removed; a single log is never left open
+  beside a new log for the same work, and the source is never stopped on as a duplicate.
 - **Next commands without a repo.** When logs are built in different repos, every brief
   names its repo and the hand-off groups the commands by repo: `logbook:loop` builds in the
   repo it is run from.

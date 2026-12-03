@@ -34,6 +34,8 @@ function run(script, args, { input, env = {}, cwd = scratch } = {}) {
 }
 
 const text = (v) => JSON.stringify(v, null, 2) + "\n";
+// Where drafts live: <HOME>/.logbook/ideate/<repo>/<slug>/draft.json.
+const draftAt = (repoName, slug = "pdf-invoices") => join(home, ".logbook", "ideate", repoName, slug, "draft.json");
 
 function repo(name, remote) {
   const dir = join(scratch, name);
@@ -67,7 +69,7 @@ describe("draft-check", () => {
 
 describe("draft save", () => {
   test("validates, then writes atomically in the JSON.stringify(value, null, 2) layout", () => {
-    const path = join(scratch, "save", "a", "draft.json");
+    const path = draftAt("save");
     const r = run(DRAFT, ["save", path], { input: JSON.stringify(readyDraft()) });
     assert.equal(r.code, 0, r.stderr);
     assert.equal(readFileSync(path, "utf8"), text(readyDraft()));
@@ -76,7 +78,7 @@ describe("draft save", () => {
   });
 
   test("an invalid draft is refused and the file on disk is unchanged", () => {
-    const path = join(scratch, "save2", "draft.json");
+    const path = draftAt("save2");
     assert.equal(run(DRAFT, ["save", path], { input: JSON.stringify(readyDraft()) }).code, 0);
     const before = readFileSync(path, "utf8");
     const r = run(DRAFT, ["save", path], { input: JSON.stringify({ ...readyDraft(), depth: "medium" }) });
@@ -87,7 +89,7 @@ describe("draft save", () => {
   });
 
   test("warnings do not stop a save", () => {
-    const path = join(scratch, "save3", "draft.json");
+    const path = draftAt("save3");
     const d = readyDraft();
     d.plan.logs[0].size = "XL";
     const r = run(DRAFT, ["save", path], { input: JSON.stringify(d) });
@@ -97,24 +99,53 @@ describe("draft save", () => {
   });
 
   test("a slug that is not the name of the folder it is saved in is a warning", () => {
-    const path = join(scratch, "save5", "another-slug", "draft.json");
+    const path = draftAt("save5", "another-slug");
     const r = run(DRAFT, ["save", path], { input: JSON.stringify(readyDraft()) });
     assert.equal(r.code, 0);
     assert.match(r.stderr, /slug-not-folder/);
-    const ok = join(scratch, "save5", "pdf-invoices", "draft.json");
+    const ok = draftAt("save5");
     assert.equal(run(DRAFT, ["save", ok], { input: JSON.stringify(readyDraft()) }).stderr, "");
   });
 
   test("the first-second draft saves under a Lab folder name, with no warnings", () => {
-    const path = join(scratch, "lab", "session-20261129-143210", "draft.json");
+    const path = draftAt("lab", "session-20261129-143210");
     const r = run(DRAFT, ["save", path], { input: JSON.stringify(openingDraft()) });
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stderr, "");
     assert.equal(readFileSync(path, "utf8"), text(openingDraft()));
   });
 
+  test("save refuses any path but <drafts root>/<repo>/<slug>/draft.json, and writes nothing", () => {
+    const dir = repo("save-refusals");
+    const input = JSON.stringify(readyDraft());
+    const refused = [
+      [join(scratch, "x", "Not A Slug", "evil.txt"), join(scratch, "x")], // the reviewer's case
+      ["Not A Slug/evil.txt", join(dir, "Not A Slug")], // relative: would land in the repo
+      ["pdf-invoices/draft.json", join(dir, "pdf-invoices")],
+      [join(".logbook", "ideate", "r", "pdf-invoices", "draft.json"), join(dir, ".logbook")],
+      [join(dir, "pdf-invoices", "draft.json"), join(dir, "pdf-invoices")], // inside a repo, absolute
+      [join(scratch, "lab", "pdf-invoices", "draft.json"), join(scratch, "lab", "pdf-invoices")], // outside the root
+      [`${home}/.logbook/ideate/r/../../../escaped/pdf-invoices/draft.json`, join(home, "escaped")],
+      [draftAt("r", "Not A Slug").replace("draft.json", "evil.txt"), dirname(draftAt("r", "Not A Slug"))],
+      [draftAt("r").replace("draft.json", "evil.txt"), draftAt("r").replace("draft.json", "evil.txt")],
+      [join(home, ".logbook", "ideate", "pdf-invoices", "draft.json"), join(home, ".logbook", "ideate", "pdf-invoices")], // no repo folder
+      [join(home, ".logbook", "ideate", "r", "sub", "pdf-invoices", "draft.json"), join(home, ".logbook", "ideate", "r", "sub")],
+      [draftAt(".."), join(home, ".logbook", "pdf-invoices")],
+    ];
+    for (const [path, mustNotExist] of refused) {
+      const r = run(DRAFT, ["save", path], { input, cwd: dir });
+      assert.equal(r.code, 3, `${path}: ${r.stderr}`);
+      assert.match(r.stderr, /draft path|repo name/, path);
+      assert.ok(!existsSync(mustNotExist), `${mustNotExist} was created for ${path}`);
+    }
+    // a dot-prefixed repo folder is a folder like any other
+    const dotted = draftAt(".work");
+    assert.equal(run(DRAFT, ["save", dotted], { input, cwd: dir }).code, 0);
+    assert.ok(existsSync(dotted));
+  });
+
   test("not JSON on stdin: exit 1, nothing written", () => {
-    const path = join(scratch, "save4", "draft.json");
+    const path = draftAt("save4");
     assert.equal(run(DRAFT, ["save", path], { input: "{ nope" }).code, 1);
     assert.ok(!existsSync(path));
   });
@@ -133,9 +164,18 @@ describe("draft path and list", () => {
     assert.equal(run(DRAFT, ["path", "x"], { cwd: dir }).stdout.trim(), join(home, ".logbook", "ideate", "no-remote", "x", "draft.json"));
   });
 
+  test("path: a dot-prefixed checkout with no remote uses its name as it is", () => {
+    const dir = repo(".work");
+    const r = run(DRAFT, ["path", "x"], { cwd: dir });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.trim(), join(home, ".logbook", "ideate", ".work", "x", "draft.json"));
+    // and the path it gives is one save takes
+    assert.equal(run(DRAFT, ["save", r.stdout.trim()], { input: JSON.stringify(readyDraft()), cwd: dir }).code, 0);
+  });
+
   test("path --draft: a viewer's path is used as given and its folder is the slug; --json says so", () => {
     const dir = repo("viewer");
-    const given = join(scratch, "lab", "node-documents", "draft.json");
+    const given = draftAt("viewer", "node-documents");
     const r = run(DRAFT, ["path", "--draft", given, "--json"], { cwd: dir });
     assert.equal(r.code, 0, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout), { path: given, slug: "node-documents", given: true });
@@ -146,8 +186,8 @@ describe("draft path and list", () => {
 
   test("path: LOGBOOK_DRAFT works like --draft, and --draft wins over it", () => {
     const dir = repo("env-viewer");
-    const fromEnv = join(scratch, "lab", "from-env", "draft.json");
-    const fromFlag = join(scratch, "lab", "from-flag", "draft.json");
+    const fromEnv = draftAt("env-viewer", "from-env");
+    const fromFlag = draftAt("env-viewer", "from-flag");
     const env = { LOGBOOK_DRAFT: fromEnv };
     assert.deepEqual(JSON.parse(run(DRAFT, ["path", "--json"], { cwd: dir, env }).stdout), { path: fromEnv, slug: "from-env", given: true });
     assert.equal(run(DRAFT, ["path", "from-env"], { cwd: dir, env }).stdout.trim(), fromEnv);
@@ -156,10 +196,12 @@ describe("draft path and list", () => {
     assert.equal(run(DRAFT, ["path", "other"], { cwd: dir, env }).code, 3);
   });
 
-  test("path --draft refuses a relative path, a folder that is not a slug, or no path at all", () => {
+  test("path --draft refuses a relative path, a path outside the drafts root, a folder that is not a slug, or no path at all", () => {
     const dir = repo("viewer-bad");
     assert.equal(run(DRAFT, ["path", "--draft", "lab/x/draft.json"], { cwd: dir }).code, 3);
-    assert.equal(run(DRAFT, ["path", "--draft", join(scratch, "Lab Folder", "draft.json")], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path", "--draft", join(scratch, "lab", "x", "draft.json")], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path", "--draft", draftAt("viewer-bad", "Lab Folder")], { cwd: dir }).code, 3);
+    assert.equal(run(DRAFT, ["path"], { cwd: dir, env: { LOGBOOK_DRAFT: join(scratch, "lab", "x", "draft.json") } }).code, 3);
     assert.equal(run(DRAFT, ["path", "--draft"], { cwd: dir }).code, 3);
     assert.equal(run(DRAFT, ["path"], { cwd: dir }).code, 3);
   });
