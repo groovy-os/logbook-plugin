@@ -85,8 +85,12 @@ where you were, or file now if they want that.
      ```
 
      (with only `$LOGBOOK_DRAFT` set, `path --json` alone). If a draft already exists there,
-     ask: "Resume it" (Recommended) or "Start over here" (replaces it). The folder's name
-     need not describe the idea (`session-20261129-143210`); the title will.
+     ask: "Resume it" (Recommended) or "Start over here" (replaces it). If that draft has
+     already filed anything (`filed` is not `null`), offer only "Resume it" and say that a
+     fresh idea needs a new session (in Flight Deck, the Lab's New session): the slug is
+     part of every `external_id`, so a new plan filed under it would hand back the old
+     items instead of filing new ones. The folder's name need not describe the idea
+     (`session-20261129-143210`); the title will.
    - **Otherwise** make a slug from the idea, or from the source log's title when you start
      from a log (kebab-case, a few words, at most 60 characters; it never changes), then
      get its path:
@@ -243,7 +247,8 @@ Read before you ask anything.
      and its `origin` is that repo. Read it at its remote default branch, not its working
      tree (`git -C <path> fetch origin`, then
      `git -C <path> show origin/<default>:.logbook/map/...`; find `<default>` with
-     `git -C <path> symbolic-ref --short refs/remotes/origin/HEAD`, or
+     `git -C <path> symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||'`
+     (it prints `origin/main`; keep only `main`), or
      `git -C <path> ls-remote --symref origin HEAD`). If it is not readable, the other repo
      stays one node and you say so. Note the branch work there starts from (its remote
      default branch, unless the person or that repo's docs say otherwise); the briefs name it.
