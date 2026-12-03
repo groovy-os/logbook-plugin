@@ -100,17 +100,21 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   unstage, stash or commit them yourself. A new worktree starts with an empty index, so
   this matters on a feature branch. Run the same check again right before each commit:
   the index may change while you work.
-- **Commit only the map**, always with the path after `--`:
+- **Commit only the map**, always as one chained command with the path after `--`:
 
   ```bash
-  git add .logbook/map
-  git commit -m "<message>" -- .logbook/map
+  git add .logbook/map && git commit -m "<message>" -- .logbook/map
   ```
 
   The `-- .logbook/map` makes the commit take only the map (new, changed and deleted
   files under it), whatever else is in the index. A plain `git commit` takes everything
-  staged. Every commit this skill makes is written this way. If git refuses (a merge or
-  rebase is in progress), stop and say so.
+  staged. The `&&` matters: when `git add` refuses — `.logbook/` is in `.gitignore`, say —
+  it can still stage some files, and a commit run anyway would take half a map. Every
+  commit this skill makes is written this way. If `git add` or `git commit` refuses (an
+  ignored path, a merge or rebase in progress), stop and say so; do not work around it
+  with `git add -f` unless the person asks. One refusal is fine: `nothing to commit` from
+  a `refresh` that found the map already true means there is nothing to commit. Report
+  "the map was already up to date" and carry on.
 
 ## `check`
 
