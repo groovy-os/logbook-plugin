@@ -100,7 +100,18 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   unstage, stash or commit them yourself. A new worktree starts with an empty index, so
   this matters on a feature branch. Run the same check again right before each commit:
   the index may change while you work.
-- **Commit only the map**, always as one chained command with the path after `--`:
+- **Commit only the map**, always as one chained command with the path after `--`. First
+  see whether the map changed at all:
+
+  ```bash
+  git status --porcelain -- .logbook/map
+  ```
+
+  Empty means the map is already true (a `refresh` that found nothing to fix): there is
+  nothing to commit, so skip the commit and report "the map was already up to date". This
+  matters because on a branch with other changes `git commit -- .logbook/map` with an
+  unchanged map says "no changes added to commit" and exits 1, which is not a failure.
+  Otherwise:
 
   ```bash
   git add .logbook/map && git commit -m "<message>" -- .logbook/map
@@ -112,9 +123,7 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   it can still stage some files, and a commit run anyway would take half a map. Every
   commit this skill makes is written this way. If `git add` or `git commit` refuses (an
   ignored path, a merge or rebase in progress), stop and say so; do not work around it
-  with `git add -f` unless the person asks. One refusal is fine: `nothing to commit` from
-  a `refresh` that found the map already true means there is nothing to commit. Report
-  "the map was already up to date" and carry on.
+  with `git add -f` unless the person asks.
 
 ## `check`
 
@@ -645,7 +654,9 @@ diff, and ask:
 Re-run the check until it exits `0`. If something cannot honestly be resolved (a file mid-
 move on another branch), leave it, and say so. Commit only the map, as Step 0 says: the
 index check, then `git add .logbook/map && git commit -m "<message>" -- .logbook/map`, with
-the message in the repo's convention, e.g. `map: <what changed>`. Report nodes added, changed
+the message in the repo's convention, e.g. `map: <what changed>` — or no commit at all when
+`git status --porcelain -- .logbook/map` is empty (the map was already up to date; say
+so). Report nodes added, changed
 and retired; edges and risks that changed; flows touched; drift fixed; coverage before and
 after.
 
