@@ -103,7 +103,7 @@ modules, jobs, tables, stores, libraries and outside services, as nodes in a few
 with the edges between them, the risks worth knowing, and the three to eight flows a new
 person most needs to follow. It lives in `.logbook/map/` as one small JSON file per node,
 so it is branched, reviewed and merged with the code, and parallel pull requests rarely
-conflict over it. Flight Deck's Map tab is being built to draw it.
+conflict over it. Flight Deck's Map tab draws it.
 
 - `/logbook:map init` reads the repo and writes the first map. It works in any stack.
 - `/logbook:map refresh` brings an existing map back in line with the code, keeping ids
@@ -111,6 +111,8 @@ conflict over it. Flight Deck's Map tab is being built to draw it.
 - `/logbook:map check` runs a deterministic check, no model involved: errors in the map,
   files no node claims, paths that match nothing, flows that skip an edge, and coverage.
   Add `--ref origin/main` to check a branch you are not on.
+- `/logbook:map flow <the flow in your words>` traces one more flow through the code and
+  adds it, with any edge the walk shows the map is missing.
 
 **Opt-in.** Nothing changes for a repo without `.logbook/map/`, and no other command reads
 or writes the map yet. The check is a plain Node script with no packages
@@ -168,7 +170,7 @@ The plugin declares three user settings:
 |---|---|---|---|
 | `baseBranch` | string | `"main"` | The branch feature branches cut from and PRs target. |
 | `testCommand` | string | `""` (blank) | The test command for a scoped change. Left blank, the skills detect it from the repo (package manifest scripts, tool config, CI workflow). |
-| `webhookWired` | boolean | `true` | Whether a GitHub merge webhook is wired to logbook. When `false`, the loop closes logs itself instead of waiting for a merge webhook to do it — otherwise finished work is never marked done. |
+| `webhookWired` | boolean | `false` | Whether a GitHub merge webhook is wired to logbook. When `false`, the loop closes logs itself instead of waiting for a merge webhook to do it — otherwise finished work is never marked done. |
 
 Set them at install time with a repeatable `--config` flag:
 

@@ -1,7 +1,7 @@
 ---
 name: map
-description: Draws and maintains the repo's architecture map in `.logbook/map/` — screens, routes, modules, jobs, tables, stores, libraries and outside services as nodes in bands, the edges between them, and the few flows a newcomer most needs — and checks it against the code. `init` writes the first map, `refresh` reconciles an existing map with the code and fixes drift, `check` runs the deterministic check and reports. Use when the user says "map this repo", "draw the architecture", "make a map", "refresh the map", "the map is stale", "update the map", "check the map", or runs /logbook:map. A repo without `.logbook/map/` is left alone unless someone asks for `init`.
-argument-hint: "init | refresh | check [--ref <ref>]"
+description: Draws and maintains the repo's architecture map in `.logbook/map/` — screens, routes, modules, jobs, tables, stores, libraries and outside services as nodes in bands, the edges between them, and the few flows a newcomer most needs — and checks it against the code. `init` writes the first map, `refresh` reconciles an existing map with the code and fixes drift, `check` runs the deterministic check and reports, `flow` adds one flow to an existing map. Use when the user says "map this repo", "draw the architecture", "make a map", "refresh the map", "the map is stale", "update the map", "check the map", or runs /logbook:map. A repo without `.logbook/map/` is left alone unless someone asks for `init`.
+argument-hint: "init | refresh | check [--ref <ref>] | flow [the flow in your words]"
 ---
 
 # Mapping a codebase
@@ -10,7 +10,7 @@ People are further from their code than they used to be: agents write most of it
 nobody reads all of it anymore. They still need to know what the parts are, where data is
 stored, which outside services it leans on, and where it is fragile. The map is that
 picture, kept **in the repo** as small JSON files under `.logbook/map/`, so it is branched,
-reviewed and merged with the code it describes. A viewer (Flight Deck's Map tab, in progress) draws it;
+reviewed and merged with the code it describes. A viewer (Flight Deck's Map tab) draws it;
 this skill writes it and keeps it true.
 
 A map that lies is worse than none. That is why the map ships with a **check** — a
@@ -45,6 +45,7 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
 | `/logbook:map init` | Reads the repo and writes the first map. | `.logbook/map/` |
 | `/logbook:map refresh` | Reconciles the map with the code: fixes drift, updates what changed. | Changed map files only |
 | `/logbook:map check [--ref <ref>]` | Runs the check and reports. | Nothing |
+| `/logbook:map flow [description]` | Adds one flow to an existing map, tracing it through the code. | One flow file, plus any edge or node the walk needs |
 | `/logbook:map` | `check` when a map exists (then offers `refresh` if it found anything); otherwise explains the map and offers `init`. Never runs `init` unasked. | Nothing |
 
 ## Step 0 — Where you are (before `init` or `refresh`)
@@ -91,6 +92,31 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
    points at something real.
 3. Do not fix anything. If there is drift or an error, offer `refresh`.
 4. Exit `3` means the check could not run: say why (not a git repo, unknown ref).
+
+## `flow`
+
+Adds one flow to a map that already exists (Flight Deck's **New flow** asks for this, with
+the person's description and, sometimes, the node it starts at). No map → say so and offer
+`init`; never write a lone flow into a repo without one. Step 0 applies.
+
+1. **Know the flow.** Use the description you were given; if there is none, ask for it in
+   one question. Read `references/format.md` for the flow format and `map.json` plus the
+   nodes the walk is likely to cross.
+2. **Trace it in the code**, as `init` step 9 says: start at the entry point (the given
+   node, when there is one) and follow each call, read and write in order. Every step
+   crosses an edge in `uses`; each step starts where the flow already is, or is marked
+   `"meanwhile": true`.
+3. **Mend the map, not the walk.** A real hop with no edge (or no node) is a gap in the
+   map: add the edge, or the node by `init`'s rules (steps 5 to 8, an unused `order`). Never
+   leave a step unmatched or skip a hop to fit the map as it is.
+4. **Write** `.logbook/map/flows/<id>.json` with a kebab-case id no other flow uses, a
+   title a newcomer would recognise, the actor and the steps, through a small script as in
+   `init` step 10. The format suggests 3 to 8 flows; when this one makes more than 8, still
+   write it (the person asked for it) and say which existing flow looks least needed.
+5. **Check and commit.** Re-run the check until it exits `0`, or every remaining finding
+   predates this change and you say so. Commit only the map, on its own, with a message
+   that names the flow (`map: flow <title>`). Report the steps, any edge or node you added,
+   and the check's result.
 
 ## `init`
 

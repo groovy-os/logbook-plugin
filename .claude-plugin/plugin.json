@@ -1,7 +1,7 @@
 {
   "name": "logbook",
-  "version": "0.4.0",
-  "description": "Run the agentic engineering loop against a logbook board: file build-ready logs, explore blast radius, spec UX, plan collision-aware batches, and drive build \u2192 review \u2192 fix \u2192 merge with an orchestrator and subagents.",
+  "version": "0.5.0",
+  "description": "Run the agentic engineering loop against a logbook board: file build-ready logs, explore blast radius, spec UX, map the architecture, ideate features into epics, plan collision-aware batches, and drive build \u2192 review \u2192 fix \u2192 merge with an orchestrator and subagents.",
   "author": {
     "name": "groovy-os",
     "url": "https://github.com/groovy-os"
