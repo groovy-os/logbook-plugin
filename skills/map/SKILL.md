@@ -48,7 +48,7 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
 | `/logbook:map flow [description]` | Adds one flow to an existing map, tracing it through the code. | One flow file, plus any edge or node the walk needs |
 | `/logbook:map` | `check` when a map exists (then offers `refresh` if it found anything); otherwise explains the map and offers `init`. Never runs `init` unasked. | Nothing |
 
-## Step 0 — Where you are (before `init` or `refresh`)
+## Step 0 — Where you are (before `init`, `refresh` or `flow`)
 
 - **Repo root and worktree.** `pwd && git rev-parse --show-toplevel`. If you are in a git
   worktree, every path you write starts with that root — never edit another checkout
@@ -66,19 +66,51 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   repo has none.
 - **The map on the base branch changes only through review.** If you are on the base
   branch, do not commit the map there. Work in a new worktree on a new branch cut from the
-  remote tip:
+  remote tip. The branch is `map/init-<yyyy-mm-dd>`, `map/refresh-<yyyy-mm-dd>` or
+  `map/flow-<flow id>` (for `flow`, settle the flow's kebab-case id first, as `flow` step
+  4 describes it), and the folder is named after the branch, so two map actions never
+  share one:
 
   ```bash
   git fetch origin <base>
-  git worktree add --no-track -b map/<init|refresh>-<yyyy-mm-dd> ../<repo>-map origin/<base>
+  git worktree add --no-track -b map/refresh-2026-12-03 ../<repo>-map-refresh-2026-12-03 origin/<base>
   ```
+
+  If that branch already exists here or on the remote, or the folder exists (a second map
+  action of the same kind on the same day, a flow id used before:
+  `git rev-parse --verify --quiet refs/heads/<branch>`,
+  `git ls-remote --heads origin <branch>`, `ls -d ../<folder>`), add `-2`, `-3`, … to both
+  the branch and the folder until none of them exists. Never reuse, reset or remove a
+  worktree or branch that is already there. Then work in the new folder: every path you
+  write starts there.
 
   `--no-track` matters: without it the new branch tracks `origin/<base>`, and a bare
   `git push` from it aims at the base branch. Push with an explicit
   `git push -u origin map/<…>` when the time comes. On a feature branch, work where you
   are.
-- **Commit only the map.** `git add .logbook/map` — never sweep unrelated changes in the
-  working tree into a map commit.
+- **Nothing else staged.** A map commit carries the map and nothing else, and the person's
+  staged work is theirs to commit. Check the index, from the repo root:
+
+  ```bash
+  git diff --cached --name-only -- . ':(exclude).logbook/map'
+  ```
+
+  If it lists anything, stop before writing a file: name the staged paths and ask the
+  person to commit or unstage them (`git restore --staged <path>`), then carry on. Never
+  unstage, stash or commit them yourself. A new worktree starts with an empty index, so
+  this matters on a feature branch. Run the same check again right before each commit:
+  the index may change while you work.
+- **Commit only the map**, always with the path after `--`:
+
+  ```bash
+  git add .logbook/map
+  git commit -m "<message>" -- .logbook/map
+  ```
+
+  The `-- .logbook/map` makes the commit take only the map (new, changed and deleted
+  files under it), whatever else is in the index. A plain `git commit` takes everything
+  staged. Every commit this skill makes is written this way. If git refuses (a merge or
+  rebase is in progress), stop and say so.
 
 ## `check`
 
@@ -114,9 +146,11 @@ the person's description and, sometimes, the node it starts at). No map → say 
    `init` step 10. The format suggests 3 to 8 flows; when this one makes more than 8, still
    write it (the person asked for it) and say which existing flow looks least needed.
 5. **Check and commit.** Re-run the check until it exits `0`, or every remaining finding
-   predates this change and you say so. Commit only the map, on its own, with a message
-   that names the flow (`map: flow <title>`). Report the steps, any edge or node you added,
-   and the check's result.
+   predates this change and you say so. Commit only the map, on its own, as Step 0 says:
+   the index check, then
+   `git add .logbook/map && git commit -m "map: flow <title>" -- .logbook/map`, with the
+   message in the repo's convention and naming the flow. Report the steps, any edge or node
+   you added, and the check's result.
 
 ## `init`
 
@@ -413,9 +447,11 @@ the person comes back for a second action, an outside system calls in — mark t
 3. Read it back as a newcomer: just `map.json` and the top-level summaries. Do they tell
    the story of the system? Are its riskiest places marked? Would you know where a "change
    how billing works" feature lands?
-4. Commit: `git add .logbook/map`, then commit in the repo's convention (Step 0), e.g.
-   `map: first map of <repo>` or `docs(map): first architecture map of <repo>`. Push or open
-   a pull request only when the user asks.
+4. Commit only the map, as Step 0 says: the index check, then
+   `git add .logbook/map && git commit -m "<message>" -- .logbook/map`, with the message in
+   the repo's convention, e.g. `map: first map of <repo>` or
+   `docs(map): first architecture map of <repo>`. Push or open a pull request only when the
+   user asks.
 5. Report: bands; areas, in order, and which nodes you marked `shared`; node count (top-level and children); the flows; the high risks; coverage;
    what you chose to ignore and why; anything you were unsure of.
 
@@ -551,9 +587,13 @@ deleted.
 ### 3. Fix drift
 
 - **Dead path.** Renamed → point the glob at the new location. Deleted → remove the
-  pattern. If the node now claims nothing and is not a `library` or `service`, the part is
-  gone: delete its file, remove every edge to it, re-parent or delete its children, and
-  rewrite any flow that walked through it. Name each retired id in the report.
+  pattern. If the node now claims nothing and is not a `library` or `service`, look at its
+  children before retiring it: a parent may leave its files to its children (the format
+  allows it), so **a parent with a child that still claims a file is still a part** — keep
+  it, with empty `paths` if need be, and reread its description. Only a node none of whose
+  children claims a file is gone: delete its file, remove every edge to it, re-parent or
+  delete its children, and rewrite any flow that walked through it. Name each retired id in
+  the report.
 - **Unclaimed file.** Part of an existing node → widen that node's `paths` (a directory
   glob rather than one more file). A genuinely new part → a new node, written by `init`'s
   rules (steps 5 to 8), at an unused `order`. Not architecture → `ignore`, sparingly:
@@ -599,16 +639,18 @@ diff, and ask:
 ### 6. Check again and commit
 
 Re-run the check until it exits `0`. If something cannot honestly be resolved (a file mid-
-move on another branch), leave it, and say so. Commit only the map:
-`git add .logbook/map`, then commit in the repo's convention (Step 0), e.g.
-`map: <what changed>`. Report nodes added, changed
+move on another branch), leave it, and say so. Commit only the map, as Step 0 says: the
+index check, then `git add .logbook/map && git commit -m "<message>" -- .logbook/map`, with
+the message in the repo's convention, e.g. `map: <what changed>`. Report nodes added, changed
 and retired; edges and risks that changed; flows touched; drift fixed; coverage before and
 after.
 
 ## Guardrails
 
 - **Map only.** This skill never edits source code, tests or config outside
-  `.logbook/map/` (except adding a line to `ignore` inside it).
+  `.logbook/map/` (except adding a line to `ignore` inside it), and never commits anything
+  but `.logbook/map/`: every commit ends `-- .logbook/map`, and staged work outside it stops
+  the action (Step 0).
 - **Read before you write.** Every node, edge and risk comes from code that was opened —
   by you, or by a worker who cites the `file:line`, with the spot-checks under **Larger
   repos**. A missing edge is better than an invented one.
