@@ -545,6 +545,33 @@ describe("the source log and the UI label", () => {
     assert.deepEqual(keys(run(d).errors), ["invalid-value plan.replace_confirmed"]);
   });
 
+  test("a replacement called off on resume falls back to keep, without the old confirmation", () => {
+    // Filing stopped after step 6.4 of a confirmed replacement of a live source;
+    // on resume someone else has taken the source, and the person now says no.
+    const d = readyDraft();
+    d.source = "LOG-46";
+    d.source_seen = liveSource();
+    d.plan.source = "close";
+    d.plan.replace_confirmed = true;
+    d.filed = { epic: "LOG-50", logs: d.plan.logs.map((l, i) => ({ key: l.key, ref: `LOG-${51 + i}` })) };
+    assert.deepEqual(run(d).errors, []);
+    // the fallback the skill writes: keep, refreshed source_seen, confirmation removed
+    d.plan.source = "keep";
+    d.source_seen = { ...liveSource(), assignees: ["bo@acme.test"] };
+    delete d.plan.replace_confirmed;
+    assert.deepEqual(run(d).errors, []);
+    assert.deepEqual(run(d).warnings, []);
+    d.status = "filed";
+    assert.deepEqual(run(d).errors, []);
+    // leaving the confirmation behind would make save refuse the draft mid-filing
+    d.plan.replace_confirmed = true;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.replace_confirmed"]);
+    // and a source never closed by this session has no source_closed
+    delete d.plan.replace_confirmed;
+    d.filed.source_closed = true;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value filed.source_closed"]);
+  });
+
   test("superseded tasks belong to an in-place update and are not criteria", () => {
     const d = readyDraft();
     d.source = "LOG-46";

@@ -7,8 +7,10 @@ was assumed, and the plan. The logs carry their own briefs; this is what someone
 understand the feature as a whole, and what a reviewer checks the set of logs against.
 
 `feature-spec.md` is the stable filename and the marker: its presence on an epic says the
-epic came out of an ideate session. `attach_document` replaces by default, so filing again
-from the same draft overwrites it rather than adding a second.
+epic came out of an ideate session. There is only ever one: ideate attaches it with
+`replace: false`, and when filing runs again (a resume) and finds one already there, it
+skips it if it is this session's own (`filed.documents`, same size) and otherwise asks
+before replacing it (SKILL.md step 6.7), so someone's later edits are never lost.
 
 Fill it from the draft; nothing in it that the draft does not hold. Plain words: a
 non-developer on the board should be able to read the first three sections.

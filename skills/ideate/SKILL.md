@@ -501,42 +501,47 @@ new round of questions unless a change opens a checklist item that must be settl
 is needed. `pull_item` the source again first and refresh `source_seen`: what you show must
 be the board as it is now.
 
-- **A single log: update it in place (the default).** "File this? It updates LOG-46 in
-  place." Options: "File it" (Recommended), "Change something", "Not now", and the
-  replacement option below. Save `plan.source: "update"`.
-  - **Its tasks.** Rewriting it in place means its checklist should be the plan's acceptance
-    criteria (build and review both read the tasks). Compare its tasks with the criteria. A
-    task that still holds goes into the criteria word for word, so it stays. A task that no
-    longer holds is **superseded**. When the loaded tool schemas (read as step 6.2 says)
+- **A single log: update the source log to match the plan (the default).** "File this? It
+  rewrites LOG-46 to match the plan, instead of filing a new log." Options: "File it"
+  (Recommended), "Change something", "Not now", and the replacement option below. Save
+  `plan.source: "update"`.
+  - **Its tasks.** The source's task list should end up as the plan's acceptance criteria
+    (build and review both read the tasks). Compare its tasks with the criteria. A task that
+    still holds goes into the criteria word for word, so it stays. A task that does not is a
+    **task that no longer applies**. When the loaded tool schemas (read as step 6.2 says)
     offer a way to remove or replace tasks (an `update_item` that takes `tasks`, or a tool
     that deletes one), it comes off at filing. When they do not (no logbook server offers it
-    today), it stays on the checklist, and filing marks it superseded with a note and a line
-    in the brief (step 6.3), so nobody builds it or reads it as done. Say so in the question:
-    "File this? It updates LOG-46 in place; 2 of its old tasks no longer apply and stay on
-    its checklist marked superseded (the board can't remove tasks)." Save the superseded
-    tasks, word for word, as `plan.superseded_tasks`.
+    today), it stays on the list, and filing marks it with a note and a "Tasks that no
+    longer apply" list in the brief (step 6.3), so nobody builds it or reads it as done. Say
+    so in the question: "2 of its old tasks no longer apply; the board can't delete tasks,
+    so they stay on its list marked 'not part of this log'." Save them, word for word, as
+    `plan.superseded_tasks`.
+  - **Someone on it.** When the source is live (`source_seen`, above), the question says
+    whose work changes under them: "LOG-46 is in progress (Ana, PR #12); its brief and tasks
+    change under them."
   - **Never** tick off a task that was not done, and never close the source by default.
-- **An epic.** The source stays where it is unless the person chooses otherwise: "File
-  these? LOG-46 stays open, linked to the new epic." Options: "File it" (Recommended; save
+- **An epic.** The source stays open unless the person chooses otherwise: "File these?
+  LOG-46 stays open, linked to the new epic." Options: "File it" (Recommended; save
   `plan.source: "keep"`), "Change something", "Not now", and the replacement option below.
 
 **Replacing the source** is never the recommendation and never automatic. It is one option
-in the same question, labelled plainly: "Replace LOG-46: close it, and move its place on
-the board to the new log" (single log) or "…to the new epic's logs" (epic). Save
-`plan.source: "close"`. It means step 6.8 moves the source's blockers, the logs waiting on
-it, its links (its pull requests included) and its assignees onto the replacement, notes
-the move on the source, and only then closes it.
+in the same question, in plain words: "Replace LOG-46: close it as replaced (not finished);
+the new log takes over what LOG-46 was waiting on, what was waiting on it, its links and its
+people" (for an epic, "the new epic's logs take over…"). Save `plan.source: "close"`. Step 6.8
+then hands all of that to the replacement, notes it on the source, and only then closes it.
+Before the plan is filed the new items have no numbers: name them by title, never "LOG-NN".
 
-- **Not offered at all** when the board cannot move its place: the source has blockers or
+- **Not offered at all** when the board cannot hand that over: the source has blockers or
   logs waiting on it and `update_item` takes no `blocked_by`. Closing it then would leave
-  its dependents looking ready.
+  the logs waiting on it looking ready.
 - **A live source** (`source_seen`, above) **needs a second, explicit confirmation** that
   names every consequence before you save `close`. One question: "LOG-46 is in progress,
-  assigned to Ana, has PR #12 linked, and LOG-87 and LOG-89 wait on it. Replacing it moves
-  all of that to LOG-NN and closes LOG-46 as done. Replace it?" Options: "No, keep LOG-46"
-  (Recommended), "Yes, replace LOG-46". Name only what holds. On yes, save
-  `plan.replace_confirmed: true` with `close`; on no, go back to the approval question
-  without the replacement option. The check refuses `close` on a live source without it.
+  assigned to Ana, has PR #12 linked, and LOG-87 and LOG-89 wait on it. Replacing it hands
+  all of that to the new log (<its title>) and closes LOG-46 as replaced. It will show as
+  done, though it was not built. Replace it?" Options: "No, keep LOG-46" (Recommended),
+  "Yes, replace LOG-46". Name only what holds. On yes, save `plan.replace_confirmed: true`
+  with `close`; on no, go back to the approval question without the replacement option.
+  The check refuses `close` on a live source without it.
 
 Check the draft against the mode's "Done well looks like" before showing it. Save with the
 `plan`, `status: "drafting"`; on approval, `status: "ready"`.
@@ -601,14 +606,17 @@ Then, in this order:
    it is built in. A single-log plan files one log and no epic.
    **A single-log plan from a source log** (`plan.source: "update"`) files nothing new:
    `update_item` the source log with the new `description`, `problem`, `summary`, `size`,
-   `labels` and `overview` (when the tool takes it). When `plan.superseded_tasks` is not
-   empty, the description's Context ends with a short list headed "Superseded tasks (not
-   done; not part of this log)", naming each. Then the checklist: `pull_item` it and
-   `add_task` each criterion it does not already have. Each superseded task: remove it, when
-   step 5 found a tool that can; otherwise leave it, and `add_note` once on the log (unless
-   `pull_item` shows it there already): "Superseded by the plan of <date>
-   (/logbook:ideate <slug>); not done, not part of this log: - <task> - <task>". Never
-   `complete_task` a superseded task. Its `filed` ref is the source's own. (With
+   `labels` and `overview` (when the tool takes it). `labels` replaces the whole set, so
+   pass the source's current labels (from `pull_item`) together with the plan's: a label
+   someone put on it (a customer, an area) is never dropped. When `plan.superseded_tasks`
+   is not empty, the description's Context ends with a list headed **"Tasks that no longer
+   apply"** — "not done, and not part of this log; do not build or tick them" — naming
+   each. Then the task list: `pull_item` it and `add_task` each criterion it does not
+   already have. Each task that no longer applies: remove it, when step 5 found a tool that
+   can; otherwise leave it, and `add_note` once on the log (unless `pull_item` shows it
+   there already): "Tasks that no longer apply, after the plan of <date> (/logbook:ideate
+   <slug>): not done, and not part of this log. - <task> - <task>". Never `complete_task`
+   one of them. Its `filed` ref is the source's own. (With
    `plan.source: "close"`, a single-log plan files its one log as above, and step 8
    replaces the source.)
 4. **Save the refs at once** into `filed` (the epic's ref and each log's by key), before
@@ -640,16 +648,21 @@ Then, in this order:
    so it is done; skip it. Anything else was changed or written since (`/logbook:ux` refines
    `ux-spec.md`, a person edits it): ask, "Keep the current <name>" (Recommended) or
    "Replace it with this session's".
-8. **The source log**, when there is one and it was not updated in place.
-   - **`keep`**: `link_items` it with the epic and `add_note` on it: "Planned as LOG-47
-     (<epic title>)." (unless `pull_item` shows that note already there). Nothing else
-     about it changes.
+8. **The source log**, when there is one and the plan did not update it (`update`).
+   - **`keep`**: `link_items` it with the epic (or the one log) and `add_note` on it:
+     "Planned as LOG-47 (<title>)." (unless `pull_item` shows that note already there),
+     adding, when a replacement was started and then called off (8.1), which logs now wait
+     on LOG-47 instead. Nothing else about it changes.
    - **`close`: the replacement takes the source's place, then the source closes.** The
      replacement is the one log (single-log plan) or the epic's logs, with the epic as the
      home for links. In this order, and only in this order:
      1. **Look first.** `pull_item` the source and compare it with the draft:
         - `done`, and `filed.source_closed` is `true`: this session closed it; the
           replacement is complete, go on to step 9.
+        - `done`, `filed.source_closed` not saved, but its resolution is this session's
+          ("Replaced by LOG-47 … planned in full by /logbook:ideate from this log"): this
+          session closed it and stopped before saving. Save `filed.source_closed: true` and
+          go on to step 9.
         - `done`, but not by this session: someone closed it meanwhile. Say so in one line
           and ask whether the replacement should still take over the logs waiting on it
           and its links (sub-steps 3 to 5); never close it again.
@@ -658,16 +671,22 @@ Then, in this order:
         - Open, and its status or assignees differ from `source_seen` (work started on it,
           or someone took it, after the plan was approved): show what changed and ask again
           whether to replace it, as step 5's confirmation does. On yes, refresh
-          `source_seen`, set `plan.replace_confirmed: true` and save; on no, save
-          `plan.source: "keep"` and do the `keep` steps instead (for a single log, link it
-          and add the note: nothing is closed).
+          `source_seen`, set `plan.replace_confirmed: true` and save. On no, save
+          `plan.source: "keep"`, **remove `plan.replace_confirmed`** (the check refuses a
+          confirmation without a replacement), and do the `keep` steps instead: nothing is
+          closed. Anything an earlier run already handed over stays with the new log; say
+          so in the `keep` note and to the person: "LOG-87 and LOG-89 now wait on LOG-47,
+          not LOG-46; its links were copied there too."
      2. **Its blockers**: already on the replacement, from step 5.
      3. **The logs waiting on it.** For each log in its `blocks` that is not `done`:
         `pull_item` it and `update_item(<it>, blocked_by: <its set without the source, plus
         the replacement logs>)`. One call swaps them, so that log is never left waiting on
         nothing.
      4. **Its links and people.** `update_item(<replacement>, add_links: <the source's
-        links: pull requests, branches, files, urls>)`, onto the one log or the epic. For a
+        links: pull requests, branches, files, urls>)`, onto the one log or the epic. Pass
+        each as `{ "kind", "value" }` with the bare value: `pull_item` shows a pull request
+        as `pr:<url> (open)`, and the state in brackets is not part of it (a link with it
+        is a new, broken link the server will not recognise as the same one). For a
         single log, also `assignee_emails`: the source's assignees together with any the
         log already has, when `pull_item` gives their emails (otherwise name them in the
         note below).
@@ -709,9 +728,14 @@ Filed
   LOG-51  Invoices table and numbering
   LOG-52  Create an invoice when a payment succeeds
   LOG-53  Invoices list on the billing page — logbook:ux runs before it is built
+  LOG-46  stays open, linked to LOG-50
 
 Next: /logbook:loop LOG-50
 ```
+
+A single log that updated its source shows that log ("LOG-46  updated to match the plan;
+2 old tasks marked as no longer applying"). A replaced source shows "LOG-46  closed as
+replaced by LOG-50 (not built); LOG-87 and LOG-89 now wait on LOG-51…LOG-53".
 
 When the logs are built in more than one repo, group the next commands by repo, in build
 order, and say that each runs from inside that repo:
@@ -721,7 +745,7 @@ Filed
   LOG-47  Living documents for map parts (epic)
   LOG-48  Map format: a document per part
   …
-  LOG-46  closed, replaced by LOG-47
+  LOG-46  stays open, linked to LOG-47
 
 Next, each from inside its repo:
   In groovy-os/logbook-plugin: /logbook:loop LOG-48 LOG-49 LOG-52 LOG-53
@@ -805,8 +829,8 @@ so before going on.
 - **Filing before approval**, or filing labels that do not exist.
 - **Assuming a UI label.** Find the board's own in step 2. Never create one unasked; with
   none, surface logs carry their UX spec from the start.
-- **A twin of the log you started from.** By default the source is updated in place (a
-  single log) or kept open and linked (an epic). It is replaced only when the person picks
+- **A twin of the log you started from.** By default the source is updated to match the
+  plan (a single log) or kept open and linked (an epic). It is replaced only when the person picks
   that option, and confirms by name when someone is on it; a single log is never left open
   beside a new log for the same work, and the source is never stopped on as a duplicate.
 - **Closing live work.** Closing a source marks it done: the logs waiting on it look ready,

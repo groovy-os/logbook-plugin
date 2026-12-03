@@ -15,8 +15,13 @@
 >   when known, the branch to start from: **Build in groovy-os/logbook-mac, from `main`.**
 >   (`logbook:loop` builds only in the repo it is run from.)
 > - When the session started from a log: "Replaces LOG-46 (<its title>), the rough log this
->   plan came from." (or "Planned from LOG-46 …" when it stays open, or nothing when it is
->   the log being updated in place).
+>   plan came from." (when the person chose to replace it), "Planned from LOG-46 …" (when
+>   it stays open), or nothing when it is the log being rewritten to match the plan.
+>
+> And when the log being rewritten keeps old tasks the board cannot delete
+> (`plan.superseded_tasks`), Context ends with a list headed **Tasks that no longer apply**
+> — "not done, and not part of this log; do not build or tick them" — naming each
+> (SKILL.md step 6.3). `logbook:build` skips the tasks listed there.
 >
 > Nothing else differs. Fill the
 > template from the draft (the person's own words in `said` inform Problem and Context;

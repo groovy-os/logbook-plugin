@@ -286,7 +286,8 @@ what would go wrong, in this feature's terms.
   live source without it is an error (`unconfirmed-replace`; a warning before). `true`
   without `source: "close"` is an error.
 - `superseded_tasks` (optional, on the plan): the source's old tasks, word for word, that
-  an in-place update leaves on its checklist marked superseded because the board's tools
+  no longer apply. An update leaves them on its task list, listed under "Tasks that no
+  longer apply" in the brief and in a note, because the board's tools
   cannot remove a task. Only with `source: "update"`; none may also be an acceptance
   criterion.
 
@@ -329,7 +330,8 @@ place, its one log's ref is the source's ref.
   document still at its recorded size, and asks before replacing anything else.
 - `source_closed` (optional): `true` once this session closed the source, the last step of
   a replacement. Only with `source: "close"`. A resume that finds the source open again
-  with this set knows someone reopened it, and asks.
+  with this set knows someone reopened it, and asks. One that finds it closed with this
+  session's resolution but this key unsaved (a stop right after the close) saves it then.
 
 ## For viewers
 

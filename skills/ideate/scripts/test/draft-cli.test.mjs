@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readyDraft, openingDraft } from "./fixtures.mjs";
+import { readyDraft, openingDraft, liveSource } from "./fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECK = join(HERE, "..", "draft-check.mjs");
@@ -142,6 +142,25 @@ describe("draft save", () => {
     const dotted = draftAt(".work");
     assert.equal(run(DRAFT, ["save", dotted], { input, cwd: dir }).code, 0);
     assert.ok(existsSync(dotted));
+  });
+
+  test("a replacement called off on resume saves as keep once the confirmation is removed", () => {
+    const path = draftAt("resume-keep");
+    const d = { ...readyDraft(), source: "LOG-46", source_seen: liveSource() };
+    d.plan.source = "close";
+    d.plan.replace_confirmed = true;
+    d.filed = { epic: "LOG-50", logs: [{ key: d.plan.logs[0].key, ref: "LOG-51" }] };
+    assert.equal(run(DRAFT, ["save", path], { input: JSON.stringify(d) }).code, 0);
+    // "No, keep LOG-46" with the confirmation left behind: refused, file unchanged
+    const before = readFileSync(path, "utf8");
+    d.plan.source = "keep";
+    const r = run(DRAFT, ["save", path], { input: JSON.stringify(d) });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /replace_confirmed/);
+    assert.equal(readFileSync(path, "utf8"), before);
+    // as the skill says: remove it, and the save goes through
+    delete d.plan.replace_confirmed;
+    assert.equal(run(DRAFT, ["save", path], { input: JSON.stringify(d) }).code, 0);
   });
 
   test("save checks the path before it reads stdin", () => {
