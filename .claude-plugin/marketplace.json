@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "The logbook plugin: commands and skills for running an agentic engineering loop against a hosted logbook board.",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "plugins": [
     {
       "name": "logbook",
       "source": "./",
-      "description": "Run the agentic engineering loop against a logbook board \u2014 file logs, explore blast radius, spec UX, plan batches, and drive build \u2192 review \u2192 fix \u2192 merge.",
+      "description": "Run the agentic engineering loop against a logbook board \u2014 file logs, explore blast radius, spec UX, map the architecture, ideate features, plan batches, and drive build \u2192 review \u2192 fix \u2192 merge.",
       "category": "productivity",
       "tags": [
         "logbook",
@@ -20,7 +20,7 @@
         "mcp",
         "orchestration"
       ],
-      "version": "0.4.0",
+      "version": "0.5.0",
       "homepage": "https://www.logbk.dev",
       "license": "LicenseRef-Proprietary",
       "author": {

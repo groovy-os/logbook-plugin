@@ -8,4 +8,4 @@
 - Keep exhaustive regression coverage on the scheduled cadence, skipping only unchanged inputs after a successful scheduled run. Unknown or failed evidence must run. Do not repeat the entire PR suite on every merge; keep quick post-merge checks and production release checks.
 - Some cross-feature regressions may be caught on the scheduled run; failed required merge checks still block merging. Measure savings after rollout, including failed and cancelled runs; do not present a one-day extrapolation as an invoice.
 
-This repository currently has no GitHub Actions workflows. Do not add scheduled or paid CI merely to conform to this policy; apply it when CI is introduced.
+This repository has one GitHub Actions workflow, `.github/workflows/test.yml`: on each pull request and push to `main` it checks that the manifests agree on the version and runs the skills' script tests (`node --test 'skills/*/scripts/test/*.test.mjs'`), one job of well under a minute. Do not add scheduled or paid CI merely to conform to this policy.

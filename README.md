@@ -49,6 +49,8 @@ point it at the board you actually want this repo writing to.
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
+| `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
+| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
@@ -94,6 +96,77 @@ You see the overview first when a log is filed, and at the top of the log in the
 
 ---
 
+## The map
+
+`/logbook:map` keeps a picture of the codebase in the repo itself: the screens, routes,
+modules, jobs, tables, stores, libraries and outside services, as nodes in a few columns,
+with the edges between them, the risks worth knowing, and the three to eight flows a new
+person most needs to follow. It lives in `.logbook/map/` as one small JSON file per node,
+so it is branched, reviewed and merged with the code, and parallel pull requests rarely
+conflict over it. Flight Deck's Map tab draws it.
+
+- `/logbook:map init` reads the repo and writes the first map. It works in any stack.
+- `/logbook:map refresh` brings an existing map back in line with the code, keeping ids
+  and positions where people learned them.
+- `/logbook:map check` runs a deterministic check, no model involved: errors in the map,
+  files no node claims, paths that match nothing, flows that skip an edge, and coverage.
+  Add `--ref origin/main` to check a branch you are not on.
+- `/logbook:map flow <the flow in your words>` traces one more flow through the code and
+  adds it, with any edge the walk shows the map is missing.
+
+**Opt-in.** Nothing changes for a repo without `.logbook/map/`, and no other command reads
+or writes the map yet. The check is a plain Node script with no packages
+(`skills/map/scripts/map-check.mjs`); its tests run with
+`node --test 'skills/map/scripts/test/*.test.mjs'`.
+
+---
+
+## Ideate
+
+`/logbook:ideate` is the deliberate way to turn an idea into work a builder can run with.
+Weak builds usually trace back to thin specs; this fixes that before the build, without a
+questionnaire. Run it with nothing after it and it asks what kind of session this is, then
+invites you to say as much as you like: who it's for, what prompted it, what you've decided,
+what worries you, anything to paste. Everything you say is kept word for word and never asked
+again. (`/logbook:ideate <your idea>` skips straight to the idea.)
+
+It runs in the terminal as six short, numbered steps: it restates the idea for you to
+confirm, reads the code (and the map, when the repo has one), shows where the idea lands —
+the parts it changes or adds, grouped by area, with contracts, shared parts, recorded risks
+and other repos marked — then asks only the decisions the code can't settle. Questions come
+in rounds of at most four, each with a recommended answer and the reason, so agreeing is one
+keystroke. A readiness checklist, not a question count, decides when it has enough; say
+"file it" at any point and whatever is still open is written into the logs as a labelled
+assumption. You see the plan as a short table, approve it, and it files the epic and its
+logs — each in `/logbook:add`'s shape, plus the map parts it touches and its assumptions —
+with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command to build it.
+
+- `--depth quick|standard|deep` sets how much it may assume without asking (`standard` by
+  default).
+- **Start from a rough log** with `/logbook:ideate LOG-46`: that log is the idea, and it
+  stays. A plan that becomes an epic keeps it open and linked to the epic; a plan that
+  comes out as a single log rewrites it to match (old tasks that no longer apply stay on
+  its list, marked so, because the board can't delete tasks). Replacing it is only ever
+  your explicit choice: the new log takes over what it was waiting on, what was waiting on
+  it, its links and its people, and only then is it closed as replaced. If someone is
+  working on it, you are asked a second time.
+- **Features across repos.** Each log says which repo it is built in, and the hand-off
+  groups the `/logbook:loop` commands by repo, since the loop builds in the repo it is run
+  from. Repos without a map are shown by the files the idea touches.
+- **Read-only on code.** It never edits the repo. It writes a draft file and, after you
+  approve, the board.
+- **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json`, never in the repo;
+  `/logbook:ideate resume` picks one up where you left it. A viewer can choose the slug folder
+  with `--draft <absolute path>` (or `$LOGBOOK_DRAFT`), still under that folder; the draft's
+  folder name is then its slug. The script refuses any other path.
+- **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
+  added as files under `skills/ideate/references/modes/`.
+
+The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
+script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
+
+---
+
 ## Configuration
 
 The plugin declares three user settings:
@@ -102,7 +175,7 @@ The plugin declares three user settings:
 |---|---|---|---|
 | `baseBranch` | string | `"main"` | The branch feature branches cut from and PRs target. |
 | `testCommand` | string | `""` (blank) | The test command for a scoped change. Left blank, the skills detect it from the repo (package manifest scripts, tool config, CI workflow). |
-| `webhookWired` | boolean | `true` | Whether a GitHub merge webhook is wired to logbook. When `false`, the loop closes logs itself instead of waiting for a merge webhook to do it — otherwise finished work is never marked done. |
+| `webhookWired` | boolean | `false` | Whether a GitHub merge webhook is wired to logbook. When `false`, the loop closes logs itself instead of waiting for a merge webhook to do it — otherwise finished work is never marked done. |
 
 Set them at install time with a repeatable `--config` flag:
 
