@@ -29,17 +29,21 @@
 # keeps everything but the URL line inside this script.
 #
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
-# reader and writer implement too: read only at the git top; exactly one
+# reader and writer implement too: read only at the git top; at most 64 KiB,
+# valid UTF-8, exactly one JSON object with nothing after it; exactly one
 # top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); at most one
 # top-level "board" and "server" key (keys compared decoded; nested keys are
 # ignored); no trailing commas; .logbook a folder and neither it nor the file a
 # link that leads out of the repo (a link that stays inside is fine); "board"
 # ASCII, never trimmed, lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$ (LOGBOOK_BOARD
-# too); "server" required, http(s)://host[:port][/path], the host a DNS name of
-# [a-z0-9.-] or a bracketed IPv6 literal, a port in 1-65535 (not empty), no
-# user, query, fragment or control characters, at most 2048 characters; the
-# path's other characters are not checked. A UTF-8 byte order mark makes the file invalid. Servers
-# are compared by scheme, host (one leading "www." dropped) and effective port
+# too); "server" required, printable ASCII (0x21-0x7e),
+# http(s)://host[:port][/path], the host a DNS name of [a-z0-9.-] or a
+# bracketed IPv6 literal, a port in 1-65535 (not empty), no user, query or
+# fragment, at most 2048 characters; the path's other characters are not
+# checked. A NUL or other control character in the board or server is
+# refused, never stripped; so is one in a link target. A UTF-8 byte order mark
+# makes the file invalid. Servers are compared by scheme, host (one leading
+# "www." dropped) and effective port
 # (443/80 when omitted); a path is ignored.
 #
 # If the connected server can't be found (no --mcp/--server, or a connector with
@@ -55,6 +59,7 @@ LC_ALL=C
 export LC_ALL
 NL='
 '
+SOH=$(printf '\001')
 
 usage() {
   echo "usage: sh board.sh [--mcp claude|codex[:<name>] | --server <url>] [--dir <path>]" >&2
@@ -99,19 +104,20 @@ valid_slug() {
 
 # Prints scheme://host[:port] of a strict http(s) URL, lowercased, with the
 # default port and one leading www. dropped. The contract (amendment 3):
-#   - at most 2048 characters, no control characters anywhere;
+#   - printable ASCII only (0x21-0x7e: no space, control, C1 or non-ASCII
+#     byte), so the 2048 limit is bytes and characters alike;
 #   - scheme http or https;
 #   - host a DNS name of [a-z0-9.-] (no "_", no percent-encoding) or a
 #     bracketed IPv6 literal ([::1], which Flight Deck writes for local dev);
 #   - no user part (no "@" before the path), an optional port of digits in
 #     1-65535 (leading zeros allowed; "host:" with no digits is refused);
-#   - an optional path, ignored whatever its characters, but no "?" or "#":
-#     those would start a query or fragment, which are refused.
+#   - an optional path, ignored whatever its (printable ASCII) characters,
+#     but no "?" or "#": those would start a query or fragment, refused.
 # Fails on anything else.
 origin_of() {
   [ ${#1} -le 2048 ] || return 1
   case "$1" in
-    *[[:cntrl:]]* | *"?"* | *"#"*) return 1 ;;
+    *[![:graph:]]* | *"?"* | *"#"*) return 1 ;;   # [:graph:] in LC_ALL=C is 0x21-0x7e
   esac
   case "$1" in
     [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) ;;
@@ -175,6 +181,13 @@ read_fields() {
   f=$1
   # No byte order mark (jq would take one; plutil and python3 would not).
   [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf ] && return 1
+  # At most 64 KiB, checked before any parsing (scan_top is linear but slow
+  # in awk on a big file, and no real board file comes near this).
+  size=$(wc -c <"$f" | tr -d ' ')
+  [ "$size" -le 65536 ] || return 1
+  # Valid UTF-8 throughout, even in values nobody reads (jq would take
+  # \xff\xfe in a string; plutil, python3 and Flight Deck refuse it).
+  valid_utf8 "$f" || return $?
   # The structure as written, the same way for every reader, from scan_top
   # (top level only; nested keys never count): no trailing comma anywhere
   # (plutil would take one); at most one top-level "version", "board" and
@@ -201,6 +214,20 @@ read_fields() {
   printf '%s\n' "$raw" | sed -n 2,3p
 }
 
+# 0 when file $1 is valid UTF-8, 1 when not, 3 when nothing here can tell.
+# python3 first: it is strict (no surrogates, nothing above U+10FFFF), where
+# macOS iconv lets an F4 90 80 80 sequence through; iconv (macOS, glibc)
+# otherwise, which still catches stray, truncated and overlong bytes.
+valid_utf8() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$1" 2>/dev/null
+  elif command -v iconv >/dev/null 2>&1; then
+    iconv -f UTF-8 -t UTF-8 "$1" >/dev/null 2>&1
+  else
+    return 3
+  fi
+}
+
 # scan_top FILE
 #
 # Walks the top level of the file's JSON object, the same walk as Flight Deck's
@@ -213,7 +240,7 @@ read_fields() {
 #   <servers> how many top-level keys decode to "server"
 #
 # or the single line "bad" when the text is not something it can walk: not an
-# object at the top, an unterminated string, a missing ":" or ",", or a
+# object at the top, anything but whitespace after that object's closing "}", an unterminated string, a missing ":" or ",", or a
 # trailing comma anywhere (before a "}" or "]", at any depth).
 #
 # Why it exists: the JSON readers (plutil, python3, jq) agree on values but not
@@ -347,7 +374,10 @@ scan_top() {
       i = 1; ws()
       if (substr(s, i, 1) != "{") { print "bad"; exit }   # the top must be an object
       i++; count = 0; tok = ""; boards = 0; servers = 0; ws()
-      if (substr(s, i, 1) == "}") { print 0; print ""; print 0; print 0; exit }   # {} has no keys
+      if (substr(s, i, 1) == "}") {   # {} has no keys
+        i++; ws(); if (i <= n) { print "bad"; exit }   # nothing may follow it
+        print 0; print ""; print 0; print 0; exit
+      }
       while (1) {
         ws(); if (!str()) { print "bad"; exit }   # a key
         key = decode(raw)
@@ -362,6 +392,9 @@ scan_top() {
         if (c == "}") break               # the end of the top object
         print "bad"; exit
       }
+      # Exactly one object: only whitespace may follow its closing brace
+      # (jq would read {...}{...} as two documents).
+      i++; ws(); if (i <= n) { print "bad"; exit }
       print count; print tok; print boards; print servers
     }
   ' "$1"
@@ -380,8 +413,8 @@ read_raw() {
     jq)
       jq -r 'if type != "object" then error("not an object") else
         (.version | if type == "number" and . == 1 then "1" else "" end),
-        (.board | if type == "string" then gsub("[\r\n]"; "\u0001") else "" end),
-        (.server | if type == "string" then gsub("[\r\n]"; "\u0001") else "" end)
+        (.board | if type == "string" then gsub("[\u0000\r\n]"; "\u0001") else "" end),
+        (.server | if type == "string" then gsub("[\u0000\r\n]"; "\u0001") else "" end)
         end' "$f" 2>/dev/null || return 1
       ;;
     plutil)
@@ -393,13 +426,16 @@ read_raw() {
         want=string
         [ "$k" = version ] && want=integer
         if [ "$(plutil -type "$k" -- "$f" 2>/dev/null)" = "$want" ]; then
-          # plutil adds one newline after the value; keep the value's own
-          # trailing newlines (a "." sentinel stops $(...) eating them), drop
-          # plutil's, and mark CR/LF as \001 so a newline is never smoothed.
-          v=$(plutil -extract "$k" raw -o - -- "$f" 2>/dev/null; echo .)
+          # $(...) drops NUL bytes and trailing newlines, so NUL, CR and LF
+          # become \001 inside the pipe, before the capture: a value can then
+          # never lose a byte, and \001 is refused later as a control
+          # character. plutil ends the value with one newline of its own, now
+          # one \001 at the end, which is dropped; the "." sentinel keeps
+          # $(...) from touching anything else.
+          v=$(plutil -extract "$k" raw -o - -- "$f" 2>/dev/null | tr '\000\r\n' '\001\001\001'; echo .)
           v=${v%.}
-          v=${v%"$NL"}
-          printf '%s' "$v" | tr '\r\n' '\001\001'
+          v=${v%"$SOH"}
+          printf '%s' "$v"
         fi
         echo
       done
@@ -417,36 +453,64 @@ v = d.get("version")
 print(v if isinstance(v, int) and not isinstance(v, bool) else "")
 for k in ("board", "server"):
     s = d.get(k)
-    print(s.replace("\r", "\x01").replace("\n", "\x01") if isinstance(s, str) else "")
+    # NUL, CR and LF would be lost or split the line in the shell: mark them
+    # \x01, a control character that is refused later.
+    print(s.replace("\x00", "\x01").replace("\r", "\x01").replace("\n", "\x01") if isinstance(s, str) else "")
 ' "$f" || return 1
       ;;
     *) return 3 ;;
   esac
 }
 
-# The physical path of an existing path, following every link, without
-# realpath (older macOS has none): readlink for each link hop (readlink with no
-# option is on macOS, GNU and busybox), then cd -P / pwd -P for the folder.
-# Fails for a dangling link, a loop (40 hops), or anything it can't enter.
+# Sets rp to the physical path of an existing path, following every link,
+# without realpath (older macOS has none): readlink -n for each link hop, then
+# cd -P / pwd -P for the folder.
+#
+# Nothing here passes through a bare $(...), which drops trailing newlines: a
+# link to "X<newline>" next to a real "X" would otherwise resolve to the wrong
+# thing. Every capture appends a sentinel "x" and strips it with exactly one
+# newline, and folders and basenames come from parameter expansion, not
+# dirname/basename. Any link target or resolved path holding a control
+# character (a newline included) is refused outright.
+#
+# Returns 0 with rp set; 1 for a dangling link, a loop (40 hops), or anything
+# it can't enter; 2 for a control character.
 real_path() {
   p=$1
   hops=0
   while [ -L "$p" ]; do
     hops=$((hops + 1))
     [ "$hops" -le 40 ] || return 1
-    t=$(readlink -- "$p") || return 1
+    # -n prints the target exactly (macOS, GNU and busybox all take it):
+    # plain macOS readlink adds no newline when the target already ends in
+    # one, so its output can't be trusted to the byte.
+    t=$(readlink -n -- "$p" && echo x) || return 1
+    t=${t%x}
+    case "$t" in "" ) return 1 ;; *[[:cntrl:]]*) return 2 ;; esac
     case "$t" in
       /*) p=$t ;;
-      *) p=$(dirname -- "$p")/$t ;;
+      *) p=$(parent_of "$p")/$t ;;
     esac
   done
   [ -e "$p" ] || return 1
   if [ -d "$p" ]; then
-    (cd -P -- "$p" 2>/dev/null && pwd -P)
+    rp=$(cd -P -- "$p" 2>/dev/null && pwd -P && echo x) || return 1
   else
-    d=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd -P) || return 1
-    printf '%s/%s\n' "$d" "$(basename -- "$p")"
+    rp=$(cd -P -- "$(parent_of "$p")" 2>/dev/null && pwd -P && echo x) || return 1
   fi
+  rp=${rp%x}
+  rp=${rp%"$NL"}
+  [ -d "$p" ] || rp=${rp%/}/${p##*/}
+  case "$rp" in *[[:cntrl:]]*) return 2 ;; esac
+  return 0
+}
+
+# The folder holding path $1, by parameter expansion ($1 never ends in "/").
+parent_of() {
+  case "$1" in
+    */*) d=${1%/*}; printf '%s' "${d:-/}" ;;
+    *) printf . ;;
+  esac
 }
 
 # True when physical path $1 is the repo's top ($real_root) or inside it.
@@ -465,13 +529,26 @@ inside_repo() {
 location_problem() {
   folder="$1/.logbook"
   [ -e "$folder" ] || [ -L "$folder" ] || return 0
-  real_root=$(cd -P -- "$1" 2>/dev/null && pwd -P) || { echo outside-repo; return 0; }
-  if ! real_folder=$(real_path "$folder"); then echo dangling-link; return 0; fi
-  if ! inside_repo "$real_folder"; then echo outside-repo; return 0; fi
-  if [ ! -d "$real_folder" ]; then echo not-a-folder; return 0; fi
+  real_root=$(cd -P -- "$1" 2>/dev/null && pwd -P && echo x) || { echo outside-repo; return 0; }
+  real_root=${real_root%x}
+  real_root=${real_root%"$NL"}
+  case "$real_root" in *[[:cntrl:]]*) echo outside-repo; return 0 ;; esac
+  real_path "$folder"
+  case $? in
+    0) ;;
+    2) echo outside-repo; return 0 ;;   # a control character in a target or path
+    *) echo dangling-link; return 0 ;;
+  esac
+  if ! inside_repo "$rp"; then echo outside-repo; return 0; fi
+  if [ ! -d "$rp" ]; then echo not-a-folder; return 0; fi
   if [ -L "$folder/logbook.json" ]; then
-    if ! real_file=$(real_path "$folder/logbook.json"); then echo dangling-link; return 0; fi
-    if ! inside_repo "$real_file"; then echo outside-repo; return 0; fi
+    real_path "$folder/logbook.json"
+    case $? in
+      0) ;;
+      2) echo outside-repo; return 0 ;;
+      *) echo dangling-link; return 0 ;;
+    esac
+    if ! inside_repo "$rp"; then echo outside-repo; return 0; fi
   fi
   return 0
 }
@@ -509,7 +586,11 @@ fi
 # 2. The repo's file.
 file_reason=""
 file="" file_board="" file_origin="" server_check=""
-root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=""
+# The sentinel keeps a top whose name ends in a newline from being cut short
+# (location_problem then refuses it as a control character).
+root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null && echo x) || root=""
+root=${root%x}
+root=${root%"$NL"}
 where=""
 [ -n "$root" ] && where=$(location_problem "$root")
 if [ -z "$root" ]; then

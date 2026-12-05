@@ -296,7 +296,8 @@ describe("amendment 3 probes, every reader", () => {
     ["an IPv6 server, another port", file(IP6), { reason: "server-mismatch" }, "http://[::1]:3001"],
     ["a port with leading zeros", file("https://www.logbk.dev:0443/mcp"), ok],
     ["a path with , = !", file(LOGBK + "/a,b=c!"), ok],
-    ["a path with a space and non-ASCII", file(LOGBK + "/a b/é"), ok],
+    ["a path with a space (amendment 4: printable ASCII)", file(LOGBK + "/a b"), { reason: "bad-server" }],
+    ["a path with non-ASCII (amendment 4: printable ASCII)", file(LOGBK + "/\u00e9"), { reason: "bad-server" }],
     ["a host with _", file("https://log_bk.dev"), { reason: "bad-server" }],
     ["a percent-encoded host", file("https://log%62k.dev"), { reason: "bad-server" }],
     ["an empty port", file("https://www.logbk.dev:/mcp"), { reason: "bad-server" }],
@@ -336,6 +337,146 @@ describe("amendment 3 probes, every reader", () => {
     const r = run({ cwd: repo("a3c", file(IP6) + "\n"), args: ["--server", "HTTP://[::1]:3000/mcp"] });
     assert.equal(r.connected_server, IP6);
     assert.equal(r.server_check, "match");
+  });
+});
+
+// Contract amendment 4 (the plugin #6 review), and the NUL capture defect.
+describe("amendment 4 probes, every reader", () => {
+  const ok = { source: "file", board: "logbook" };
+  const file = (server, board = "logbook") => JSON.stringify({ version: 1, board, server });
+  const body = file(LOGBK);
+  const pad = (total) => body + " ".repeat(total - body.length - 1) + "\n";
+  const cases = [
+    // a decoded NUL is kept (as a control character) and refused, never dropped
+    ["a NUL at the end of the board", file(LOGBK, "logbook\u0000"), { reason: "bad-board" }],
+    ["a NUL inside the board", file(LOGBK, "log\u0000book"), { reason: "bad-board" }],
+    ["a NUL at the end of the server", file(LOGBK + "\u0000"), { reason: "bad-server" }],
+    ["a NUL inside the server", file(LOGBK + "/a\u0000b"), { reason: "bad-server" }],
+    // the server is printable ASCII, 0x21-0x7e
+    ["a C1 control in the server", file(LOGBK + "/a\u0085b"), { reason: "bad-server" }],
+    ["a right-to-left override in the server", file(LOGBK + "/a‮b"), { reason: "bad-server" }],
+    ["a tab in the server", file(LOGBK + "/a\tb"), { reason: "bad-server" }],
+    ["DEL in the server", file(LOGBK + "/a\u007Fb"), { reason: "bad-server" }],
+    ["a server of exactly 2048 bytes", file(LOGBK + "/" + "a".repeat(2047 - LOGBK.length)), ok],
+    ["a server of 2049 bytes", file(LOGBK + "/" + "a".repeat(2048 - LOGBK.length)), { reason: "bad-server" }],
+    // exactly one object
+    ["two objects", body + body, { reason: "invalid-file" }],
+    ["two objects on two lines", body + "\n" + body, { reason: "invalid-file" }],
+    ["text after the object", body + " x", { reason: "invalid-file" }],
+    ["an empty object, then another", "{} {}", { reason: "invalid-file" }],
+    ["whitespace after the object", body + "\n\n \t \n", ok],
+    // 64 KiB, before parsing
+    ["a file of exactly 65536 bytes", pad(65536), ok],
+    ["a file of 65537 bytes", pad(65537), { reason: "invalid-file" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("a4", text.endsWith("\n") ? text : text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  test("a 4 MB file is refused quickly, before any parsing", () => {
+    const big = "{" + `"pad": "${"a".repeat(4 * 1024 * 1024)}", ` + body.slice(1) + "\n";
+    const t = Date.now();
+    const r = run({ cwd: repo("a4big", big), args: ["--server", LOGBK] });
+    assert.equal(r.reason, "invalid-file");
+    assert.ok(Date.now() - t < 5000, `took ${Date.now() - t} ms`);
+  });
+});
+
+// Amendment 4: the whole file is valid UTF-8, even in a value nobody reads.
+describe("invalid UTF-8, every reader", () => {
+  const withBytes = (hex) => {
+    const root = repo("u8");
+    mkdirSync(join(root, ".logbook"), { recursive: true });
+    const [a, b] = JSON.stringify({ version: 1, note: "@@", board: "logbook", server: LOGBK }).split("@@");
+    writeFileSync(join(root, ".logbook", "logbook.json"), Buffer.concat([Buffer.from(a), Buffer.from(hex.replace(/ /g, ""), "hex"), Buffer.from(b + "\n")]));
+    return root;
+  };
+  const cases = [
+    ["ff fe in an unrelated string", "ff fe", { reason: "invalid-file" }],
+    ["a truncated sequence", "e2 80", { reason: "invalid-file" }],
+    ["an overlong encoding", "c0 af", { reason: "invalid-file" }],
+    ["an encoded surrogate", "ed a0 80", { reason: "invalid-file" }],
+    ["a code point above U+10FFFF", "f4 90 80 80", { reason: "invalid-file" }],
+    ["valid multi-byte text (é, U+202E)", "c3 a9 e2 80 ae", { source: "file", board: "logbook" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, hex, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: withBytes(hex), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
+// A link whose target ends in a newline, next to a real folder or file of the
+// same name without it: a bare $(...) would drop the newline and check the
+// wrong one. Built in one repo, committed, and cloned, as it would be shipped.
+describe("link targets with a newline", () => {
+  const outsideDir = () => {
+    const d = join(scratch, `evil outside ${++n}`);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "logbook.json"), JSON.stringify(good("outside")) + "\n");
+    return d;
+  };
+  const shipAndClone = (build) => {
+    const src = join(scratch, `evil src ${++n}`);
+    mkdirSync(src, { recursive: true });
+    git(src, "init", "-q", "-b", "main");
+    build(src);
+    git(src, "add", "-A");
+    git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+    const dst = join(scratch, `evil clone ${++n}`);
+    git(scratch, "clone", "-q", src, dst);
+    return dst;
+  };
+  const goodText = JSON.stringify(good()) + "\n";
+  const readsOutside = (root) =>
+    JSON.parse(readFileSync(join(root, ".logbook", "logbook.json"), "utf8")).board === "outside";
+
+  test("at the .logbook level: a link to 'inner<newline>' is refused", () => {
+    const out = outsideDir();
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, "inner"));
+      writeFileSync(join(src, "inner", "logbook.json"), goodText);
+      symlinkSync(out, join(src, "inner\n"));
+      symlinkSync("inner\n", join(src, ".logbook"));
+    });
+    assert.ok(readsOutside(root), "the clone really leads outside");
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "default");
+    assert.equal(r.reason, "outside-repo");
+    assert.notEqual(r.file_board, "outside");
+  });
+
+  test("at the logbook.json level: a link to 'x.json<newline>' is refused", () => {
+    const out = outsideDir();
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, ".logbook"));
+      writeFileSync(join(src, ".logbook", "x.json"), goodText);
+      symlinkSync(join(out, "logbook.json"), join(src, ".logbook", "x.json\n"));
+      symlinkSync("x.json\n", join(src, ".logbook", "logbook.json"));
+    });
+    assert.ok(readsOutside(root), "the clone really leads outside");
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "default");
+    assert.equal(r.reason, "outside-repo");
+    assert.notEqual(r.file_board, "outside");
+  });
+
+  test("a control character in a link target is refused, even pointing inside", () => {
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, "in\u0001side"));
+      writeFileSync(join(src, "in\u0001side", "logbook.json"), goodText);
+      symlinkSync("in\u0001side", join(src, ".logbook"));
+    });
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.reason, "outside-repo");
   });
 });
 
