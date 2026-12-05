@@ -5,7 +5,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,7 +167,8 @@ describe("server check", () => {
     const r = run({ cwd: repo("mismatch", good()), args: ["--server", "http://localhost:3000/api/mcp"] });
     assert.deepEqual([r.board, r.source, r.reason, r.server_check], ["", "default", "server-mismatch", "mismatch"]);
     assert.equal(r.file_board, "logbook");
-    assert.equal(r.file_server, LOGBK);
+    assert.equal(r.file_server, "https://logbk.dev");
+    assert.equal(r.connected_server, "http://localhost:3000");
   });
 
   test("a different port is a different server", () => {
@@ -220,4 +221,140 @@ for (const tool of ["jq", "plutil", "python3"]) {
 test("no JSON reader at all: says so instead of guessing", () => {
   const r = run({ cwd: repo("notool", good()), env: { LOGBOOK_JSON_TOOL: "none" } });
   assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-json-tool"]);
+});
+
+describe("hostile values", () => {
+  test("slugs: no non-ASCII letters (whatever the locale), no . or ..", () => {
+    for (const board of ["café", ".", "..", "a/b", "a b", "$(touch x)"]) {
+      const r = run({ cwd: repo("slug", good(board)), env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } });
+      assert.equal(r.reason, "bad-board", board);
+      assert.equal(r.board, "", board);
+    }
+  });
+
+  test("slugs are lowercased, from the file and from LOGBOOK_BOARD", () => {
+    assert.equal(run({ cwd: repo("upper", good("Logbook")) }).board, "logbook");
+    assert.equal(run({ cwd: repo("upperenv"), env: { LOGBOOK_BOARD: "Personal-2" } }).board, "personal-2");
+  });
+
+  test("a file server with a user part, query or fragment is refused, not matched", () => {
+    for (const server of [
+      "https://evil.com?x@www.logbk.dev",
+      "https://evil.com#@logbk.dev",
+      "https://user@www.logbk.dev",
+      "https://www.logbk.dev/?x=1",
+      "ftp://www.logbk.dev",
+    ]) {
+      const r = run({ cwd: repo("hostile", good("logbook", server)), args: ["--server", LOGBK] });
+      assert.equal(r.source, "default", server);
+      assert.equal(r.reason, "bad-server", server);
+      assert.equal(r.server_check, "invalid", server);
+      assert.equal(r.file_server, undefined, server);
+    }
+  });
+
+  test("control characters and very long servers never reach the output", () => {
+    for (const server of ["https://www.logbk.dev\u001b[2J", "https://" + "a".repeat(3000) + ".dev"]) {
+      const root = repo("ctrl", good("logbook", server));
+      const raw = spawnSync("sh", [SCRIPT, "--server", LOGBK], { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: scratch } }).stdout;
+      assert.ok(!raw.includes("\u001b"), "escape leaked");
+      assert.ok(raw.length < 1000, "long value echoed");
+      assert.match(raw, /reason=bad-server/);
+    }
+  });
+
+  test("a --server that is not a plain URL is not used, with a warning", () => {
+    const r = run({ cwd: repo("badarg", good()), args: ["--server", "https://evil.com?x@www.logbk.dev"] });
+    assert.deepEqual([r.source, r.server_check, r.connected_server], ["file", "unverified", undefined]);
+    assert.ok(r.warnings.some((w) => w.includes("--server")));
+  });
+
+  test("an XML plist named logbook.json is refused by every reader", () => {
+    const plist = '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>version</key><integer>1</integer><key>board</key><string>plist</string></dict></plist>\n';
+    for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+      const r = run({ cwd: repo("plist", plist), env: { LOGBOOK_JSON_TOOL: tool } });
+      assert.equal(r.reason, "invalid-file", tool);
+    }
+  });
+});
+
+// --mcp reads the URL from the CLI's MCP config. Fake CLIs print what the real
+// ones do, key included; nothing but the origin may come out.
+describe("--mcp", () => {
+  const SECRET = "lgbk_SHOULD_NEVER_APPEAR";
+  function fakeBin(name, body) {
+    const bin = dir("bin");
+    const f = join(bin, name);
+    writeFileSync(f, `#!/bin/sh\n${body}\n`);
+    chmodSync(f, 0o755);
+    return bin;
+  }
+  const claudeOut = (url) =>
+    `cat <<'OUT'\nlogbook:\n  Scope: User config\n  Status: connected\n  Type: http\n  URL: ${url}\n  Headers:\n    Authorization: Bearer ${SECRET}\nOUT`;
+  const codexOut = (url) =>
+    `cat <<'OUT'\nlogbook\n  enabled: true\n  transport: streamable_http\n  url: ${url}\n  http_headers: Authorization=${SECRET}\nOUT`;
+  function runWith(bin, args, contents = good()) {
+    const root = repo("mcp", contents);
+    const r = spawnSync("sh", [SCRIPT, ...args], {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: scratch },
+    });
+    assert.ok(!r.stdout.includes(SECRET) && !r.stderr.includes(SECRET), "the key leaked");
+    return run({ cwd: root, args, env: { PATH: `${bin}:${process.env.PATH}` } });
+  }
+
+  test("claude: the URL line only, as an origin", () => {
+    const r = runWith(fakeBin("claude", claudeOut(`${LOGBK}/api/mcp`)), ["--mcp", "claude"]);
+    assert.deepEqual([r.source, r.server_check, r.connected_server], ["file", "match", "https://logbk.dev"]);
+  });
+
+  test("codex, with a server name", () => {
+    const bin = fakeBin("codex", `[ "$3" = "lb" ] || exit 1\n${codexOut("http://localhost:3000/api/mcp")}`);
+    const r = runWith(bin, ["--mcp", "codex:lb"]);
+    assert.deepEqual([r.source, r.reason, r.connected_server], ["default", "server-mismatch", "http://localhost:3000"]);
+  });
+
+  test("a key inside the URL itself is refused, not printed", () => {
+    const r = runWith(fakeBin("claude", claudeOut(`https://x:${SECRET}@www.logbk.dev/api/mcp`)), ["--mcp", "claude"]);
+    assert.equal(r.server_check, "unverified");
+    assert.ok(r.warnings.some((w) => w.includes("not a plain")));
+  });
+
+  test("no such server, or no CLI: unverified, with a warning", () => {
+    const r = runWith(fakeBin("claude", "echo 'No MCP server named logbook' >&2; exit 1"), ["--mcp", "claude"]);
+    assert.deepEqual([r.source, r.server_check], ["file", "unverified"]);
+    assert.ok(r.warnings.some((w) => w.includes("no URL")));
+    const none = run({ cwd: repo("nocli", good()), args: ["--mcp", "codex"], env: { PATH: "/usr/bin:/bin" } });
+    assert.equal(none.server_check, "unverified");
+  });
+
+  test("bad --mcp arguments exit 2", () => {
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "cursor"] }).code, 2);
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "claude:"] }).code, 2);
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "claude", "--server", LOGBK] }).code, 2);
+  });
+});
+
+// The docs must never tell an agent to run an MCP config command whose output
+// carries the key.
+test("no skill doc tells an agent to run `mcp get` itself", () => {
+  const skills = join(HERE, "..", "..", "..");
+  const files = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".md")) files.push(p);
+    }
+  };
+  walk(skills);
+  const offenders = [];
+  for (const f of files) {
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      if (/mcp get/.test(line) && !/never/i.test(line)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(offenders, []);
+  assert.match(readFileSync(join(HERE, "..", "..", "board.md"), "utf8"), /--mcp/);
 });

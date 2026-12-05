@@ -55,7 +55,7 @@ Identify the tool from what you find and learn its chaining convention before ed
 
 ## Step 1 — Build the conflict map
 
-Gather the READY PRs — from the run, from `gh pr list --state open --json number,title,headRefName`, or from the `links` already carried on the logbook items (`pull_items` on the batch's refs returns them). **There is no logbook tool that lists pull requests**; PR state comes from `gh` or from those links.
+Gather the READY PRs — from the run, from `gh pr list --state open --json number,title,headRefName`, or from the `links` already carried on the logbook items (`pull_items` on the batch's refs returns them; on a board that isn't the connection's, `pull_item(board, ref)` per ref, never `pull_items`: see `../_shared/board.md`). **There is no logbook tool that lists pull requests**; PR state comes from `gh` or from those links.
 
 ```bash
 gh pr diff <pr> --name-only        # the files it changes

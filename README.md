@@ -184,22 +184,30 @@ board, every command that reads or writes logs picks the board in this order:
    ```
    It is used only when `server` is the server you are connected to; otherwise the command
    says why it is ignoring it;
-4. the connection's default, and the command says so, since that is usually your personal
-   board.
+4. the connection's default.
 
-`board: "personal"` targets your personal board. `/logbook:jot` always writes to your own
-notepad. The rules and the script that applies them are in `skills/_shared/` (`board.md`
-and `scripts/board.sh`, a plain `sh` script that reads the file with `jq`, `plutil` or
-`python3`); its tests run with the others.
+Every command says once which board it is using and where that came from ("Using board
+`logbook` from `.logbook/logbook.json`"), so a file in a cloned repo can't send your logs
+somewhere quietly. `board: "personal"` targets your personal board, whatever its slug.
+`/logbook:jot` always writes to your own notepad.
+
+The rules and the script that applies them are in `skills/_shared/`: `board.md`, and
+`scripts/board.sh`, a plain `sh` script that reads the file with `jq`, `plutil` or `python3`.
+Its `--mcp claude|codex[:<name>]` option reads the connected server's URL from the CLI's MCP
+config and prints only its origin, because `claude mcp get` (and `codex mcp get --json`) also
+print the API key. Its tests run with the others.
 
 **One limit, on the server's side.** Some logbook tools take no board yet: `pull_items`
-(its schema lists `board`, but the server refuses it), `update_item(s)`, `get_item`, `add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`,
-`link_items`, `delete_note`, `recap`, `backlog_stats`, `briefing`, `history_for_files` and
-`archive_done_items` act only on the connection's own board. When the repo's board is a
-different one, the commands use a board-aware tool where there is one (claiming and reading
-through `pull_item`, searching and counting through `list_backlog`) and otherwise list the write they could not
-make (the note, the link, the close) in their report and the PR body instead of touching a
-log with the same number on the wrong board. Connecting to the board's own URL
+(its schema lists `board`, but the server refuses it), `update_item(s)`, `get_item`,
+`add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`, `link_items`,
+`delete_note`, `recap`, `backlog_stats`, `briefing`, `history_for_files` and
+`archive_done_items` act only on the connection's own board. Two boards can each have a
+LOG-42, so when the repo's board is a different one the commands never call those tools
+with its numbers and never retry a refused `board` call without it. They use a board-aware
+tool where there is one (claiming and reading through `pull_item`, searching and counting
+through `list_backlog`), and otherwise list the write they could not make (the note, the
+link, the close) under **Writes not made** in their report and the PR body. A front-end log
+whose `ux-spec.md` can't be read is not built. Connecting to the board's own URL
 (`/api/mcp/<board slug>`) removes the limit.
 
 ---

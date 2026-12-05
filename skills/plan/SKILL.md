@@ -18,7 +18,7 @@ Route each role to the cheapest model that fits (the Agent tool's `model:` optio
 
 | Role | Model class | Work |
 |---|---|---|
-| **Extractor** | a fast, cheap model — mechanical retrieval, no judgement | Per item, extraction from the spec payload the worker pulls itself: affected files/modules, size/risk tier line, labels, explicit dependency mentions ("blocked by", "after LOG-NNN", `related_items`), migration-likely?, front-end?, does it carry a UX spec in `documents`? Batch ~10 items per worker. |
+| **Extractor** | a fast, cheap model — mechanical retrieval, no judgement | Per item, extraction from the spec payload the worker pulls itself (on another board, `pull_item(board, ref)` one at a time, and the brief carries the hard rule from `../_shared/board.md` word for word): affected files/modules, size/risk tier line, labels, explicit dependency mentions ("blocked by", "after LOG-NNN", `related_items`), migration-likely?, front-end?, does it carry a UX spec in `documents`? Batch ~10 items per worker. |
 | **Footprint verifier** | a mid-tier coding model — reads code, confirms claims | Verify each item's file footprint against the current tree: do the cited files exist, expand a module/package label into its real touch-set (the sibling files that make up a unit of that kind in this repo, plus its tests), flag any footprint that lands on a **collision hotspot** (Step 0). |
 | **Graph builder** | a frontier model — cross-item judgement, whole set in one context | Build the **collision graph** (shared files → fuse or flag) and the **dependency graph** (schema before consumer, endpoint before UI surface, foundation/keystone before leaves, epic children ordered per the epic's notes). Propose clusters + an ordering with reasons. |
 | **Director** | you, the orchestrator | Final batch composition and sequencing, tier-cap enforcement, the handoff commands, the report, all logbook writes. |
@@ -53,13 +53,13 @@ If the project uses **sequential/versioned migrations where each revision names 
 
 ## Step 1 — Scope the backlog (director) — index rows only
 
-**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. Put it in every worker's brief too.
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**. Put it in every worker's brief too.
 
 Retrieve in widening steps and stop at the narrowest one that answers the question. The tiered workers exist so that *you* never have to hold what they can hold for you — pulling every open item's full payload here spends the entire budget the tiering was meant to save, before a single worker is dispatched.
 
-1. **`backlog_stats` first.** The shape of the whole backlog in one small object — counts by status, size and label, per-assignee open counts, the `unsized` set, the oldest in-progress item. This tells you how big the planning problem is before you spend anything on it.
+1. **`backlog_stats` first** (on another board: `list_backlog(board, verbosity: "refs")` and count). The shape of the whole backlog in one small object — counts by status, size and label, per-assignee open counts, the `unsized` set, the oldest in-progress item. This tells you how big the planning problem is before you spend anything on it.
 2. **`list_backlog` at index verbosity** across the open statuses (backlog / in_progress / stuck), assigned **and** unassigned. One line per item — ref, title, summary, size, status, assignees, task progress, labels — which is enough to scope batches, spot anchors, and shard the workers.
-3. **Do not call `pull_items` in your own context.** Specs are what the extractors and verifiers in Steps 2–3 are for. Hand each worker the refs in its slice; it calls `pull_items` in *its* context and returns structured findings. You receive footprints and verdicts, never bodies.
+3. **Do not call `pull_items` in your own context.** Specs are what the extractors and verifiers in Steps 2–3 are for. Hand each worker the refs in its slice; it calls `pull_items` in *its* context (on another board: `pull_item(board, ref)` per ref, with the hard rule in its brief) and returns structured findings. You receive footprints and verdicts, never bodies.
 
 Don't claim anything. Items already `in_progress` with a live branch/PR are **anchors** — plan around them, don't re-batch them; the index row carries the status you need to identify them.
 
@@ -100,6 +100,7 @@ From the graphs, build the plan:
 
 ## Step 6 — Persist and hand off
 
+- On another board, the `link_items` and `add_note` writes below can't be made: put them in the plan report under **Writes not made**.
 - `link_items` the members of each fuse set / batch so the relationships survive the session. Reuse existing labels if a shared tag helps (`list_labels` first); don't mint per-batch labels — **explicit refs are the primary handoff**.
 - `add_note` on each batch's keystone item: which batch it's in, what precedes it, why.
 - Emit the plan report:

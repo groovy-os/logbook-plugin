@@ -5,6 +5,18 @@ Every Logbook connection has a default board. For an org key at the bare `/api/m
 from a repo would land there. A repo records its own board instead, and the skills pass it
 as `board` on every call that takes one.
 
+## The hard rule
+
+Two boards can each have a LOG-42. Tools that take no `board` act on the connection's
+board, so:
+
+> **Never call a tool that takes no `board` with a ref from another board, and never use a
+> ref from `briefing` or `backlog_stats` on another board. If a call refuses `board`, never
+> retry it without `board`: stop and report.**
+
+Put that sentence, word for word, with both slugs, in every subagent's brief whenever the
+board isn't the connection's: *"Board: `logbook`. The connection's board: `personal`."*
+
 ## Resolve it once, at the start
 
 The first answer that applies wins:
@@ -15,10 +27,7 @@ The first answer that applies wins:
 3. **`board` in `.logbook/logbook.json`** at the git root (in a worktree, the worktree's own
    checkout): `{ "version": 1, "board": "<slug>", "server": "https://www.logbk.dev" }`.
    Use it only if `server` is the server you are connected to.
-4. **The connection's default.** Say so once, with the reason, because for an org key that
-   default is the personal board: *"No board set for this repo (no `.logbook/logbook.json`),
-   so this goes to the connection's default board, `personal`."* Get the slug from
-   `whoami` (`project.slug`).
+4. **The connection's default** (no `board` argument).
 
 `board: "personal"` (named, in the variable, or in the file) means the personal board.
 
@@ -26,64 +35,75 @@ Steps 2 and 3 are a script in this folder. `<skill dir>` is the base directory s
 the skill loads; this file is `<skill dir>/../_shared/board.md`.
 
 ```bash
-sh "<skill dir>/../_shared/scripts/board.sh" --server "<connected server URL>"
+sh "<skill dir>/../_shared/scripts/board.sh" --mcp claude:<server name>   # or codex:<server name>
 ```
 
-It prints `key=value` lines: `board=` (empty means use the connection's default),
-`source=env|file|default`, and with `default` a `reason=`. `server-mismatch` means the file
-names another server: don't use its board, and say why (*"`.logbook/logbook.json` is for
-https://www.logbk.dev but this session is connected to http://localhost:3000"*). Relay
-any `warning=` line.
+`<server name>` is the name the Logbook MCP server has in your CLI (`logbook` if you leave
+it off; tools named `mcp__logbook__…` mean `logbook`). `--mcp` reads the server's URL from
+the CLI's MCP config inside the script and prints only its origin.
+**Never run `claude mcp get` or `codex mcp get --json` yourself: they print the API key.**
+If you know the URL another way, pass `--server <url>` instead. With neither, or for a connector with no URL
+(claude.ai's), the file's board is used and the output says the server wasn't checked.
 
-**The connected server URL** is in your CLI's MCP config, e.g. `claude mcp get <name>` or
-`codex mcp get <name>`. Read only the URL; never copy the key into anything. If you can't
-find it, leave `--server` out: the file's board is used and the output says it was not
-checked. Mention that once.
+It prints `key=value` lines: `board=` (empty means the connection's default),
+`source=env|file|default`, and with `default` a `reason=`. Relay every `warning=` line.
+Then **say once which board you are using and why**, whatever the source:
 
-**No shell?** Do the same by hand: read the variable, then read the file at the root that
-`git rev-parse --show-toplevel` prints, and compare the origins (scheme, host, port; a
-leading `www.` and the path don't matter).
+- *"Using board `logbook` from `.logbook/logbook.json`."* (or *"from `LOGBOOK_BOARD`"*)
+- `server-mismatch` / `bad-server`: *"`.logbook/logbook.json` names https://logbk.dev, but
+  this session is connected to http://localhost:3000, so I'm not using its board."*
+- the default: *"No board set for this repo (no `.logbook/logbook.json`), so this goes to
+  the connection's own board, `personal`."* That is usually the personal board, which is
+  why it is said out loud.
+
+**No shell?** Do the same by hand: read the variable, then the file at the root that
+`git rev-parse --show-toplevel` prints, and compare the servers' scheme, host and port (a
+leading `www.` and the path don't matter; a URL with `@`, `?` or `#` never matches).
 
 Don't write `.logbook/logbook.json` yourself unless the person asks. Flight Deck writes it.
 
+## Same board as the connection, or not?
+
+Call `list_boards` once. The entry with `this_connection: true` is the connection's board.
+Find the resolved board in the list, comparing case-insensitively; `personal` means the
+entry with `personal: true`, whatever its slug (`personal-2` and so on).
+
+- **Not in the list:** the key can't reach that board. Say so and stop; don't fall back.
+- **It is the `this_connection` entry**, or you resolved nothing: every tool works as usual.
+- **Otherwise it is another board**, and the hard rule applies to everything below.
+
+`list_boards` also returns `accepts_board`: the tools that take `board`. Trust it over a
+tool's schema. Today it is `create_item`, `create_items`, `list_backlog`, `pull_item`,
+`list_labels`, `create_label`, `link_repo`, `escalate_items` and `linked_logs`. **`pull_items`
+is not on it** although its schema lists `board`: the server refuses it.
+
 ## Use it
 
-- **Pass `board: "<slug>"` on the tools that take it:** `create_item`, `create_items`,
-  `list_backlog`, `pull_item`, `list_labels`, `create_label`, `linked_logs`,
-  `escalate_items` and `link_repo`. When the answer was the connection's default, leave
-  `board` out.
-- **`pull_items` is not one of them,** although its schema lists `board`: the server refuses
-  it. Search with `list_backlog(board, search: …)` and read logs one at a time with
-  `pull_item(board, …)`.
-- **If a call refuses `board`, never retry it without `board`.** That runs it on the
-  connection's board. Use the table below.
-- **Labels are per board.** Tag only from `list_labels(board: …)` of that board.
-- **Subagents.** Put the board in every subagent's brief ("board: `logbook`"), so a worker
-  resolving on its own can't land somewhere else.
+- **Pass `board: "<slug>"` on every tool in `accepts_board`.** When the answer was the
+  connection's default, leave it out.
+- **Labels are per board.** Tag only from `list_labels(board: …)`.
+- **Refs come from the resolved board:** from the person, or from `list_backlog(board, …)`.
 
-## Tools that can't take a board
+## On another board
 
-These act on the connection's board only, whatever you resolved: `pull_items`,
-`update_item`, `update_items`, `get_item`, `add_note`, `attach_document`, `get_document`,
-`add_task`, `complete_task`, `link_items`, `delete_note`, and the board-wide reads
-`backlog_stats`, `briefing`, `recap`, `history_for_files` and `archive_done_items`.
-
-Call `whoami` once. If `project.slug` is the board you resolved, or you resolved nothing,
-use them as usual. **If it is a different board, never call them with a number from your
-board.** `update_item(number: 42)` would change LOG-42 on the connection's board: a
-different log. Instead:
+These act on the connection's board only: `pull_items`, `update_item`, `update_items`,
+`get_item`, `add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`,
+`link_items`, `delete_note`, and the board-wide reads `backlog_stats`, `briefing`, `recap`,
+`history_for_files` and `archive_done_items`. `update_item(number: 42)` would change LOG-42
+on the connection's board: a different log. Instead:
 
 | You need | Do this |
 |---|---|
 | Claim (assign yourself, `in_progress`) | `pull_item(board, query, claim: true)`, one per log |
-| Read logs | `pull_item(board, …)`, one per log, instead of `get_item` or `pull_items` |
+| Read logs (workers too) | `pull_item(board, …)`, one per log, instead of `get_item` or `pull_items` |
 | Search | `list_backlog(board, search: …)` instead of `pull_items(search: …)` |
 | The backlog's shape | `list_backlog(board, verbosity: "refs", limit: 200)` and count, instead of `backlog_stats` |
-| Your queue | `list_backlog(board, assignee_email: …)` instead of `briefing` |
+| Your queue, the next item | `list_backlog(board, assignee_email: …)` or `list_backlog(board, status: "backlog")`, instead of `briefing` |
 | What closed recently | `list_backlog(board, status: "done", include_done: true, updated_since: …)`, then `pull_item(board, …)` per log for resolutions and PRs, instead of `recap` |
-| Anything else: a note, a link, a status or resolution, a task, a document, a link between logs, history | Skip the call. List each write you couldn't make (the ref and the exact text) in your report, and in the PR body when there is one, so a person can apply it. |
+| Anything else: a note, a link, a status or resolution, a task, a document, a link between logs, history | Skip the call. List each write you couldn't make (the ref and the exact text) in your report, under **Writes not made**, and in the PR body when there is one, so a person can apply it. |
 
-If the step needs a read you can't make (a `ux-spec.md` through `get_document`), say so
-and stop that step; don't build without it. The lasting fix is to connect to the board's
-own URL (`<server>/api/mcp/<slug>`), so the connection's board is the repo's board: offer
-it once, don't change anyone's MCP config yourself.
+`pull_item`'s `documents` array says whether a `ux-spec.md` is attached, but only
+`get_document` reads it. If a step needs a read you can't make, say so and stop that step;
+don't build without it. The lasting fix is to connect to the board's own URL
+(`<server>/api/mcp/<slug>`), so the connection's board is the repo's board: offer it once,
+and don't change anyone's MCP config yourself.

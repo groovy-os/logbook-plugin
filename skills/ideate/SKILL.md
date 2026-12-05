@@ -277,7 +277,9 @@ Read before you ask anything.
    (`file:line`).
 3. **The board.** Resolve which one first, as `../_shared/board.md` (from this skill's
    directory) says, and pass it as `board` to every call that takes one, here and at
-   filing. `list_backlog` (filtered by the touched areas' labels, open and recently
+   filing. On a board that isn't the connection's, that file's hard rule applies: read the
+   source log and prior art with `pull_item(board, …)` and `list_backlog(board, …)` only,
+   skip `history_for_files`, and never retry a refused `board` call without `board`. `list_backlog` (filtered by the touched areas' labels, open and recently
    done) and `pull_items(search: …)` (connection's board only; elsewhere `list_backlog(search: …)`)
    with the idea's distinctive words: prior art, an open
    log that already covers part of it, a done one it would undo (the `source` log is none of
@@ -597,6 +599,13 @@ Then, in this order:
    Note whether `create_items` entries take `external_id`, `epic_index`, `overview` and
    `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
    is there.
+   **On a board that isn't the connection's** (`../_shared/board.md`): `create_items(board)`
+   still files the epic and the logs, but every other write in this list takes a number and
+   no board (`update_item`, `add_task`, `link_items`, `add_note`, `attach_document`). Make
+   none of them; list each, with its text, under **Writes not made** in the hand-off, and
+   keep them in the draft. A plan that only rewrites the source log (`plan.source:
+   "update"`) or replaces it (`"close"`) can't be filed there: say so at step 5, before
+   approval, and offer filing a new log instead.
 3. **One `create_items` call** (with the resolved `board`): the epic first (`kind: "epic"`, title, summary, problem,
    description; **no size**), then each log (`title`, `summary`, `size`, `problem`,
    `description` = the filled template, `priority`, `tasks` = its acceptance criteria word

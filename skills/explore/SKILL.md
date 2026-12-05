@@ -21,7 +21,7 @@ The output is one of three outcomes — file batchable siblings, correct the bri
 
 ## The investigation process
 
-**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one.
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**.
 
 1. **Pull the item and extract the problem SIGNATURE.** `pull_item(LOG-NNN)`. Read the problem, evidence, and proposed fix. Then name the *shape* of the bug in a form you can search for — the missing guard, the called function, the anti-pattern, the convention that's violated. "InboxPage hardcodes the badge count" → signature = "components reading a hardcoded count instead of the live client." A vague signature produces a vague search; sharpen it first.
 
@@ -32,6 +32,8 @@ The output is one of three outcomes — file batchable siblings, correct the bri
 4. **Validate the proposed fix against current code.** Open the files the item cites. Do the line refs still point at the right thing? Does the recommended approach still apply, or has the code moved (a guard already added, a refactor that changes the fix)? Compare against the current state of the base branch — detect it rather than assuming: use the configured `baseBranch` plugin setting, or resolve it with `git symbolic-ref refs/remotes/origin/HEAD`. Briefs drift; catching that here saves a whole build/review cycle.
 
 ## The outcome — always record it (these can combine)
+
+On a board that isn't the connection's, the `link_items`, `add_note` and `update_item` calls below can't be made: file siblings with `create_items(board)` (shared label and cross-refs in their Context do the linking), and give the rest under **Writes not made**.
 
 **A. Widespread — the problem recurs.** For each *genuinely new* occurrence:
 - **Dedup first** (search open + recently-closed items with `list_backlog(search: ...)` / `pull_items(search: ...)`, the latter on the connection's board only — reuse the `logbook:add` discipline) so you don't file a twin of something already tracked.
