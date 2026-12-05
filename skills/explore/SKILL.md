@@ -21,6 +21,8 @@ The output is one of three outcomes — file batchable siblings, correct the bri
 
 ## The investigation process
 
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one.
+
 1. **Pull the item and extract the problem SIGNATURE.** `pull_item(LOG-NNN)`. Read the problem, evidence, and proposed fix. Then name the *shape* of the bug in a form you can search for — the missing guard, the called function, the anti-pattern, the convention that's violated. "InboxPage hardcodes the badge count" → signature = "components reading a hardcoded count instead of the live client." A vague signature produces a vague search; sharpen it first.
 
 2. **Form hypotheses about where else it could live.** Think in the codebase's own structure: sibling files (other pages/components in the same dir), analogous layers (other routes/services with the same responsibility), callers of the same function, the same pattern in a different module. Write down the candidate surfaces before searching, so "I found nothing" later means "I checked these specific places," not "I glanced."
@@ -32,7 +34,7 @@ The output is one of three outcomes — file batchable siblings, correct the bri
 ## The outcome — always record it (these can combine)
 
 **A. Widespread — the problem recurs.** For each *genuinely new* occurrence:
-- **Dedup first** (search open + recently-closed items with `pull_items(search: ...)` / `list_backlog` — reuse the `logbook:add` discipline) so you don't file a twin of something already tracked.
+- **Dedup first** (search open + recently-closed items with `list_backlog(search: ...)` / `pull_items(search: ...)`, the latter on the connection's board only — reuse the `logbook:add` discipline) so you don't file a twin of something already tracked.
 - **File it with the full `logbook:add` discipline** — meaty problem, size/risk tier, affected files, test plan, tags from the live taxonomy (`list_labels`, reuse over invent). A sibling item that's a thin one-liner just moves the scoping problem downstream. Use `create_items` for the batch, and remember `size` is required and `summary` is what every index row shows.
 - **Link the cluster** with `link_items` so the relationship is visible, and put a **shared label** on them so `logbook:loop --tag <that>` can batch the whole family in one run.
 - **Update the original item** with `add_note` summarizing the blast radius: "Explored — found N other occurrences (LOG-aaa, LOG-bbb…), filed and linked; suggest batching under tag `<x>`."

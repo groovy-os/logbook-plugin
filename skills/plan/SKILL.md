@@ -53,6 +53,8 @@ If the project uses **sequential/versioned migrations where each revision names 
 
 ## Step 1 — Scope the backlog (director) — index rows only
 
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. Put it in every worker's brief too.
+
 Retrieve in widening steps and stop at the narrowest one that answers the question. The tiered workers exist so that *you* never have to hold what they can hold for you — pulling every open item's full payload here spends the entire budget the tiering was meant to save, before a single worker is dispatched.
 
 1. **`backlog_stats` first.** The shape of the whole backlog in one small object — counts by status, size and label, per-assignee open counts, the `unsized` set, the oldest in-progress item. This tells you how big the planning problem is before you spend anything on it.

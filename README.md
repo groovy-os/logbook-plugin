@@ -27,7 +27,9 @@ claude mcp add --transport http logbook \
 
 The project slug and the `lgbk_…` token both come from **Settings** in the logbook app. The
 token is scoped to your organization; the URL is what binds the connection to one project, so
-point it at the board you actually want this repo writing to.
+point it at the board you actually want this repo writing to. A connection to the bare
+`/api/mcp` URL (what Flight Deck sets up) also works: the repo then names its board itself,
+as [Which board](#which-board) explains.
 
 > **Restart Claude Code after installing.** Newly installed commands do not load into a
 > running session — this is verified behaviour, not a caveat. Quit and relaunch Claude Code,
@@ -164,6 +166,41 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
+
+---
+
+## Which board
+
+A connection has a default board: the one in its URL, or, for an org key at the bare
+`/api/mcp` URL, your **personal** board. So that work filed from a repo lands on that repo's
+board, every command that reads or writes logs picks the board in this order:
+
+1. a board you name ("file it on the ops board");
+2. the `LOGBOOK_BOARD` environment variable (Flight Deck sets it per workspace);
+3. `.logbook/logbook.json` at the repo root (in a worktree, its own checkout), which
+   Flight Deck writes:
+   ```json
+   { "version": 1, "board": "<board slug>", "server": "https://www.logbk.dev" }
+   ```
+   It is used only when `server` is the server you are connected to; otherwise the command
+   says why it is ignoring it;
+4. the connection's default, and the command says so, since that is usually your personal
+   board.
+
+`board: "personal"` targets your personal board. `/logbook:jot` always writes to your own
+notepad. The rules and the script that applies them are in `skills/_shared/` (`board.md`
+and `scripts/board.sh`, a plain `sh` script that reads the file with `jq`, `plutil` or
+`python3`); its tests run with the others.
+
+**One limit, on the server's side.** Some logbook tools take no board yet: `pull_items`
+(its schema lists `board`, but the server refuses it), `update_item(s)`, `get_item`, `add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`,
+`link_items`, `delete_note`, `recap`, `backlog_stats`, `briefing`, `history_for_files` and
+`archive_done_items` act only on the connection's own board. When the repo's board is a
+different one, the commands use a board-aware tool where there is one (claiming and reading
+through `pull_item`, searching and counting through `list_backlog`) and otherwise list the write they could not
+make (the note, the link, the close) in their report and the PR body instead of touching a
+log with the same number on the wrong board. Connecting to the board's own URL
+(`/api/mcp/<board slug>`) removes the limit.
 
 ---
 

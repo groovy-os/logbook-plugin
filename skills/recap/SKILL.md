@@ -16,6 +16,7 @@ If the user asks for longer, say plainly that the board archives after a week an
 
 ## Steps
 
+0. Resolve the board as `../_shared/board.md` (from this skill's directory) says. `recap` reads only the connection's board; if the repo's board is another one, use that file's route for "what closed recently" and say which board the recap covers.
 1. `recap(days)` — default 7. One call; it returns every closed log with `resolution`, assignees, labels and matched pull requests.
 2. **Lead with the shape**: how many closed, over how many days, by whom. One line.
 3. **Then the entries**, newest first. Per log: the ref and title, what the resolution says changed, and the pull request with its state. Keep each to a line or two — a recap nobody reads to the end has failed.

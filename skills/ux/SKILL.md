@@ -58,6 +58,8 @@ full; it carries each principle's failure mode and a worked example. In brief:
 Create a TodoWrite todo per step for anything non-trivial.
 
 ### 1. Pull the item & read the existing surface
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one.
+
 - `pull_item("LOG-NNN")` — get the problem, description, tasks, labels. Confirm it's
   `front-end`-labelled and surface-shaped (see scope check above).
 - If the item already has documents, `get_document` the relevant ones — an existing

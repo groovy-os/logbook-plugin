@@ -38,6 +38,8 @@ git fetch origin <base>
 
 ## Step 1 — Scope the sweep (director) — index rows only
 
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. Put it in every worker's brief too. If it isn't the connection's board, the closes in Step 5 can't be made: they become the list in your report.
+
 - **`backlog_stats` first** — the shape of the backlog in one small object. It sizes the audit before you spend anything on it, and its `unsized` count is itself an audit finding worth reporting.
 - **Then `briefing` for the scoreboard, and `list_backlog` at index verbosity** across the open statuses (backlog, in_progress, stuck). One line per item — ref, title, summary, size, status, assignees, labels — is enough to bucket provisionally and to shard the workers. Batch tools, never per-item loops.
 - **Do not call `pull_items` in your own context.** The specs — problem, description, tasks, notes, links with live PR state, documents — are what the retrievers and code-checkers read in *their* contexts. Give each worker a slice of refs; it calls `pull_items` itself and returns structured evidence. Holding the whole backlog here defeats the tiering the rest of this skill is built on.

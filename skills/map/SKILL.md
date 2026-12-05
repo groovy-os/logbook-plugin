@@ -36,7 +36,8 @@ come from code someone actually opened: you, or a worker who cites the `file:lin
   is useful context for descriptions and risks — it returns the logs and resolutions that
   shaped a set of paths (exact files, or directories with a trailing `/`; up to 20 per call;
   pass `api/jobs/` rather than `api/jobs/**`). Use it when it is there; never stall when it
-  is not.
+  is not. It reads only the connection's board: if the repo's board is another one (see
+  `../_shared/board.md`, from this skill's directory), skip it.
 
 ## Which sub-command
 

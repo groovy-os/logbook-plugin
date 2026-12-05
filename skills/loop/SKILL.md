@@ -39,6 +39,7 @@ Nothing below is allowed to assume a stack. Resolve, in this order, and report w
 - **Test + lint/format/type commands** — the plugin's `testCommand` config if set; otherwise detect from the repo's manifest or CI config, in this order: `package.json` `scripts.test`/`lint`/`typecheck`, `Makefile` targets, `pyproject.toml` / `noxfile.py` / `tox.ini`, `Cargo.toml`, `go.mod`, then the checks actually run by `.github/workflows/*.yml` (the CI file is the most honest source — it is the gate that must pass). Record the *scoped* form too (how to run one module/package's tests), since the inner loop uses it.
 - **Whether a merge webhook is wired** — the plugin's `webhookWired` config. This decides who closes items (Step 3.5). Do not guess it from the presence of a PR link.
 - **Collision hotspots** — see Step 1.6; derived from history, never hardcoded.
+- **The board** — as `../_shared/board.md` (from this skill's directory) says. Pass it as `board` wherever a tool takes one, and put it in every subagent's brief. If it isn't the connection's board, follow that file's table for the tools that can't take one.
 
 If detection fails for the test command, say so plainly and ask, rather than inventing a command that will fail in every build.
 
@@ -50,7 +51,7 @@ Parse `$ARGUMENTS` into a list of item refs, staying at index level:
 - **Filter** (`--tag costing --count 10`, `--mine`, a status) → `list_backlog` with `label` / `assignee_email` / `status` + `limit`, ranked by priority.
 - **Nothing / "the next N"** → `backlog_stats` for shape, then `briefing`, then `list_backlog` for the top unclaimed items by priority.
 
-**Claim the set** once it survives Steps 1.5–1.6: `update_items` to set `status=in_progress` + assignee across the batch in one call. Claim *after* tiering and fusing, so refused and deferred items stay unclaimed for the next run.
+**Claim the set** once it survives Steps 1.5–1.6: `update_items` to set `status=in_progress` + assignee across the batch in one call (on a board other than the connection's: `pull_item(board, ref, claim: true)` per item). Claim *after* tiering and fusing, so refused and deferred items stay unclaimed for the next run.
 
 **Sanity-check each item is a real build brief.** The triage pass (Step 1.6) reports thin items — one-liner, no acceptance criteria, no affected-files section. Do not build from guesswork: flesh it out with `logbook:add` or surface it to the user, and drop it from the batch until it's a brief.
 

@@ -141,7 +141,7 @@ git merge origin/<base> --no-edit         # 3-way; auto-resolves additive hunks
 ## Step 4 — Verify & report
 - The base branch has a **single migration head** (linear chain) — verified with the tool, not a regex.
 - Report what merged, in what order, which conflicts were semantic (and how they were combined), the UNSTABLE verdicts from Step 1.5, and anything left open (bounced or deferred PRs). Report everything deferred — no silent drops.
-- **Closing the logbook items:** if the plugin's `webhookWired` setting is true, don't touch them — the merge webhook crosses them off and writes the resolution stub. If it is false, the merge would otherwise never be recorded, so `update_items` the merged batch to `done` with a resolution citing the PR number and merge commit.
+- **Closing the logbook items:** if the plugin's `webhookWired` setting is true, don't touch them — the merge webhook crosses them off and writes the resolution stub. If it is false, the merge would otherwise never be recorded, so `update_items` the merged batch to `done` with a resolution citing the PR number and merge commit. Check the board first, as `../_shared/board.md` (from this skill's directory) says: `update_items` reaches only the connection's board, so if the logs are on another one, list the closes and resolutions in your report instead.
 
 ## Anti-patterns (don't)
 - ❌ Re-point every migration's predecessor upfront, then merge → red CI on branches whose predecessors aren't on the base branch yet.

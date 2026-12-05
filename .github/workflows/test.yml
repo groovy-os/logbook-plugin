@@ -1,7 +1,8 @@
 name: test
 
-# The skills' plain Node scripts (the map check, the ideate draft check) and
-# their tests. No packages to install: one job, well under a minute.
+# The skills' plain scripts (the map check, the ideate draft check, the shared
+# board resolver) and their tests. No packages to install: one job, well under
+# a minute.
 on:
   pull_request:
   push:

@@ -275,8 +275,11 @@ Read before you ask anything.
    same shape, and what the mode file's Reading section asks for. This is where most
    checklist items get settled from the code: mark each one `code` with its evidence
    (`file:line`).
-3. **The board.** `list_backlog` (filtered by the touched areas' labels, open and recently
-   done) and `pull_items(search: …)` with the idea's distinctive words: prior art, an open
+3. **The board.** Resolve which one first, as `../_shared/board.md` (from this skill's
+   directory) says, and pass it as `board` to every call that takes one, here and at
+   filing. `list_backlog` (filtered by the touched areas' labels, open and recently
+   done) and `pull_items(search: …)` (connection's board only; elsewhere `list_backlog(search: …)`)
+   with the idea's distinctive words: prior art, an open
    log that already covers part of it, a done one it would undo (the `source` log is none of
    these). `history_for_files` on the touched nodes' paths, where the server offers it, for
    why they are the way they are.
@@ -594,7 +597,7 @@ Then, in this order:
    Note whether `create_items` entries take `external_id`, `epic_index`, `overview` and
    `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
    is there.
-3. **One `create_items` call**: the epic first (`kind: "epic"`, title, summary, problem,
+3. **One `create_items` call** (with the resolved `board`): the epic first (`kind: "epic"`, title, summary, problem,
    description; **no size**), then each log (`title`, `summary`, `size`, `problem`,
    `description` = the filled template, `priority`, `tasks` = its acceptance criteria word
    for word, `labels`, `epic_index: 0`). Add `external_id: "ideate:<slug>:<key>"` to every
