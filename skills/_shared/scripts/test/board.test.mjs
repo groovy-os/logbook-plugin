@@ -5,7 +5,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -239,6 +239,472 @@ for (const tool of ["jq", "plutil", "python3"]) {
     }
   });
 }
+
+// Parity with Flight Deck's reader (LogbookRepoFile.parse): the same file
+// gives the same answer whichever reader runs.
+describe("structure edges, every reader", () => {
+  const S = `"board": "logbook", "server": "${LOGBK}"`;
+  const cases = [
+    ["a duplicate version key", `{"version": 2, "version": 1, ${S}}`, { reason: "invalid-file" }],
+    ["a duplicate, escaped", `{"version": 1, "vers\\u0069on": 1, ${S}}`, { reason: "invalid-file" }],
+    ["a trailing comma at the top", `{"version": 1, ${S},}`, { reason: "invalid-file" }],
+    ["a trailing comma inside", `{"version": 1, ${S}, "m": [1, 2, ]}`, { reason: "invalid-file" }],
+    ["1e0 with a nested version 1", `{"version": 1e0, "m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["an escaped 1e0 with a nested version 1", `{"vers\\u0069on": 1e0, "m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["a nested version only", `{"m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["an escaped version key, value 1", `{"vers\\u0069on": 1, ${S}}`, { board: "logbook", source: "file" }],
+    ["strings holding braces, commas and quotes", `{"version": 1, "note": "a,} \\" {\\"version\\": 2,]", ${S}}`, { board: "logbook", source: "file" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("edge", text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
+// Contract amendment 3 (the #68 round-2 comparison of the two readers): each
+// probe is a whole file and what both readers must make of it.
+describe("amendment 3 probes, every reader", () => {
+  const V = `"version": 1`;
+  const B = `"board": "logbook"`;
+  const S = `"server": "${LOGBK}"`;
+  const IP6 = "http://[::1]:3000";
+  const ok = { source: "file", board: "logbook" };
+  const file = (server, board = "logbook") => JSON.stringify({ version: 1, board, server });
+  const cases = [
+    // keys: decoded, top level only, at most one of each
+    ["a nested version 2 beside a top version 1", `{"meta": {"version": 2}, ${V}, ${B}, ${S}}`, ok],
+    ["nested board and server keys", `{${V}, "m": {"board": "x", "server": "ftp://x"}, ${B}, ${S}}`, ok],
+    ["an escaped top-level version key", `{"\\u0076ersion": 1, ${B}, ${S}}`, ok],
+    ["escaped board and server keys", `{${V}, "bo\\u0061rd": "logbook", "s\\u0065rver": "${LOGBK}"}`, ok],
+    ["a duplicate board key", `{${V}, ${B}, "board": "other", ${S}}`, { reason: "invalid-file" }],
+    ["a duplicate server key", `{${V}, ${B}, ${S}, "server": "${LOGBK}"}`, { reason: "invalid-file" }],
+    ["a duplicate board key, escaped", `{${V}, ${B}, "bo\\u0061rd": "logbook", ${S}}`, { reason: "invalid-file" }],
+    // board: ASCII, never trimmed
+    ["a board with a leading space", file(LOGBK, " logbook"), { reason: "bad-board" }],
+    ["a board with a trailing space", file(LOGBK, "logbook "), { reason: "bad-board" }],
+    ["a board with a trailing newline", file(LOGBK, "logbook\n"), { reason: "bad-board" }],
+    ["a board with a newline inside", file(LOGBK, "log\nbook"), { reason: "bad-board" }],
+    ["a board with a Kelvin sign", file(LOGBK, "Kelvin"), { reason: "bad-board" }],
+    ["an uppercase ASCII board", file(LOGBK, "LogBook"), ok],
+    // server host: DNS name or bracketed IPv6; port; path ignored
+    ["a bracketed IPv6 server", file(IP6), ok, IP6],
+    ["a bracketed IPv6 server with a path", file(IP6 + "/mcp"), ok, IP6 + "/"],
+    ["an IPv6 server, another port", file(IP6), { reason: "server-mismatch" }, "http://[::1]:3001"],
+    ["a port with leading zeros", file("https://www.logbk.dev:0443/mcp"), ok],
+    ["a path with , = !", file(LOGBK + "/a,b=c!"), ok],
+    ["a path with a space (amendment 4: printable ASCII)", file(LOGBK + "/a b"), { reason: "bad-server" }],
+    ["a path with non-ASCII (amendment 4: printable ASCII)", file(LOGBK + "/\u00e9"), { reason: "bad-server" }],
+    ["a host with _", file("https://log_bk.dev"), { reason: "bad-server" }],
+    ["a percent-encoded host", file("https://log%62k.dev"), { reason: "bad-server" }],
+    ["an empty port", file("https://www.logbk.dev:/mcp"), { reason: "bad-server" }],
+    ["an IPv6 server with an empty port", file("http://[::1]:"), { reason: "bad-server" }],
+    ["empty brackets", file("http://[]:3000"), { reason: "bad-server" }],
+    ["an IPv6 zone", file("http://[fe80::1%25en0]:3000"), { reason: "bad-server" }],
+    ["text after the brackets", file("http://[::1]x:3000"), { reason: "bad-server" }],
+    ["a query", file(LOGBK + "/mcp?x=1"), { reason: "bad-server" }],
+    ["a fragment", file(LOGBK + "/mcp#x"), { reason: "bad-server" }],
+    ["a control character in the path", file(LOGBK + "/a\u0007b"), { reason: "bad-server" }],
+    ["a newline in the path", file(LOGBK + "/a\nb"), { reason: "bad-server" }],
+    ["a URL over 2048 characters", file(LOGBK + "/" + "a".repeat(2048)), { reason: "bad-server" }],
+    ["a user part", file("https://me@www.logbk.dev"), { reason: "bad-server" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want, connected = LOGBK] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("a3", text + "\n"), args: ["--server", connected], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  test("LOGBOOK_BOARD is never trimmed and must be ASCII", () => {
+    for (const bad of [" acme", "acme ", "acme\n", "Kcme", "ac me"]) {
+      const r = run({ cwd: dir("a3env"), env: { LOGBOOK_BOARD: bad } });
+      assert.notEqual(r.source, "env", JSON.stringify(bad));
+      assert.equal(r.board, "", JSON.stringify(bad));
+      assert.ok(r.warnings.some((w) => w.includes("LOGBOOK_BOARD")), JSON.stringify(bad));
+    }
+    const r = run({ cwd: dir("a3env"), env: { LOGBOOK_BOARD: "ACME" } });
+    assert.equal(r.source, "env");
+    assert.equal(r.board, "acme");
+  });
+
+  test("a connected IPv6 server reads the same as the file's", () => {
+    const r = run({ cwd: repo("a3c", file(IP6) + "\n"), args: ["--server", "HTTP://[::1]:3000/mcp"] });
+    assert.equal(r.connected_server, IP6);
+    assert.equal(r.server_check, "match");
+  });
+});
+
+// Contract amendment 4 (the plugin #6 review), and the NUL capture defect.
+describe("amendment 4 probes, every reader", () => {
+  const ok = { source: "file", board: "logbook" };
+  const file = (server, board = "logbook") => JSON.stringify({ version: 1, board, server });
+  const body = file(LOGBK);
+  const pad = (total) => body + " ".repeat(total - body.length - 1) + "\n";
+  const cases = [
+    // a decoded NUL is kept (as a control character) and refused, never dropped
+    ["a NUL at the end of the board", file(LOGBK, "logbook\u0000"), { reason: "bad-board" }],
+    ["a NUL inside the board", file(LOGBK, "log\u0000book"), { reason: "bad-board" }],
+    ["a NUL at the end of the server", file(LOGBK + "\u0000"), { reason: "bad-server" }],
+    ["a NUL inside the server", file(LOGBK + "/a\u0000b"), { reason: "bad-server" }],
+    // the server is printable ASCII, 0x21-0x7e
+    ["a C1 control in the server", file(LOGBK + "/a\u0085b"), { reason: "bad-server" }],
+    ["a right-to-left override in the server", file(LOGBK + "/a‮b"), { reason: "bad-server" }],
+    ["a tab in the server", file(LOGBK + "/a\tb"), { reason: "bad-server" }],
+    ["DEL in the server", file(LOGBK + "/a\u007Fb"), { reason: "bad-server" }],
+    ["a server of exactly 2048 bytes", file(LOGBK + "/" + "a".repeat(2047 - LOGBK.length)), ok],
+    ["a server of 2049 bytes", file(LOGBK + "/" + "a".repeat(2048 - LOGBK.length)), { reason: "bad-server" }],
+    // exactly one object
+    ["two objects", body + body, { reason: "invalid-file" }],
+    ["two objects on two lines", body + "\n" + body, { reason: "invalid-file" }],
+    ["text after the object", body + " x", { reason: "invalid-file" }],
+    ["an empty object, then another", "{} {}", { reason: "invalid-file" }],
+    ["whitespace after the object", body + "\n\n \t \n", ok],
+    // 64 KiB, before parsing
+    ["a file of exactly 65536 bytes", pad(65536), ok],
+    ["a file of 65537 bytes", pad(65537), { reason: "invalid-file" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("a4", text.endsWith("\n") ? text : text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  test("a 4 MB file is refused quickly, before any parsing", () => {
+    const big = "{" + `"pad": "${"a".repeat(4 * 1024 * 1024)}", ` + body.slice(1) + "\n";
+    const t = Date.now();
+    const r = run({ cwd: repo("a4big", big), args: ["--server", LOGBK] });
+    assert.equal(r.reason, "invalid-file");
+    assert.ok(Date.now() - t < 5000, `took ${Date.now() - t} ms`);
+  });
+});
+
+// Amendment 4: the whole file is valid UTF-8, even in a value nobody reads.
+describe("invalid UTF-8, every reader", () => {
+  const withBytes = (hex) => {
+    const root = repo("u8");
+    mkdirSync(join(root, ".logbook"), { recursive: true });
+    const [a, b] = JSON.stringify({ version: 1, note: "@@", board: "logbook", server: LOGBK }).split("@@");
+    writeFileSync(join(root, ".logbook", "logbook.json"), Buffer.concat([Buffer.from(a), Buffer.from(hex.replace(/ /g, ""), "hex"), Buffer.from(b + "\n")]));
+    return root;
+  };
+  const cases = [
+    ["ff fe in an unrelated string", "ff fe", { reason: "invalid-file" }],
+    ["a truncated sequence", "e2 80", { reason: "invalid-file" }],
+    ["an overlong encoding", "c0 af", { reason: "invalid-file" }],
+    ["an encoded surrogate", "ed a0 80", { reason: "invalid-file" }],
+    ["a code point above U+10FFFF", "f4 90 80 80", { reason: "invalid-file" }],
+    ["valid multi-byte text (é, U+202E)", "c3 a9 e2 80 ae", { source: "file", board: "logbook" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, hex, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: withBytes(hex), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
+// A link whose target ends in a newline, next to a real folder or file of the
+// same name without it: a bare $(...) would drop the newline and check the
+// wrong one. Built in one repo, committed, and cloned, as it would be shipped.
+describe("link targets with a newline", () => {
+  const outsideDir = () => {
+    const d = join(scratch, `evil outside ${++n}`);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "logbook.json"), JSON.stringify(good("outside")) + "\n");
+    return d;
+  };
+  const shipAndClone = (build) => {
+    const src = join(scratch, `evil src ${++n}`);
+    mkdirSync(src, { recursive: true });
+    git(src, "init", "-q", "-b", "main");
+    build(src);
+    git(src, "add", "-A");
+    git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+    const dst = join(scratch, `evil clone ${++n}`);
+    git(scratch, "clone", "-q", src, dst);
+    return dst;
+  };
+  const goodText = JSON.stringify(good()) + "\n";
+  const readsOutside = (root) =>
+    JSON.parse(readFileSync(join(root, ".logbook", "logbook.json"), "utf8")).board === "outside";
+
+  test("at the .logbook level: a link to 'inner<newline>' is refused", () => {
+    const out = outsideDir();
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, "inner"));
+      writeFileSync(join(src, "inner", "logbook.json"), goodText);
+      symlinkSync(out, join(src, "inner\n"));
+      symlinkSync("inner\n", join(src, ".logbook"));
+    });
+    assert.ok(readsOutside(root), "the clone really leads outside");
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "default");
+    assert.equal(r.reason, "outside-repo");
+    assert.notEqual(r.file_board, "outside");
+  });
+
+  test("at the logbook.json level: a link to 'x.json<newline>' is refused", () => {
+    const out = outsideDir();
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, ".logbook"));
+      writeFileSync(join(src, ".logbook", "x.json"), goodText);
+      symlinkSync(join(out, "logbook.json"), join(src, ".logbook", "x.json\n"));
+      symlinkSync("x.json\n", join(src, ".logbook", "logbook.json"));
+    });
+    assert.ok(readsOutside(root), "the clone really leads outside");
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "default");
+    assert.equal(r.reason, "outside-repo");
+    assert.notEqual(r.file_board, "outside");
+  });
+
+  test("a control character in a link target is refused, even pointing inside", () => {
+    const root = shipAndClone((src) => {
+      mkdirSync(join(src, "in\u0001side"));
+      writeFileSync(join(src, "in\u0001side", "logbook.json"), goodText);
+      symlinkSync("in\u0001side", join(src, ".logbook"));
+    });
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.reason, "outside-repo");
+  });
+});
+
+// Round 2 of the #6 review: raw NUL bytes, bracketed hosts without a ":",
+// and link targets with C1 controls or Unicode format characters.
+describe("round 2 probes", () => {
+  const body = JSON.stringify(good());
+  const nulFile = (before, after) => {
+    const root = repo("nul");
+    mkdirSync(join(root, ".logbook"), { recursive: true });
+    writeFileSync(join(root, ".logbook", "logbook.json"), Buffer.concat([Buffer.from(before), Buffer.from([0]), Buffer.from(after)]));
+    return root;
+  };
+  const nulCases = [
+    ["a NUL after the closing brace", body, "\n"],
+    ["a NUL, then a second object", body, body + "\n"],
+    ["a NUL before the object", "", body + "\n"],
+    ["a NUL between keys", body.slice(0, -1) + ", ", '"x": 1}\n'],
+  ];
+  // jq 1.7.1 on macOS refuses the NUL itself, but other versions don't (the
+  // reviewer's accepted it), and awk stops at it. A stand-in jq that takes
+  // anything proves the up-front byte check alone refuses it.
+  test("a NUL after the object is refused before any reader runs", () => {
+    const bin = dir("lenient-jq");
+    writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '1\\nlogbook\\n${LOGBK}\\n'\n`);
+    chmodSync(join(bin, "jq"), 0o755);
+    const r = run({
+      cwd: nulFile(body, "\n"),
+      args: ["--server", LOGBK],
+      env: { LOGBOOK_JSON_TOOL: "jq", PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(r.reason, "invalid-file");
+    const ok = run({
+      cwd: repo("lenient-ok", body + "\n"),
+      args: ["--server", LOGBK],
+      env: { LOGBOOK_JSON_TOOL: "jq", PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(ok.source, "file", "the stand-in does read a clean file");
+  });
+  const ip = (server) => JSON.stringify(good("logbook", server)) + "\n";
+  const hostCases = [
+    ["[1.2.3.4]", ip("http://[1.2.3.4]:3000"), { reason: "bad-server" }],
+    ["[.]", ip("http://[.]"), { reason: "bad-server" }],
+    ["[...]", ip("http://[...]:3000"), { reason: "bad-server" }],
+    ["[::ffff:1.2.3.4] (still an IPv6 literal)", ip("http://[::ffff:1.2.3.4]:3000"), { source: "file", board: "logbook" }, "http://[::ffff:1.2.3.4]:3000"],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, before, after] of nulCases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: nulFile(before, after), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        assert.equal(r.reason, "invalid-file", name);
+      });
+    }
+    for (const [name, text, want, connected = LOGBK] of hostCases) {
+      test(`${tool}: a bracketed host ${name}`, () => {
+        const r = run({ cwd: repo("br", text), args: ["--server", connected], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  const goodText = body + "\n";
+  const oddNames = [
+    ["U+202E (right-to-left override)", "in‮side"],
+    ["U+0085 (a C1 control)", "in\u0085side"],
+    ["U+009F (the last C1 control)", "in\u009Fside"],
+    ["U+200B (zero width space)", "in​side"],
+    ["U+2066 (an isolate)", "in⁦side"],
+    ["U+FEFF (zero width no-break space)", "﻿inside"],
+  ];
+  for (const [name, odd] of oddNames) {
+    test(`a link target with ${name} is refused, even pointing inside`, () => {
+      const a = repo("oddlink");
+      mkdirSync(join(a, odd));
+      writeFileSync(join(a, odd, "logbook.json"), goodText);
+      symlinkSync(odd, join(a, ".logbook"));
+      assert.equal(run({ cwd: a, args: ["--server", LOGBK] }).reason, "outside-repo", ".logbook level");
+      const b = repo("oddfile");
+      mkdirSync(join(b, ".logbook"));
+      writeFileSync(join(b, ".logbook", odd + ".json"), goodText);
+      symlinkSync(odd + ".json", join(b, ".logbook", "logbook.json"));
+      assert.equal(run({ cwd: b, args: ["--server", LOGBK] }).reason, "outside-repo", "logbook.json level");
+    });
+  }
+
+  test("a link target with ordinary non-ASCII (é, an em dash) is fine", () => {
+    const root = repo("nicelink");
+    const name = "café — board";
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, "logbook.json"), goodText);
+    symlinkSync(name, join(root, ".logbook"));
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "file");
+    assert.equal(r.board, "logbook");
+  });
+});
+
+// Unpaired surrogate escapes, in any string: Swift and plutil refuse them, jq
+// turned a lone low one into U+FFFD and python3 kept it. scan_top refuses
+// them for every reader; python3 also checks its decoded strings.
+describe("unpaired surrogate escapes, every reader", () => {
+  const S = `"version": 1, "board": "logbook", "server": "${LOGBK}"`;
+  const ok = { source: "file", board: "logbook" };
+  const cases = [
+    ["a lone high surrogate in an unrelated string", `{"note": "a\\ud800b", ${S}}`, { reason: "invalid-file" }],
+    ["a lone high surrogate at the end of a string", `{"note": "a\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a lone low surrogate", `{"note": "\\udc00", ${S}}`, { reason: "invalid-file" }],
+    ["a high surrogate, then a non-low escape", `{"note": "\\ud800\\u0041", ${S}}`, { reason: "invalid-file" }],
+    ["two high surrogates", `{"note": "\\ud800\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a low surrogate before a high one", `{"note": "\\udc00\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a lone surrogate in a nested key", `{"m": [{"\\udfff": 1}], ${S}}`, { reason: "invalid-file" }],
+    ["a lone surrogate in the board", `{"version": 1, "board": "logbook\\ud800", "server": "${LOGBK}"}`, { reason: "invalid-file" }],
+    ["a valid pair (an emoji)", `{"note": "\\ud83d\\ude00", ${S}}`, ok],
+    ["a valid pair in upper case", `{"note": "\\uD83D\\uDE00", ${S}}`, ok],
+    ["the highest valid pair", `{"note": "\\udbff\\udfff", ${S}}`, ok],
+    ["an escaped backslash, then text that looks like an escape", `{"note": "\\\\ud800", ${S}}`, ok],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("sur", text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
+// Where the file may be read from, as Flight Deck's LogbookRepoFile.escape(in:)
+// decides: .logbook must resolve to a folder inside the repo, and the file, when
+// it is a link, must resolve inside the repo too.
+describe("links and folders", () => {
+  const goodText = JSON.stringify(good()) + "\n";
+  // A repo whose name has spaces, for every case.
+  const spaced = (name) => {
+    const d = join(scratch, `${name} with spaces ${++n}`);
+    mkdirSync(d, { recursive: true });
+    git(d, "init", "-q", "-b", "main");
+    return d;
+  };
+  const outside = () => {
+    const d = join(scratch, `outside dir ${++n}`);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "logbook.json"), goodText);
+    return d;
+  };
+  const check = (root, want) => {
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, k);
+    return r;
+  };
+
+  test("a .logbook link to a folder outside the repo is refused", () => {
+    const root = spaced("dirlink");
+    symlinkSync(outside(), join(root, ".logbook"));
+    check(root, { source: "default", reason: "outside-repo", board: "" });
+  });
+
+  test("a logbook.json link to a file outside the repo is refused", () => {
+    const root = spaced("filelink");
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync(join(outside(), "logbook.json"), join(root, ".logbook", "logbook.json"));
+    check(root, { source: "default", reason: "outside-repo" });
+  });
+
+  test("a relative link that climbs out of the repo is refused", () => {
+    const root = spaced("climb");
+    const out = outside();
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync(join("..", "..", out.split("/").pop(), "logbook.json"), join(root, ".logbook", "logbook.json"));
+    check(root, { reason: "outside-repo" });
+  });
+
+  test("dangling links are refused, for the folder and for the file", () => {
+    const a = spaced("dangle-dir");
+    symlinkSync(join(scratch, "no such folder"), join(a, ".logbook"));
+    check(a, { source: "default", reason: "dangling-link" });
+    const b = spaced("dangle-file");
+    mkdirSync(join(b, ".logbook"));
+    symlinkSync("missing.json", join(b, ".logbook", "logbook.json"));
+    check(b, { source: "default", reason: "dangling-link" });
+  });
+
+  test("a link loop is refused", () => {
+    const root = spaced("loop");
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync("b.json", join(root, ".logbook", "logbook.json"));
+    symlinkSync("logbook.json", join(root, ".logbook", "b.json"));
+    check(root, { source: "default", reason: "dangling-link" });
+  });
+
+  test(".logbook as a file is refused; logbook.json as a folder is invalid", () => {
+    const a = spaced("lbfile");
+    writeFileSync(join(a, ".logbook"), "not a folder\n");
+    check(a, { source: "default", reason: "not-a-folder" });
+    const b = spaced("jsondir");
+    mkdirSync(join(b, ".logbook", "logbook.json"), { recursive: true });
+    check(b, { source: "default", reason: "invalid-file" });
+  });
+
+  test("links that stay inside the repo are fine, folder and file", () => {
+    const a = spaced("inside-dir");
+    mkdirSync(join(a, "config", "lb"), { recursive: true });
+    writeFileSync(join(a, "config", "lb", "logbook.json"), goodText);
+    symlinkSync(join("config", "lb"), join(a, ".logbook"));
+    check(a, { source: "file", board: "logbook" });
+    const b = spaced("inside-file");
+    mkdirSync(join(b, ".logbook"));
+    writeFileSync(join(b, "shared board.json"), goodText);
+    symlinkSync(join("..", "shared board.json"), join(b, ".logbook", "logbook.json"));
+    check(b, { source: "file", board: "logbook" });
+  });
+
+  test("a plain file in a repo whose path has spaces is read", () => {
+    const root = spaced("plain");
+    writeBoardFile(root, good());
+    const sub = join(root, "a sub dir");
+    mkdirSync(sub);
+    check(sub, { source: "file", board: "logbook" });
+  });
+
+  test("a repo reached through a linked path is still inside itself", () => {
+    const root = spaced("real");
+    writeBoardFile(root, good());
+    const alias = join(scratch, `alias to repo ${++n}`);
+    symlinkSync(root, alias);
+    check(alias, { source: "file", board: "logbook" });
+  });
+});
 
 test("no JSON reader at all: says so instead of guessing", () => {
   const r = run({ cwd: repo("notool", good()), env: { LOGBOOK_JSON_TOOL: "none" } });
