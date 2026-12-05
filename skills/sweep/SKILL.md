@@ -115,7 +115,7 @@ File **one dated item** — `create_item` titled "Bill of work — <date>", assi
 
 ## Step 7 — Report
 
-Close with the accounting: raw count swept → per-bucket counts, the closed list (ref · title · evidence one-liner), the propose-list verdict, the bill-of-work item ref, and the surviving VALID count — with the suggestion to run `/logbook:plan` on it next. Offer `archive_done_items` as an optional final sweep.
+Close with the accounting: raw count swept → per-bucket counts, the closed list (ref · title · evidence one-liner), the propose-list verdict, the bill-of-work item ref, and the surviving VALID count — with the suggestion to run `/logbook:plan` on it next. Offer `archive_done_items` as an optional final sweep, but only when the resolved board is the connection's: it archives every done log on the connection's board, so on another board it would archive the wrong board's logs. There, say the repo board's done logs can be archived from the app.
 
 ## Guardrails
 

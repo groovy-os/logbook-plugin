@@ -159,7 +159,7 @@ describe("server check", () => {
 
   test("origins compare without case, path, default port or a leading www.", () => {
     const root = repo("origin", good("logbook", "https://logbk.dev"));
-    for (const s of ["HTTPS://WWW.LOGBK.DEV:443/api/mcp", "https://www.logbk.dev/api/mcp/logbook", "www.logbk.dev"]) {
+    for (const s of ["HTTPS://WWW.LOGBK.DEV:443/api/mcp", "https://www.logbk.dev/api/mcp/logbook", "https://logbk.dev:00443"]) {
       const r = run({ cwd: root, args: ["--server", s] });
       assert.equal(r.server_check, "match", s);
       assert.equal(r.source, "file", s);
@@ -275,6 +275,11 @@ describe("hostile values", () => {
       "https://user@www.logbk.dev",
       "https://www.logbk.dev/?x=1",
       "ftp://www.logbk.dev",
+      "logbk.dev",
+      "www.logbk.dev/api/mcp",
+      "https://logbk.dev:0",
+      "https://logbk.dev:65536",
+      "https://logbk.dev:99999",
     ]) {
       const r = run({ cwd: repo("hostile", good("logbook", server)), args: ["--server", LOGBK] });
       assert.equal(r.source, "default", server);
@@ -291,6 +296,21 @@ describe("hostile values", () => {
       assert.ok(!raw.includes("\u001b"), "escape leaked");
       assert.ok(raw.length < 1000, "long value echoed");
       assert.match(raw, /reason=bad-server/);
+    }
+  });
+
+  test("port 65535 is fine; a scheme-less --server is not used", () => {
+    const r = run({ cwd: repo("maxport", good("logbook", "http://localhost:65535")), args: ["--server", "http://localhost:65535/api/mcp"] });
+    assert.equal(r.server_check, "match");
+    const s = run({ cwd: repo("noscheme", good()), args: ["--server", "www.logbk.dev"] });
+    assert.deepEqual([s.server_check, s.connected_server], ["unverified", undefined]);
+  });
+
+  test("a UTF-8 byte order mark makes the file invalid for every reader", () => {
+    const text = "\ufeff" + JSON.stringify(good()) + "\n";
+    for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+      const r = run({ cwd: repo("bom", text), env: { LOGBOOK_JSON_TOOL: tool } });
+      assert.equal(r.reason, "invalid-file", tool);
     }
   });
 
@@ -360,6 +380,19 @@ describe("--mcp", () => {
     assert.equal(none.server_check, "unverified");
   });
 
+  test("sh -x never traces a key carried in the URL", () => {
+    const bin = fakeBin("claude", claudeOut(`https://www.logbk.dev/api/mcp?key=${SECRET}`));
+    const root = repo("xtrace", good());
+    for (const shell of [["sh", "-x"], ["sh"]]) {
+      const r = spawnSync(shell[0], [...shell.slice(1), SCRIPT, "--mcp", "claude"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: scratch, SHELLOPTS: "xtrace" },
+      });
+      assert.ok(!r.stdout.includes(SECRET) && !r.stderr.includes(SECRET), `${shell.join(" ")} leaked the key`);
+    }
+  });
+
   test("bad --mcp arguments exit 2", () => {
     assert.equal(run({ cwd: scratch, args: ["--mcp", "cursor"] }).code, 2);
     assert.equal(run({ cwd: scratch, args: ["--mcp", "claude:"] }).code, 2);
@@ -367,11 +400,12 @@ describe("--mcp", () => {
   });
 });
 
-// The docs must never tell an agent to run an MCP config command whose output
-// carries the key.
-test("no skill doc tells an agent to run `mcp get` itself", () => {
+// The docs must never tell an agent to run an MCP config command, or read an
+// MCP config file, whose output carries the key: any line that names one must
+// say "never". "mcp" and "get" split across a line break count too.
+test("no doc tells an agent to read MCP config itself", () => {
   const skills = join(HERE, "..", "..", "..");
-  const files = [];
+  const files = [join(skills, "..", "README.md")];
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name);
@@ -381,9 +415,13 @@ test("no skill doc tells an agent to run `mcp get` itself", () => {
   };
   walk(skills);
   const offenders = [];
+  const risky = /mcp\s+(get|list)\b|\.claude\.json|config\.toml/i;
   for (const f of files) {
-    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (/mcp get/.test(line) && !/never/i.test(line)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+    const lines = readFileSync(f, "utf8").split("\n");
+    lines.forEach((line, i) => {
+      const joined = i + 1 < lines.length ? `${line} ${lines[i + 1]}` : line;
+      const splitHere = /mcp\s*$/i.test(line) && /^\W*(get|list)\b/i.test(lines[i + 1] ?? "");
+      if ((risky.test(line) || splitHere) && !/never/i.test(splitHere ? joined : line)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
     });
   }
   assert.deepEqual(offenders, []);

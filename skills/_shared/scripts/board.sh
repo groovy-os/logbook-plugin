@@ -30,8 +30,9 @@
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
 # reader and writer implement too: read only at the git top; "version" the JSON
 # integer 1 (not 1.0, 1e0, "1"); "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
-# (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with no
-# user, query, fragment or control characters, at most 2048 characters. Servers
+# (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with the
+# scheme, a port in 1-65535, no user, query, fragment or control characters, at
+# most 2048 characters. A UTF-8 byte order mark makes the file invalid. Servers
 # are compared by scheme, host (one leading "www." dropped) and effective port
 # (443/80 when omitted); a path is ignored.
 #
@@ -42,6 +43,8 @@
 # The file is read with plutil (macOS), then python3, then jq: no new
 # dependencies. LOGBOOK_JSON_TOOL=jq|plutil|python3 forces one (for tests).
 
+# Never trace: a URL can carry a key, and xtrace would print it.
+set +x
 LC_ALL=C
 export LC_ALL
 
@@ -91,13 +94,14 @@ origin_of() {
   [ ${#1} -le 2048 ] || return 1
   u=$(lower "$1")
   case "$u" in
-    *://*) ;;
-    *) u="https://$u" ;;
-  esac
-  case "$u" in
     *[!a-z0-9.:/%~+_-]*) return 1 ;;
   esac
   printf '%s\n' "$u" | grep -Eq '^https?://[a-z0-9.-]+(:[0-9]{1,5})?(/[a-z0-9.:/%~+_-]*)?$' || return 1
+  port=$(printf '%s\n' "$u" | sed -n -E 's#^https?://[^/:]*:([0-9]+).*$#\1#p')
+  if [ -n "$port" ]; then
+    port=$(printf '%s' "$port" | sed -E 's/^0+([0-9])/\1/')
+    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+  fi
   printf '%s\n' "$u" | sed -E \
     -e 's#^(https?://[^/]*).*$#\1#' \
     -e 's#:0+([0-9])#:\1#' \
@@ -121,6 +125,27 @@ mcp_url() {
 # no reader is available.
 read_fields() {
   f=$1
+  # No byte order mark (jq would take one; plutil and python3 would not), and
+  # "version" as the literal 1 in the source: readers turn 1e0 into 1.
+  [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf ] && return 1
+  flat=$(tr -d ' \t\r\n' <"$f")
+  n=$(printf '%s' "$flat" | grep -o '"version":' | wc -l | tr -d ' ')
+  vok=1
+  if [ "$n" != 1 ] || ! printf '%s' "$flat" | grep -Eq '"version":1[,}]'; then vok=0; fi
+  raw=$(read_raw "$f")
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  if [ "$vok" = 1 ]; then
+    printf '%s\n' "$raw" | sed -n 1p
+  else
+    echo
+  fi
+  printf '%s\n' "$raw" | sed -n 2,3p
+}
+
+# The three fields as each reader sees them (read_fields applies the guards).
+read_raw() {
+  f=$1
   tool=${LOGBOOK_JSON_TOOL:-}
   if [ -z "$tool" ]; then
     for t in plutil python3 jq; do
@@ -129,14 +154,8 @@ read_fields() {
   fi
   case "$tool" in
     jq)
-      # jq can't tell 1 from 1e0 (and older jq not even from 1.0), so the
-      # source text must hold exactly one "version" key, with the literal 1.
-      flat=$(tr -d ' \t\r\n' <"$f")
-      n=$(printf '%s' "$flat" | grep -o '"version":' | wc -l | tr -d ' ')
-      vok=1
-      if [ "$n" != 1 ] || ! printf '%s' "$flat" | grep -Eq '"version":1[,}]'; then vok=0; fi
-      jq -r --argjson vok "$vok" 'if type != "object" then error("not an object") else
-        (.version | if type == "number" and . == 1 and $vok == 1 then "1" else "" end),
+      jq -r 'if type != "object" then error("not an object") else
+        (.version | if type == "number" and . == 1 then "1" else "" end),
         (.board | if type == "string" then gsub("[\r\n]"; " ") else "" end),
         (.server | if type == "string" then gsub("[\r\n]"; " ") else "" end)
         end' "$f" 2>/dev/null || return 1

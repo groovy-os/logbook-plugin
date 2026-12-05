@@ -92,11 +92,18 @@ is not on it** although its schema lists `board`: the server refuses it.
 
 ## On another board
 
-These act on the connection's board only: `pull_items`, `update_item`, `update_items`,
-`get_item`, `add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`,
-`link_items`, `delete_note`, and the board-wide reads `backlog_stats`, `briefing`, `recap`,
-`history_for_files` and `archive_done_items`. `update_item(number: 42)` would change LOG-42
-on the connection's board: a different log. Instead:
+These act on the connection's board only:
+
+- **Writes by number:** `update_item`, `update_items`, `add_note`, `attach_document`,
+  `add_task`, `complete_task`, `link_items`, `delete_note`.
+- **Reads by number:** `pull_items`, `get_item`, `get_document`.
+- **Board-wide write:** `archive_done_items` archives every done log on the connection's
+  board. Never call it unless the resolved board *is* the connection's.
+- **Board-wide reads:** `backlog_stats`, `recap`, `history_for_files`, and `briefing` (which
+  also marks your inbox read; the inbox isn't per board).
+
+`update_item(number: 42)` would change LOG-42 on the connection's board: a different log.
+Instead:
 
 | You need | Do this |
 |---|---|

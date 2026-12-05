@@ -724,7 +724,8 @@ Then, in this order:
 9. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
-is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`)
+is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`;
+on a board that isn't the connection's, `list_backlog(board, search: …)`, so a retry can't file a twin)
 and the refs already in `filed`; never file a title twice.
 
 **Steps 3 to 8 are safe to run again**, which is what a resume does. `create_items` with

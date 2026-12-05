@@ -198,14 +198,16 @@ somewhere quietly. `board: "personal"` targets your personal board, whatever its
 The rules and the script that applies them are in `skills/_shared/`: `board.md`, and
 `scripts/board.sh`, a plain `sh` script that reads the file with `plutil`, `python3` or `jq`.
 Its `--mcp claude|codex[:<name>]` option reads the connected server's URL from the CLI's MCP
-config and prints only its origin, because `claude mcp get` (and `codex mcp get --json`) also
-print the API key. Its tests run with the others.
+config and prints only its origin.
+Agents never run `claude mcp get` or `codex mcp get --json` themselves: those print the API key.
+Its tests run with the others.
 
 **One limit, on the server's side.** Some logbook tools take no board yet: `pull_items`
 (its schema lists `board`, but the server refuses it), `update_item(s)`, `get_item`,
 `add_note`, `attach_document`, `get_document`, `add_task`, `complete_task`, `link_items`,
 `delete_note`, `recap`, `backlog_stats`, `briefing`, `history_for_files` and
-`archive_done_items` act only on the connection's own board. Two boards can each have a
+`archive_done_items` (a bulk archive, never run when the repo's board is another one) act
+only on the connection's own board. Two boards can each have a
 LOG-42, so when the repo's board is a different one the commands never call those tools
 with its numbers and never retry a refused `board` call without it. They use a board-aware
 tool where there is one (claiming and reading through `pull_item`, searching and counting

@@ -26,6 +26,8 @@ Learned from an un-planned 30-PR batch that took a full extra session to untangl
 
 ## Step 0 — Discover the repo (once, cheap)
 
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, announce it once, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**.
+
 ```bash
 # Base branch — what these PRs target
 git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||'
@@ -85,7 +87,7 @@ gh run view --job <failing-job-id> --log | grep -iE 'FAILED|assert|Error' | head
 
 Cross the failing test files against the PR's changed files:
 
-- **Failure is IN the diff's files (or the module it touches)** → a *real* break. The PR is **not merge-ready** — do not order it. Route it back to a build/fix pass (`logbook:build`), `add_note` what failed, and exclude it from this merge run. Faking it green wastes a CI cycle and lands a bug.
+- **Failure is IN the diff's files (or the module it touches)** → a *real* break. The PR is **not merge-ready** — do not order it. Route it back to a build/fix pass (`logbook:build`), `add_note` what failed (on another board: list it under **Writes not made** instead), and exclude it from this merge run. Faking it green wastes a CI cycle and lands a bug.
 - **Failure is in UNRELATED files** (end-to-end suites the PR never touches, a different module) → usually a **harness flake**, not the diff. The classic signature is shared-fixture or seed collision under parallel test sharding: a unique-constraint violation on a seeded row, surfacing downstream as a "not found" error because the row was never created. **Confirm** it is a flake by running the named test files *alone*, serially, with no sharding, using the Step 0 test command; if they pass, the parallel collision was the cause. Then proceed — the base-branch merge in Step 3 retriggers CI, and that **fresh run is the arbiter** (lesson #5). Don't block on a stale flake.
 - **Checks merely PENDING (nothing failed yet)** → not a signal. Let them finish (`gh pr checks <pr> --watch`) before ordering.
 
