@@ -265,6 +265,80 @@ describe("structure edges, every reader", () => {
   }
 });
 
+// Contract amendment 3 (the #68 round-2 comparison of the two readers): each
+// probe is a whole file and what both readers must make of it.
+describe("amendment 3 probes, every reader", () => {
+  const V = `"version": 1`;
+  const B = `"board": "logbook"`;
+  const S = `"server": "${LOGBK}"`;
+  const IP6 = "http://[::1]:3000";
+  const ok = { source: "file", board: "logbook" };
+  const file = (server, board = "logbook") => JSON.stringify({ version: 1, board, server });
+  const cases = [
+    // keys: decoded, top level only, at most one of each
+    ["a nested version 2 beside a top version 1", `{"meta": {"version": 2}, ${V}, ${B}, ${S}}`, ok],
+    ["nested board and server keys", `{${V}, "m": {"board": "x", "server": "ftp://x"}, ${B}, ${S}}`, ok],
+    ["an escaped top-level version key", `{"\\u0076ersion": 1, ${B}, ${S}}`, ok],
+    ["escaped board and server keys", `{${V}, "bo\\u0061rd": "logbook", "s\\u0065rver": "${LOGBK}"}`, ok],
+    ["a duplicate board key", `{${V}, ${B}, "board": "other", ${S}}`, { reason: "invalid-file" }],
+    ["a duplicate server key", `{${V}, ${B}, ${S}, "server": "${LOGBK}"}`, { reason: "invalid-file" }],
+    ["a duplicate board key, escaped", `{${V}, ${B}, "bo\\u0061rd": "logbook", ${S}}`, { reason: "invalid-file" }],
+    // board: ASCII, never trimmed
+    ["a board with a leading space", file(LOGBK, " logbook"), { reason: "bad-board" }],
+    ["a board with a trailing space", file(LOGBK, "logbook "), { reason: "bad-board" }],
+    ["a board with a trailing newline", file(LOGBK, "logbook\n"), { reason: "bad-board" }],
+    ["a board with a newline inside", file(LOGBK, "log\nbook"), { reason: "bad-board" }],
+    ["a board with a Kelvin sign", file(LOGBK, "Kelvin"), { reason: "bad-board" }],
+    ["an uppercase ASCII board", file(LOGBK, "LogBook"), ok],
+    // server host: DNS name or bracketed IPv6; port; path ignored
+    ["a bracketed IPv6 server", file(IP6), ok, IP6],
+    ["a bracketed IPv6 server with a path", file(IP6 + "/mcp"), ok, IP6 + "/"],
+    ["an IPv6 server, another port", file(IP6), { reason: "server-mismatch" }, "http://[::1]:3001"],
+    ["a port with leading zeros", file("https://www.logbk.dev:0443/mcp"), ok],
+    ["a path with , = !", file(LOGBK + "/a,b=c!"), ok],
+    ["a path with a space and non-ASCII", file(LOGBK + "/a b/é"), ok],
+    ["a host with _", file("https://log_bk.dev"), { reason: "bad-server" }],
+    ["a percent-encoded host", file("https://log%62k.dev"), { reason: "bad-server" }],
+    ["an empty port", file("https://www.logbk.dev:/mcp"), { reason: "bad-server" }],
+    ["an IPv6 server with an empty port", file("http://[::1]:"), { reason: "bad-server" }],
+    ["empty brackets", file("http://[]:3000"), { reason: "bad-server" }],
+    ["an IPv6 zone", file("http://[fe80::1%25en0]:3000"), { reason: "bad-server" }],
+    ["text after the brackets", file("http://[::1]x:3000"), { reason: "bad-server" }],
+    ["a query", file(LOGBK + "/mcp?x=1"), { reason: "bad-server" }],
+    ["a fragment", file(LOGBK + "/mcp#x"), { reason: "bad-server" }],
+    ["a control character in the path", file(LOGBK + "/a\u0007b"), { reason: "bad-server" }],
+    ["a newline in the path", file(LOGBK + "/a\nb"), { reason: "bad-server" }],
+    ["a URL over 2048 characters", file(LOGBK + "/" + "a".repeat(2048)), { reason: "bad-server" }],
+    ["a user part", file("https://me@www.logbk.dev"), { reason: "bad-server" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want, connected = LOGBK] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("a3", text + "\n"), args: ["--server", connected], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  test("LOGBOOK_BOARD is never trimmed and must be ASCII", () => {
+    for (const bad of [" acme", "acme ", "acme\n", "Kcme", "ac me"]) {
+      const r = run({ cwd: dir("a3env"), env: { LOGBOOK_BOARD: bad } });
+      assert.notEqual(r.source, "env", JSON.stringify(bad));
+      assert.equal(r.board, "", JSON.stringify(bad));
+      assert.ok(r.warnings.some((w) => w.includes("LOGBOOK_BOARD")), JSON.stringify(bad));
+    }
+    const r = run({ cwd: dir("a3env"), env: { LOGBOOK_BOARD: "ACME" } });
+    assert.equal(r.source, "env");
+    assert.equal(r.board, "acme");
+  });
+
+  test("a connected IPv6 server reads the same as the file's", () => {
+    const r = run({ cwd: repo("a3c", file(IP6) + "\n"), args: ["--server", "HTTP://[::1]:3000/mcp"] });
+    assert.equal(r.connected_server, IP6);
+    assert.equal(r.server_check, "match");
+  });
+});
+
 // Where the file may be read from, as Flight Deck's LogbookRepoFile.escape(in:)
 // decides: .logbook must resolve to a folder inside the repo, and the file, when
 // it is a link, must resolve inside the repo too.

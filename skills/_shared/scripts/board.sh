@@ -30,12 +30,15 @@
 #
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
 # reader and writer implement too: read only at the git top; exactly one
-# top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); no trailing
-# commas; .logbook a folder and neither it nor the file a link that leads out
-# of the repo (a link that stays inside is fine); "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
-# (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with the
-# scheme, a port in 1-65535, no user, query, fragment or control characters, at
-# most 2048 characters. A UTF-8 byte order mark makes the file invalid. Servers
+# top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); at most one
+# top-level "board" and "server" key (keys compared decoded; nested keys are
+# ignored); no trailing commas; .logbook a folder and neither it nor the file a
+# link that leads out of the repo (a link that stays inside is fine); "board"
+# ASCII, never trimmed, lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$ (LOGBOOK_BOARD
+# too); "server" required, http(s)://host[:port][/path], the host a DNS name of
+# [a-z0-9.-] or a bracketed IPv6 literal, a port in 1-65535 (not empty), no
+# user, query, fragment or control characters, at most 2048 characters; the
+# path's other characters are not checked. A UTF-8 byte order mark makes the file invalid. Servers
 # are compared by scheme, host (one leading "www." dropped) and effective port
 # (443/80 when omitted); a path is ignored.
 #
@@ -50,6 +53,8 @@
 set +x
 LC_ALL=C
 export LC_ALL
+NL='
+'
 
 usage() {
   echo "usage: sh board.sh [--mcp claude|codex[:<name>] | --server <url>] [--dir <path>]" >&2
@@ -79,7 +84,9 @@ case "$mcp_cli" in "" | claude | codex) ;; *) usage ;; esac
 
 out() { printf '%s=%s\n' "$1" "$2"; }
 
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# Lowercase ASCII only (LC_ALL=C), and a newline becomes \001 so a value's
+# trailing newline can't be eaten by $(...) and pass as trimmed.
+lower() { printf '%s' "$1" | tr 'A-Z\n' 'a-z\001'; }
 
 # A board slug as the server makes them ("personal", "personal-2"), already
 # lowercased by the caller. Anything else is refused rather than passed to a tool.
@@ -91,26 +98,64 @@ valid_slug() {
 }
 
 # Prints scheme://host[:port] of a strict http(s) URL, lowercased, with the
-# default port and a leading www. dropped. Fails on anything else: a user part,
-# a query, a fragment, spaces or control characters, over 2048 characters.
+# default port and one leading www. dropped. The contract (amendment 3):
+#   - at most 2048 characters, no control characters anywhere;
+#   - scheme http or https;
+#   - host a DNS name of [a-z0-9.-] (no "_", no percent-encoding) or a
+#     bracketed IPv6 literal ([::1], which Flight Deck writes for local dev);
+#   - no user part (no "@" before the path), an optional port of digits in
+#     1-65535 (leading zeros allowed; "host:" with no digits is refused);
+#   - an optional path, ignored whatever its characters, but no "?" or "#":
+#     those would start a query or fragment, which are refused.
+# Fails on anything else.
 origin_of() {
   [ ${#1} -le 2048 ] || return 1
-  u=$(lower "$1")
-  case "$u" in
-    *[!a-z0-9.:/%~+_-]*) return 1 ;;
+  case "$1" in
+    *[[:cntrl:]]* | *"?"* | *"#"*) return 1 ;;
   esac
-  printf '%s\n' "$u" | grep -Eq '^https?://[a-z0-9.-]+(:[0-9]{1,5})?(/[a-z0-9.:/%~+_-]*)?$' || return 1
-  port=$(printf '%s\n' "$u" | sed -n -E 's#^https?://[^/:]*:([0-9]+).*$#\1#p')
+  case "$1" in
+    [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) ;;
+    *) return 1 ;;
+  esac
+  scheme=$(lower "${1%%://*}")
+  rest=${1#*://}
+  authority=$(lower "${rest%%/*}")   # up to the first "/", or all of it
+  case "$authority" in
+    "["*) # [ipv6]   or   [ipv6]:port
+      case "$authority" in *"]"*) ;; *) return 1 ;; esac
+      inner=${authority#"["}
+      inner=${inner%%"]"*}
+      host="[$inner]"
+      after=${authority#"$host"}
+      case "$inner" in
+        "" | *[!0-9a-f:.]*) return 1 ;;
+      esac
+      case "$after" in
+        "") port="" ;;
+        :*) port=${after#:}; [ -n "$port" ] || return 1 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      host=${authority%%:*}
+      case "$authority" in
+        *:*) port=${authority#*:}; [ -n "$port" ] || return 1 ;;
+        *) port="" ;;
+      esac
+      case "$host" in
+        "" | *[!a-z0-9.-]*) return 1 ;;
+      esac
+      ;;
+  esac
   if [ -n "$port" ]; then
+    case "$port" in *[!0-9]*) return 1 ;; esac
     port=$(printf '%s' "$port" | sed -E 's/^0+([0-9])/\1/')
-    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+    [ ${#port} -le 5 ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+    { [ "$scheme" = https ] && [ "$port" = 443 ]; } && port=""
+    { [ "$scheme" = http ] && [ "$port" = 80 ]; } && port=""
   fi
-  printf '%s\n' "$u" | sed -E \
-    -e 's#^(https?://[^/]*).*$#\1#' \
-    -e 's#:0+([0-9])#:\1#' \
-    -e 's#^(https://[^/]*):443$#\1#' \
-    -e 's#^(http://[^/]*):80$#\1#' \
-    -e 's#://www\.#://#'
+  host=${host#www.}
+  printf '%s://%s%s\n' "$scheme" "$host" "${port:+:$port}"
 }
 
 # The connected server's URL, read from the CLI's MCP config. Only the URL line
@@ -130,17 +175,21 @@ read_fields() {
   f=$1
   # No byte order mark (jq would take one; plutil and python3 would not).
   [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf ] && return 1
-  # The structure as written, the same way for every reader: no trailing
-  # comma anywhere (plutil would take one), and exactly one top-level
-  # "version" key (an escaped "version" counts; readers keep only the
-  # last of a duplicate) whose raw token is 1 (readers turn 1e0 into 1).
+  # The structure as written, the same way for every reader, from scan_top
+  # (top level only; nested keys never count): no trailing comma anywhere
+  # (plutil would take one); at most one top-level "version", "board" and
+  # "server" each, keys compared decoded (readers keep only the last of a
+  # duplicate); and the version counts only as the raw token 1 (readers turn
+  # 1e0 into 1).
   scan=$(scan_top "$f")
   count=$(printf '%s\n' "$scan" | sed -n 1p)
   token=$(printf '%s\n' "$scan" | sed -n 2p)
+  boards=$(printf '%s\n' "$scan" | sed -n 3p)
+  servers=$(printf '%s\n' "$scan" | sed -n 4p)
   case "$count" in
     bad | "") return 1 ;;
   esac
-  [ "$count" -gt 1 ] && return 1
+  [ "$count" -gt 1 ] || [ "$boards" -gt 1 ] || [ "$servers" -gt 1 ] && return 1
   raw=$(read_raw "$f")
   rc=$?
   [ $rc -eq 0 ] || return $rc
@@ -155,11 +204,13 @@ read_fields() {
 # scan_top FILE
 #
 # Walks the top level of the file's JSON object, the same walk as Flight Deck's
-# LogbookRepoFile.versionTokens (logbook-mac bca5aaa), and prints two lines:
+# LogbookRepoFile.versionTokens (logbook-mac bca5aaa), and prints four lines:
 #
 #   <count>   how many top-level keys decode to "version" (0, 1, 2, ...)
 #   <token>   the raw text of the first one's value, exactly as written
 #             (1, 1.0, 1e0, "1", true, ...); empty when count is 0
+#   <boards>  how many top-level keys decode to "board"
+#   <servers> how many top-level keys decode to "server"
 #
 # or the single line "bad" when the text is not something it can walk: not an
 # object at the top, an unterminated string, a missing ":" or ",", or a
@@ -169,8 +220,8 @@ read_fields() {
 # on these. Every one keeps only the LAST of a duplicate key; jq and python3
 # turn 1e0 into 1 (and older jq 1.0 too); plutil takes a trailing comma. The
 # contract is about the text as written, so read_fields decides from this walk:
-# "bad" or a count above 1 is invalid-file, and the version counts only when
-# count is 1 and token is exactly 1.
+# "bad", or more than one of any of the three keys, is invalid-file, and the
+# version counts only when count is 1 and token is exactly 1.
 #
 # What it is NOT: a JSON validator. It only needs to be right on text that a
 # reader then accepts; read_raw still parses the file with a real reader, and
@@ -295,8 +346,8 @@ scan_top() {
       if (trailing()) { print "bad"; exit }
       i = 1; ws()
       if (substr(s, i, 1) != "{") { print "bad"; exit }   # the top must be an object
-      i++; count = 0; tok = ""; ws()
-      if (substr(s, i, 1) == "}") { print 0; print ""; exit }   # {} has no version
+      i++; count = 0; tok = ""; boards = 0; servers = 0; ws()
+      if (substr(s, i, 1) == "}") { print 0; print ""; print 0; print 0; exit }   # {} has no keys
       while (1) {
         ws(); if (!str()) { print "bad"; exit }   # a key
         key = decode(raw)
@@ -304,12 +355,14 @@ scan_top() {
         i++; ws(); start = i
         if (!skipval()) { print "bad"; exit }   # its value
         if (key == "version") { count++; if (count == 1) tok = substr(s, start, i - start) }
+        else if (key == "board") boards++
+        else if (key == "server") servers++
         ws(); c = substr(s, i, 1)
         if (c == ",") { i++; continue }   # another pair
         if (c == "}") break               # the end of the top object
         print "bad"; exit
       }
-      print count; print tok
+      print count; print tok; print boards; print servers
     }
   ' "$1"
 }
@@ -327,8 +380,8 @@ read_raw() {
     jq)
       jq -r 'if type != "object" then error("not an object") else
         (.version | if type == "number" and . == 1 then "1" else "" end),
-        (.board | if type == "string" then gsub("[\r\n]"; " ") else "" end),
-        (.server | if type == "string" then gsub("[\r\n]"; " ") else "" end)
+        (.board | if type == "string" then gsub("[\r\n]"; "\u0001") else "" end),
+        (.server | if type == "string" then gsub("[\r\n]"; "\u0001") else "" end)
         end' "$f" 2>/dev/null || return 1
       ;;
     plutil)
@@ -340,8 +393,13 @@ read_raw() {
         want=string
         [ "$k" = version ] && want=integer
         if [ "$(plutil -type "$k" -- "$f" 2>/dev/null)" = "$want" ]; then
-          v=$(plutil -extract "$k" raw -o - -- "$f" 2>/dev/null)
-          printf '%s' "$v" | tr '\r\n' '  '
+          # plutil adds one newline after the value; keep the value's own
+          # trailing newlines (a "." sentinel stops $(...) eating them), drop
+          # plutil's, and mark CR/LF as \001 so a newline is never smoothed.
+          v=$(plutil -extract "$k" raw -o - -- "$f" 2>/dev/null; echo .)
+          v=${v%.}
+          v=${v%"$NL"}
+          printf '%s' "$v" | tr '\r\n' '\001\001'
         fi
         echo
       done
@@ -359,7 +417,7 @@ v = d.get("version")
 print(v if isinstance(v, int) and not isinstance(v, bool) else "")
 for k in ("board", "server"):
     s = d.get(k)
-    print(s.replace("\r", " ").replace("\n", " ") if isinstance(s, str) else "")
+    print(s.replace("\r", "\x01").replace("\n", "\x01") if isinstance(s, str) else "")
 ' "$f" || return 1
       ;;
     *) return 3 ;;

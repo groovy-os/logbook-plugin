@@ -28,10 +28,12 @@ The first answer that applies wins:
 3. **`board` in `.logbook/logbook.json`**, read only at the git top (in a worktree, the
    worktree's own top): `{ "version": 1, "board": "<slug>", "server": "https://www.logbk.dev" }`.
    It is used only when all of these hold (the same v1 contract Flight Deck implements):
-   exactly one `version` key, the JSON integer `1` (not `1.0`, `1e0` or `"1"`), and no
-   trailing commas; `board`, lowercased,
-   matches `^[a-z0-9][a-z0-9-]{0,63}$`; `server` is present, a plain `http(s)` URL, and
-   the server you are connected to; and `.logbook` is a folder, with neither it nor the
+   exactly one `version` key, the JSON integer `1` (not `1.0`, `1e0` or `"1"`), at most one
+   `board` and one `server` key (keys count after decoding, at the top level only; nested
+   ones are ignored), and no trailing commas; `board`, ASCII and never trimmed, lowercased,
+   matches `^[a-z0-9][a-z0-9-]{0,63}$`; `server` is present, a plain `http(s)` URL whose host
+   is a DNS name or a bracketed IPv6 address (`http://[::1]:3000`), and the server you are
+   connected to; and `.logbook` is a folder, with neither it nor the
    file a link that leads out of the repo (`outside-repo`, `dangling-link`,
    `not-a-folder`).
 4. **The connection's default** (no `board` argument).
