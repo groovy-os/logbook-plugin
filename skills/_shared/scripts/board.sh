@@ -8,17 +8,17 @@
 # directory; a worktree reads its own checkout). Prints key=value lines, one per
 # line, and exits 0 whatever it finds (2 only for bad arguments):
 #
-#   board=<slug>          lowercased; empty when nothing applies: use the
-#                         connection's default
+#   board=<slug>          empty when nothing applies: use the connection's default
 #   source=env|file|default
 #   reason=<why>          only with source=default: not-a-repo, no-file,
 #                         no-json-tool, invalid-file, unsupported-version,
-#                         no-board, bad-board, bad-server, server-mismatch
+#                         no-board, bad-board, no-server, bad-server,
+#                         server-mismatch
 #   file=<path>           when .logbook/logbook.json exists
 #   file_board=<slug>     the file's board, when it has a valid one
 #   file_server=<origin>  the file's server, reduced to its origin
 #   connected_server=<origin>  the connected server, when known
-#   server_check=match|mismatch|invalid|unverified   whenever the file's board is read
+#   server_check=match|mismatch|invalid|unverified   whenever the file's server is read
 #   warning=<text>        zero or more
 #
 # The connected server comes from --server, or from --mcp, which reads the URL
@@ -27,10 +27,19 @@
 # always; codex with --json), so an agent should never run them itself: --mcp
 # keeps everything but the URL line inside this script.
 #
-# Server URLs must be http(s)://host[:port][/path], with no user, query or
-# fragment, and are compared by origin (scheme, host, port), ignoring a leading
-# "www." and the path: https://www.logbk.dev matches https://logbk.dev/api/mcp.
-# The file is read with jq, then plutil (macOS), then python3: no new
+# The file follows the .logbook/logbook.json v1 contract that Flight Deck's
+# reader and writer implement too: read only at the git top; "version" the JSON
+# integer 1 (not 1.0, 1e0, "1"); "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
+# (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with no
+# user, query, fragment or control characters, at most 2048 characters. Servers
+# are compared by scheme, host (one leading "www." dropped) and effective port
+# (443/80 when omitted); a path is ignored.
+#
+# If the connected server can't be found (no --mcp/--server, or a connector with
+# no URL), the file's board is still used, as server_check=unverified with a
+# warning, since an agent can't always see its connection's URL.
+#
+# The file is read with plutil (macOS), then python3, then jq: no new
 # dependencies. LOGBOOK_JSON_TOOL=jq|plutil|python3 forces one (for tests).
 
 LC_ALL=C
@@ -66,13 +75,13 @@ out() { printf '%s=%s\n' "$1" "$2"; }
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-# A board slug as list_boards gives it ("personal" included). Anything else is
-# refused rather than passed to a tool.
+# A board slug as the server makes them ("personal", "personal-2"), already
+# lowercased by the caller. Anything else is refused rather than passed to a tool.
 valid_slug() {
   case "$1" in
-    "" | . | .. | *[!A-Za-z0-9._-]*) return 1 ;;
+    "" | [!a-z0-9]* | *[!a-z0-9-]*) return 1 ;;
   esac
-  [ ${#1} -le 100 ]
+  [ ${#1} -le 64 ]
 }
 
 # Prints scheme://host[:port] of a strict http(s) URL, lowercased, with the
@@ -91,6 +100,7 @@ origin_of() {
   printf '%s\n' "$u" | grep -Eq '^https?://[a-z0-9.-]+(:[0-9]{1,5})?(/[a-z0-9.:/%~+_-]*)?$' || return 1
   printf '%s\n' "$u" | sed -E \
     -e 's#^(https?://[^/]*).*$#\1#' \
+    -e 's#:0+([0-9])#:\1#' \
     -e 's#^(https://[^/]*):443$#\1#' \
     -e 's#^(http://[^/]*):80$#\1#' \
     -e 's#://www\.#://#'
@@ -113,14 +123,20 @@ read_fields() {
   f=$1
   tool=${LOGBOOK_JSON_TOOL:-}
   if [ -z "$tool" ]; then
-    for t in jq plutil python3; do
+    for t in plutil python3 jq; do
       if command -v "$t" >/dev/null 2>&1; then tool=$t; break; fi
     done
   fi
   case "$tool" in
     jq)
-      jq -r 'if type != "object" then error("not an object") else
-        (.version | if type == "number" then tostring else "" end),
+      # jq can't tell 1 from 1e0 (and older jq not even from 1.0), so the
+      # source text must hold exactly one "version" key, with the literal 1.
+      flat=$(tr -d ' \t\r\n' <"$f")
+      n=$(printf '%s' "$flat" | grep -o '"version":' | wc -l | tr -d ' ')
+      vok=1
+      if [ "$n" != 1 ] || ! printf '%s' "$flat" | grep -Eq '"version":1[,}]'; then vok=0; fi
+      jq -r --argjson vok "$vok" 'if type != "object" then error("not an object") else
+        (.version | if type == "number" and . == 1 and $vok == 1 then "1" else "" end),
         (.board | if type == "string" then gsub("[\r\n]"; " ") else "" end),
         (.server | if type == "string" then gsub("[\r\n]"; " ") else "" end)
         end' "$f" 2>/dev/null || return 1
@@ -182,8 +198,9 @@ fi
 # 1. The environment (Flight Deck sets it per workspace).
 env_board=""
 if [ -n "${LOGBOOK_BOARD:-}" ]; then
-  if valid_slug "$LOGBOOK_BOARD"; then
-    env_board=$(lower "$LOGBOOK_BOARD")
+  candidate=$(lower "$LOGBOOK_BOARD")
+  if valid_slug "$candidate"; then
+    env_board=$candidate
   else
     out warning "LOGBOOK_BOARD is not a board slug, so it is ignored"
   fi
@@ -213,12 +230,12 @@ else
       file_reason=unsupported-version
     elif [ -z "$raw_board" ]; then
       file_reason=no-board
-    elif ! valid_slug "$raw_board"; then
+    elif ! valid_slug "$(lower "$raw_board")"; then
       file_reason=bad-board
     else
       file_board=$(lower "$raw_board")
       if [ -z "$raw_server" ]; then
-        server_check=unverified
+        file_reason=no-server
       elif ! file_origin=$(origin_of "$raw_server"); then
         file_origin=""
         server_check=invalid
@@ -240,7 +257,7 @@ if [ -n "$env_board" ]; then
   picked="env"
   out board "$env_board"
   out source env
-elif [ -n "$file_board" ] && [ "$server_check" != mismatch ] && [ "$server_check" != invalid ]; then
+elif [ -n "$file_board" ] && { [ "$server_check" = match ] || [ "$server_check" = unverified ]; }; then
   picked="file"
   out board "$file_board"
   out source file

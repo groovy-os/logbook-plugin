@@ -23,10 +23,14 @@ The first answer that applies wins:
 
 1. **A board the person names** ("file it on the ops board"), or one your orchestrator handed
    you in your brief.
-2. **`LOGBOOK_BOARD`** in the environment. Flight Deck sets it per workspace.
-3. **`board` in `.logbook/logbook.json`** at the git root (in a worktree, the worktree's own
-   checkout): `{ "version": 1, "board": "<slug>", "server": "https://www.logbk.dev" }`.
-   Use it only if `server` is the server you are connected to.
+2. **`LOGBOOK_BOARD`** in the environment, under the same slug rule. Flight Deck sets it per
+   workspace.
+3. **`board` in `.logbook/logbook.json`**, read only at the git top (in a worktree, the
+   worktree's own top): `{ "version": 1, "board": "<slug>", "server": "https://www.logbk.dev" }`.
+   It is used only when all of these hold (the same v1 contract Flight Deck implements):
+   `version` is the JSON integer `1` (not `1.0`, `1e0` or `"1"`); `board`, lowercased,
+   matches `^[a-z0-9][a-z0-9-]{0,63}$`; `server` is present, a plain `http(s)` URL, and
+   the server you are connected to.
 4. **The connection's default** (no `board` argument).
 
 `board: "personal"` (named, in the variable, or in the file) means the personal board.
@@ -52,13 +56,15 @@ Then **say once which board you are using and why**, whatever the source:
 - *"Using board `logbook` from `.logbook/logbook.json`."* (or *"from `LOGBOOK_BOARD`"*)
 - `server-mismatch` / `bad-server`: *"`.logbook/logbook.json` names https://logbk.dev, but
   this session is connected to http://localhost:3000, so I'm not using its board."*
+  (`no-server`: the file names no server, so it isn't used.)
 - the default: *"No board set for this repo (no `.logbook/logbook.json`), so this goes to
   the connection's own board, `personal`."* That is usually the personal board, which is
   why it is said out loud.
 
-**No shell?** Do the same by hand: read the variable, then the file at the root that
-`git rev-parse --show-toplevel` prints, and compare the servers' scheme, host and port (a
-leading `www.` and the path don't matter; a URL with `@`, `?` or `#` never matches).
+**No shell?** Do the same by hand: read the variable, then the file at the top that
+`git rev-parse --show-toplevel` prints (nowhere else), check it as step 3 says, and compare
+the servers' scheme, host (one leading `www.` dropped) and effective port (443 or 80 when
+omitted); a path doesn't matter, and a URL with `@`, `?` or `#` never matches.
 
 Don't write `.logbook/logbook.json` yourself unless the person asks. Flight Deck writes it.
 

@@ -176,14 +176,18 @@ A connection has a default board: the one in its URL, or, for an org key at the 
 board, every command that reads or writes logs picks the board in this order:
 
 1. a board you name ("file it on the ops board");
-2. the `LOGBOOK_BOARD` environment variable (Flight Deck sets it per workspace);
-3. `.logbook/logbook.json` at the repo root (in a worktree, its own checkout), which
-   Flight Deck writes:
+2. the `LOGBOOK_BOARD` environment variable (Flight Deck sets it per workspace; same slug
+   rule);
+3. `.logbook/logbook.json` at the repo's git top (in a worktree, its own top; nowhere
+   else), which Flight Deck writes:
    ```json
    { "version": 1, "board": "<board slug>", "server": "https://www.logbk.dev" }
    ```
-   It is used only when `server` is the server you are connected to; otherwise the command
-   says why it is ignoring it;
+   It is used only when `version` is the integer `1`, `board` (lowercased) matches
+   `^[a-z0-9][a-z0-9-]{0,63}$`, and `server` is present and is the server you are
+   connected to (same scheme, host ignoring a leading `www.`, and port); otherwise the
+   command says why it is ignoring it. Flight Deck's reader and writer follow the same
+   contract;
 4. the connection's default.
 
 Every command says once which board it is using and where that came from ("Using board
@@ -192,7 +196,7 @@ somewhere quietly. `board: "personal"` targets your personal board, whatever its
 `/logbook:jot` always writes to your own notepad.
 
 The rules and the script that applies them are in `skills/_shared/`: `board.md`, and
-`scripts/board.sh`, a plain `sh` script that reads the file with `jq`, `plutil` or `python3`.
+`scripts/board.sh`, a plain `sh` script that reads the file with `plutil`, `python3` or `jq`.
 Its `--mcp claude|codex[:<name>]` option reads the connected server's URL from the CLI's MCP
 config and prints only its origin, because `claude mcp get` (and `codex mcp get --json`) also
 print the API key. Its tests run with the others.

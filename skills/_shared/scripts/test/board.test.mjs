@@ -43,7 +43,10 @@ function repo(name, contents) {
 
 function writeBoardFile(root, contents) {
   mkdirSync(join(root, ".logbook"), { recursive: true });
-  const text = typeof contents === "string" ? contents : JSON.stringify(contents, null, 2) + "\n";
+  const text =
+    typeof contents === "string"
+      ? contents
+      : (JSON.stringify(contents, null, 2) + "\n").replace('"VERSION_1_0"', "1.0").replace('"VERSION_1E0"', "1e0");
   writeFileSync(join(root, ".logbook", "logbook.json"), text);
 }
 
@@ -185,9 +188,24 @@ describe("server check", () => {
     assert.deepEqual([r.board, r.source, r.server_check], ["flight", "env", "mismatch"]);
   });
 
-  test("a file with no server: used, unverified", () => {
-    const r = run({ cwd: repo("noserver", { version: 1, board: "logbook" }), args: ["--server", LOGBK] });
-    assert.deepEqual([r.board, r.source, r.server_check], ["logbook", "file", "unverified"]);
+  test("a file with no server is not used", () => {
+    for (const args of [["--server", LOGBK], []]) {
+      const r = run({ cwd: repo("noserver", { version: 1, board: "logbook" }), args });
+      assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-server"]);
+    }
+  });
+
+  test("effective ports: 443 and 80 when omitted, leading zeros ignored", () => {
+    const cases = [
+      ["http://localhost", "http://localhost:80/api/mcp", "match"],
+      ["https://logbk.dev", "https://www.logbk.dev:0443", "match"],
+      ["https://logbk.dev", "https://logbk.dev:80", "mismatch"],
+      ["https://logbk.dev", "http://logbk.dev", "mismatch"],
+    ];
+    for (const [file, conn, want] of cases) {
+      const r = run({ cwd: repo("ports", good("logbook", file)), args: ["--server", conn] });
+      assert.equal(r.server_check, want, `${file} vs ${conn}`);
+    }
   });
 });
 
@@ -206,6 +224,10 @@ for (const tool of ["jq", "plutil", "python3"]) {
       ["no board", { version: 1, server: LOGBK }, { source: "default", reason: "no-board" }],
       ["a numeric board", { ...good(), board: 5 }, { source: "default", reason: "no-board" }],
       ["a board that is not a slug", good("../x y"), { source: "default", reason: "bad-board" }],
+      ["version 1.0", { ...good(), version: "VERSION_1_0" }, { source: "default", reason: "unsupported-version" }],
+      ["version 1e0", { ...good(), version: "VERSION_1E0" }, { source: "default", reason: "unsupported-version" }],
+      ["version true", { ...good(), version: true }, { source: "default", reason: "unsupported-version" }],
+      ["an uppercase board", good("Personal-2"), { board: "personal-2", source: "file" }],
       ["a server elsewhere", good("logbook", "https://example.com"), { source: "default", reason: "server-mismatch" }],
     ];
     for (const [name, contents, want] of cases) {
@@ -225,10 +247,19 @@ test("no JSON reader at all: says so instead of guessing", () => {
 
 describe("hostile values", () => {
   test("slugs: no non-ASCII letters (whatever the locale), no . or ..", () => {
-    for (const board of ["café", ".", "..", "a/b", "a b", "$(touch x)"]) {
+    for (const board of ["café", ".", "..", "a/b", "a b", "$(touch x)", "a.b", "a_b", "-a", "x".repeat(65)]) {
       const r = run({ cwd: repo("slug", good(board)), env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } });
       assert.equal(r.reason, "bad-board", board);
       assert.equal(r.board, "", board);
+    }
+  });
+
+  test("a 64-character slug is fine; LOGBOOK_BOARD follows the same rule", () => {
+    assert.equal(run({ cwd: repo("long", good("a".repeat(64))) }).board, "a".repeat(64));
+    for (const bad of ["a.b", "a_b", "-a", "x".repeat(65)]) {
+      const r = run({ cwd: repo("envrule", good("logbook")), env: { LOGBOOK_BOARD: bad } });
+      assert.deepEqual([r.board, r.source], ["logbook", "file"], bad);
+      assert.ok(r.warnings.some((w) => w.includes("LOGBOOK_BOARD")), bad);
     }
   });
 
