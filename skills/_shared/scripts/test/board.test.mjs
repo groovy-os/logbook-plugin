@@ -5,7 +5,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -263,6 +263,108 @@ describe("structure edges, every reader", () => {
       });
     }
   }
+});
+
+// Where the file may be read from, as Flight Deck's LogbookRepoFile.escape(in:)
+// decides: .logbook must resolve to a folder inside the repo, and the file, when
+// it is a link, must resolve inside the repo too.
+describe("links and folders", () => {
+  const goodText = JSON.stringify(good()) + "\n";
+  // A repo whose name has spaces, for every case.
+  const spaced = (name) => {
+    const d = join(scratch, `${name} with spaces ${++n}`);
+    mkdirSync(d, { recursive: true });
+    git(d, "init", "-q", "-b", "main");
+    return d;
+  };
+  const outside = () => {
+    const d = join(scratch, `outside dir ${++n}`);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "logbook.json"), goodText);
+    return d;
+  };
+  const check = (root, want) => {
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, k);
+    return r;
+  };
+
+  test("a .logbook link to a folder outside the repo is refused", () => {
+    const root = spaced("dirlink");
+    symlinkSync(outside(), join(root, ".logbook"));
+    check(root, { source: "default", reason: "outside-repo", board: "" });
+  });
+
+  test("a logbook.json link to a file outside the repo is refused", () => {
+    const root = spaced("filelink");
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync(join(outside(), "logbook.json"), join(root, ".logbook", "logbook.json"));
+    check(root, { source: "default", reason: "outside-repo" });
+  });
+
+  test("a relative link that climbs out of the repo is refused", () => {
+    const root = spaced("climb");
+    const out = outside();
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync(join("..", "..", out.split("/").pop(), "logbook.json"), join(root, ".logbook", "logbook.json"));
+    check(root, { reason: "outside-repo" });
+  });
+
+  test("dangling links are refused, for the folder and for the file", () => {
+    const a = spaced("dangle-dir");
+    symlinkSync(join(scratch, "no such folder"), join(a, ".logbook"));
+    check(a, { source: "default", reason: "dangling-link" });
+    const b = spaced("dangle-file");
+    mkdirSync(join(b, ".logbook"));
+    symlinkSync("missing.json", join(b, ".logbook", "logbook.json"));
+    check(b, { source: "default", reason: "dangling-link" });
+  });
+
+  test("a link loop is refused", () => {
+    const root = spaced("loop");
+    mkdirSync(join(root, ".logbook"));
+    symlinkSync("b.json", join(root, ".logbook", "logbook.json"));
+    symlinkSync("logbook.json", join(root, ".logbook", "b.json"));
+    check(root, { source: "default", reason: "dangling-link" });
+  });
+
+  test(".logbook as a file is refused; logbook.json as a folder is invalid", () => {
+    const a = spaced("lbfile");
+    writeFileSync(join(a, ".logbook"), "not a folder\n");
+    check(a, { source: "default", reason: "not-a-folder" });
+    const b = spaced("jsondir");
+    mkdirSync(join(b, ".logbook", "logbook.json"), { recursive: true });
+    check(b, { source: "default", reason: "invalid-file" });
+  });
+
+  test("links that stay inside the repo are fine, folder and file", () => {
+    const a = spaced("inside-dir");
+    mkdirSync(join(a, "config", "lb"), { recursive: true });
+    writeFileSync(join(a, "config", "lb", "logbook.json"), goodText);
+    symlinkSync(join("config", "lb"), join(a, ".logbook"));
+    check(a, { source: "file", board: "logbook" });
+    const b = spaced("inside-file");
+    mkdirSync(join(b, ".logbook"));
+    writeFileSync(join(b, "shared board.json"), goodText);
+    symlinkSync(join("..", "shared board.json"), join(b, ".logbook", "logbook.json"));
+    check(b, { source: "file", board: "logbook" });
+  });
+
+  test("a plain file in a repo whose path has spaces is read", () => {
+    const root = spaced("plain");
+    writeBoardFile(root, good());
+    const sub = join(root, "a sub dir");
+    mkdirSync(sub);
+    check(sub, { source: "file", board: "logbook" });
+  });
+
+  test("a repo reached through a linked path is still inside itself", () => {
+    const root = spaced("real");
+    writeBoardFile(root, good());
+    const alias = join(scratch, `alias to repo ${++n}`);
+    symlinkSync(root, alias);
+    check(alias, { source: "file", board: "logbook" });
+  });
 });
 
 test("no JSON reader at all: says so instead of guessing", () => {

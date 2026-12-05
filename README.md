@@ -185,7 +185,8 @@ board, every command that reads or writes logs picks the board in this order:
    ```
    It is used only when `version` is the integer `1`, `board` (lowercased) matches
    `^[a-z0-9][a-z0-9-]{0,63}$`, and `server` is present and is the server you are
-   connected to (same scheme, host ignoring a leading `www.`, and port); otherwise the
+   connected to (same scheme, host ignoring a leading `www.`, and port), and neither
+   `.logbook` nor the file is a link that leads out of the repo; otherwise the
    command says why it is ignoring it. Flight Deck's reader and writer follow the same
    contract;
 4. the connection's default.

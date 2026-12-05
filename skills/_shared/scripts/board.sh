@@ -11,10 +11,11 @@
 #   board=<slug>          empty when nothing applies: use the connection's default
 #   source=env|file|default
 #   reason=<why>          only with source=default: not-a-repo, no-file,
+#                         outside-repo, dangling-link, not-a-folder,
 #                         no-json-tool, invalid-file, unsupported-version,
 #                         no-board, bad-board, no-server, bad-server,
 #                         server-mismatch
-#   file=<path>           when .logbook/logbook.json exists
+#   file=<path>           when .logbook/logbook.json exists and is read
 #   file_board=<slug>     the file's board, when it has a valid one
 #   file_server=<origin>  the file's server, reduced to its origin
 #   connected_server=<origin>  the connected server, when known
@@ -30,7 +31,8 @@
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
 # reader and writer implement too: read only at the git top; exactly one
 # top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); no trailing
-# commas; "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
+# commas; .logbook a folder and neither it nor the file a link that leads out
+# of the repo (a link that stays inside is fine); "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
 # (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with the
 # scheme, a port in 1-65535, no user, query, fragment or control characters, at
 # most 2048 characters. A UTF-8 byte order mark makes the file invalid. Servers
@@ -150,26 +152,77 @@ read_fields() {
   printf '%s\n' "$raw" | sed -n 2,3p
 }
 
-# Walks the file's top-level object (as Flight Deck's reader does) and prints
-# the number of "version" keys and the raw token of the first, or "bad" when
-# it isn't an object it can walk or holds a trailing comma. Not a full JSON
-# check: the readers do that.
+# scan_top FILE
+#
+# Walks the top level of the file's JSON object, the same walk as Flight Deck's
+# LogbookRepoFile.versionTokens (logbook-mac bca5aaa), and prints two lines:
+#
+#   <count>   how many top-level keys decode to "version" (0, 1, 2, ...)
+#   <token>   the raw text of the first one's value, exactly as written
+#             (1, 1.0, 1e0, "1", true, ...); empty when count is 0
+#
+# or the single line "bad" when the text is not something it can walk: not an
+# object at the top, an unterminated string, a missing ":" or ",", or a
+# trailing comma anywhere (before a "}" or "]", at any depth).
+#
+# Why it exists: the JSON readers (plutil, python3, jq) agree on values but not
+# on these. Every one keeps only the LAST of a duplicate key; jq and python3
+# turn 1e0 into 1 (and older jq 1.0 too); plutil takes a trailing comma. The
+# contract is about the text as written, so read_fields decides from this walk:
+# "bad" or a count above 1 is invalid-file, and the version counts only when
+# count is 1 and token is exactly 1.
+#
+# What it is NOT: a JSON validator. It only needs to be right on text that a
+# reader then accepts; read_raw still parses the file with a real reader, and
+# anything the reader refuses is invalid-file anyway. So it may stay lax where
+# laxness cannot change the answer: it does not check numbers, literals or
+# what sits inside nested values beyond skipping them correctly.
+#
+# How it walks (byte by byte, LC_ALL=C is exported, so non-ASCII bytes are
+# just bytes inside strings and never mistaken for structure):
+#   - trailing() first scans the whole text once, skipping strings, and fails
+#     on any "," whose next non-space byte is "}" or "]".
+#   - The main loop expects "{", then pairs of  string ":" value  separated by
+#     ",", ending in "}". Whitespace is the four JSON blanks only.
+#   - str() reads a string literal from its opening quote to the first quote
+#     not preceded by a backslash escape (a backslash always consumes the next
+#     byte, so \" and \\ are handled), leaving i just past the closing quote and
+#     its raw text, quotes included, in the global "raw".
+#   - decode() turns a key literal into its value so an escaped key counts:
+#     "version" is "version". It decodes \" \\ \/ and \uXXXX below 0x7f
+#     (printable ASCII); any other escape becomes "?", which can never be part
+#     of "version", so a key that needs it can never be counted by mistake.
+#   - skipval() steps over one value: a string via str(); an object or array
+#     by counting brackets, skipping strings so brackets inside them do not
+#     count; anything else (a number or literal) up to the next blank, ",",
+#     "}" or "]". The text it stepped over is the token.
+# Only depth 1 is ever looked at for keys: nested objects are skipped whole,
+# so {"m":{"version":1}} never counts as a version.
 scan_top() {
   awk '
+    # Read the whole file into s, keeping the newlines.
     { s = s $0 "\n" }
+
+    # Skip JSON whitespace at i.
     function ws() { while (i <= n && index(" \t\n\r", substr(s, i, 1)) > 0) i++ }
+
+    # A string literal starting at i (must be a quote). On success: i is just
+    # past the closing quote, raw holds the literal with its quotes, returns 1.
+    # Returns 0 when there is no quote at i or the string never closes.
     function str(   c, start) {
       if (substr(s, i, 1) != "\"") return 0
       start = i; i++
       while (i <= n) {
         c = substr(s, i, 1)
-        if (c == "\\") { i += 2; continue }
+        if (c == "\\") { i += 2; continue }   # an escape: skip it and the next byte
         if (c == "\"") break
         i++
       }
       if (i > n) return 0
       i++; raw = substr(s, start, i - start); return 1
     }
+
+    # Four hex digits to their character when printable ASCII, else "?".
     function hexchar(h,   v, k, d) {
       v = 0
       for (k = 1; k <= 4; k++) {
@@ -179,6 +232,9 @@ scan_top() {
       }
       return (v >= 32 && v < 127) ? sprintf("%c", v) : "?"
     }
+
+    # A key literal (quotes included) to its decoded text, enough to tell
+    # whether it is "version"; see the header for what becomes "?".
     function decode(r,   out, j, c, e) {
       r = substr(r, 2, length(r) - 2); out = ""
       for (j = 1; j <= length(r); j++) {
@@ -191,6 +247,8 @@ scan_top() {
       }
       return out
     }
+
+    # Step over one value starting at i. Returns 0 if it runs off the end.
     function skipval(   c, depth) {
       c = substr(s, i, 1)
       if (c == "\"") return str()
@@ -198,13 +256,14 @@ scan_top() {
         depth = 0
         while (i <= n) {
           c = substr(s, i, 1)
-          if (c == "\"") { if (!str()) return 0; continue }
+          if (c == "\"") { if (!str()) return 0; continue }   # brackets in strings do not count
           if (c == "{" || c == "[") depth++
           else if (c == "}" || c == "]") { depth--; if (depth == 0) { i++; return 1 } }
           i++
         }
         return 0
       }
+      # A number or literal: up to the next blank or structural byte.
       while (i <= n) {
         c = substr(s, i, 1)
         if (c == "," || c == "}" || c == "]" || index(" \t\n\r", c) > 0) break
@@ -212,6 +271,9 @@ scan_top() {
       }
       return 1
     }
+
+    # 1 when a "," is followed (after blanks) by "}" or "]" anywhere outside a
+    # string, or a string never closes; else 0.
     function trailing(   c, j) {
       i = 1
       while (i <= n) {
@@ -227,23 +289,24 @@ scan_top() {
       }
       return 0
     }
+
     END {
       n = length(s)
       if (trailing()) { print "bad"; exit }
       i = 1; ws()
-      if (substr(s, i, 1) != "{") { print "bad"; exit }
+      if (substr(s, i, 1) != "{") { print "bad"; exit }   # the top must be an object
       i++; count = 0; tok = ""; ws()
-      if (substr(s, i, 1) == "}") { print 0; print ""; exit }
+      if (substr(s, i, 1) == "}") { print 0; print ""; exit }   # {} has no version
       while (1) {
-        ws(); if (!str()) { print "bad"; exit }
+        ws(); if (!str()) { print "bad"; exit }   # a key
         key = decode(raw)
         ws(); if (substr(s, i, 1) != ":") { print "bad"; exit }
         i++; ws(); start = i
-        if (!skipval()) { print "bad"; exit }
+        if (!skipval()) { print "bad"; exit }   # its value
         if (key == "version") { count++; if (count == 1) tok = substr(s, start, i - start) }
         ws(); c = substr(s, i, 1)
-        if (c == ",") { i++; continue }
-        if (c == "}") break
+        if (c == ",") { i++; continue }   # another pair
+        if (c == "}") break               # the end of the top object
         print "bad"; exit
       }
       print count; print tok
@@ -303,6 +366,58 @@ for k in ("board", "server"):
   esac
 }
 
+# The physical path of an existing path, following every link, without
+# realpath (older macOS has none): readlink for each link hop (readlink with no
+# option is on macOS, GNU and busybox), then cd -P / pwd -P for the folder.
+# Fails for a dangling link, a loop (40 hops), or anything it can't enter.
+real_path() {
+  p=$1
+  hops=0
+  while [ -L "$p" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    t=$(readlink -- "$p") || return 1
+    case "$t" in
+      /*) p=$t ;;
+      *) p=$(dirname -- "$p")/$t ;;
+    esac
+  done
+  [ -e "$p" ] || return 1
+  if [ -d "$p" ]; then
+    (cd -P -- "$p" 2>/dev/null && pwd -P)
+  else
+    d=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd -P) || return 1
+    printf '%s/%s\n' "$d" "$(basename -- "$p")"
+  fi
+}
+
+# True when physical path $1 is the repo's top ($real_root) or inside it.
+inside_repo() {
+  [ "$1" = "$real_root" ] && return 0
+  case "$1" in
+    "$real_root"/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Why .logbook/logbook.json under the git top $1 can't be used, as a reason
+# word, or nothing when it may be read (or doesn't exist). Mirrors Flight
+# Deck's LogbookRepoFile.escape(in:): .logbook must resolve to a folder inside
+# the repo, and the file, when it is a link, must resolve inside the repo too.
+location_problem() {
+  folder="$1/.logbook"
+  [ -e "$folder" ] || [ -L "$folder" ] || return 0
+  real_root=$(cd -P -- "$1" 2>/dev/null && pwd -P) || { echo outside-repo; return 0; }
+  if ! real_folder=$(real_path "$folder"); then echo dangling-link; return 0; fi
+  if ! inside_repo "$real_folder"; then echo outside-repo; return 0; fi
+  if [ ! -d "$real_folder" ]; then echo not-a-folder; return 0; fi
+  if [ -L "$folder/logbook.json" ]; then
+    if ! real_file=$(real_path "$folder/logbook.json"); then echo dangling-link; return 0; fi
+    if ! inside_repo "$real_file"; then echo outside-repo; return 0; fi
+  fi
+  return 0
+}
+
 # The connected server, as an origin.
 connected=""
 if [ -n "$server_arg" ]; then
@@ -337,10 +452,16 @@ fi
 file_reason=""
 file="" file_board="" file_origin="" server_check=""
 root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=""
+where=""
+[ -n "$root" ] && where=$(location_problem "$root")
 if [ -z "$root" ]; then
   file_reason=not-a-repo
-elif [ ! -f "$root/.logbook/logbook.json" ]; then
+elif [ -n "$where" ]; then
+  file_reason=$where
+elif [ ! -e "$root/.logbook/logbook.json" ]; then
   file_reason=no-file
+elif [ ! -f "$root/.logbook/logbook.json" ]; then
+  file_reason=invalid-file
 else
   file="$root/.logbook/logbook.json"
   fields=$(read_fields "$file")

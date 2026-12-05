@@ -31,7 +31,9 @@ The first answer that applies wins:
    exactly one `version` key, the JSON integer `1` (not `1.0`, `1e0` or `"1"`), and no
    trailing commas; `board`, lowercased,
    matches `^[a-z0-9][a-z0-9-]{0,63}$`; `server` is present, a plain `http(s)` URL, and
-   the server you are connected to.
+   the server you are connected to; and `.logbook` is a folder, with neither it nor the
+   file a link that leads out of the repo (`outside-repo`, `dangling-link`,
+   `not-a-folder`).
 4. **The connection's default** (no `board` argument).
 
 `board: "personal"` (named, in the variable, or in the file) means the personal board.
