@@ -34,9 +34,11 @@ Drop those into the template's Problem + Context + Test plan sections. A bug cap
 
 ## Process
 
-1. **Check for an existing item FIRST (deduplicate before you write).** This is the highest-leverage step in the auto-trigger path — the same failure recurs across runs and across sessions, and a backlog full of duplicate "X is broken" items is worse than useless. Before authoring anything, search the logbook by the issue's distinctive signature — the module name, the endpoint, the error/symptom, a logbook ref if one is mentioned. Use `pull_items(search: "...")` and/or `list_backlog` (filter by `label` and `status`); search **open AND recently-closed** items, not just the open backlog. Then decide:
-   - **Open duplicate exists** → do NOT create a second item. If you have new context (a fresh repro, a second affected surface, a clearer trace), `add_note` it onto the existing item and stop. Tell the user you found and enriched LOG-NNN instead of filing a dup.
-   - **Closed/done item covers it, but the bug is back** → this is a regression. Create a new item, but link it to the old one with `link_items` (and reference the ref in Context) and say "regression of LOG-NNN" — a reopened-bug history is signal, a silent re-file is noise.
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**. Dedup, labels and filing all happen on that board.
+
+1. **Check for an existing item FIRST (deduplicate before you write).** This is the highest-leverage step in the auto-trigger path — the same failure recurs across runs and across sessions, and a backlog full of duplicate "X is broken" items is worse than useless. Before authoring anything, search the logbook by the issue's distinctive signature — the module name, the endpoint, the error/symptom, a logbook ref if one is mentioned. Use `list_backlog(search: "...")` (filter by `label` and `status`) and/or `pull_items(search: "...")`, which reaches only the connection's board; search **open AND recently-closed** items, not just the open backlog. Then decide:
+   - **Open duplicate exists** → do NOT create a second item. If you have new context (a fresh repro, a second affected surface, a clearer trace), `add_note` it onto the existing item and stop (on another board: put the context in your reply as a write not made). Tell the user you found and enriched LOG-NNN instead of filing a dup.
+   - **Closed/done item covers it, but the bug is back** → this is a regression. Create a new item, but link it to the old one with `link_items` (and reference the ref in Context; on another board, skip the link and let that ref carry it) and say "regression of LOG-NNN" — a reopened-bug history is signal, a silent re-file is noise.
    - **Near-miss (related but distinct)** → file it, but cross-reference the related item in Context so the connection isn't lost.
    - **Genuinely new** → proceed.
    When filing a batch with `create_items`, dedup each entry against the backlog and against the others in the same batch.
@@ -59,6 +61,7 @@ Drop those into the template's Problem + Context + Test plan sections. A bug cap
 
    ```
    create_item(
+     board: "acme-app",
      title: "404 on cross-account subject lookup",
      summary: "Return 404 instead of 403 when a subject id belongs to another account",
      size: "S",
@@ -70,7 +73,7 @@ Drop those into the template's Problem + Context + Test plan sections. A bug cap
    )
    ```
 
-   Where the server takes it, the same call also carries `overview: "<the derived overview, markdown>"` — its **Done when** list is those two `tasks` strings, unchanged.
+   `board` is the one you resolved; leave it out only when you fell back to the connection's default. Where the server takes it, the same call also carries `overview: "<the derived overview, markdown>"` — its **Done when** list is those two `tasks` strings, unchanged.
 
    **Telling the person what you filed** is what it has always been — the ref, the title, and whatever else you report today. When an overview was written, show it first, as written, and then the rest. When none was written, the message is unchanged.
 6. **Set `assignee_emails` only when the owner is obvious.** Use `list_team` if you need to resolve a name to an email. Most items going through the gauntlet are unassigned until an agent claims them.

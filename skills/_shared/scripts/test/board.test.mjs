@@ -1,0 +1,429 @@
+// board.sh: which board a repo's work goes to. Real git repos in a temp
+// directory; the environment is built from scratch so a LOGBOOK_BOARD in the
+// shell running the tests never leaks in.
+
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync, execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, chmodSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, "..", "board.sh");
+const LOGBK = "https://www.logbk.dev";
+
+let scratch;
+before(() => {
+  scratch = mkdtempSync(join(tmpdir(), "logbook-board-test-"));
+});
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+let n = 0;
+function dir(name) {
+  const d = join(scratch, `${name}-${++n}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+}
+
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+
+function repo(name, contents) {
+  const d = dir(name);
+  git(d, "init", "-q", "-b", "main");
+  if (contents !== undefined) writeBoardFile(d, contents);
+  return d;
+}
+
+function writeBoardFile(root, contents) {
+  mkdirSync(join(root, ".logbook"), { recursive: true });
+  const text =
+    typeof contents === "string"
+      ? contents
+      : (JSON.stringify(contents, null, 2) + "\n").replace('"VERSION_1_0"', "1.0").replace('"VERSION_1E0"', "1e0");
+  writeFileSync(join(root, ".logbook", "logbook.json"), text);
+}
+
+// Runs board.sh and parses its key=value lines. `warning` collects into a list.
+function run({ cwd, args = [], env = {} } = {}) {
+  const r = spawnSync("sh", [SCRIPT, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: scratch, ...env },
+  });
+  const out = { code: r.status, warnings: [], stderr: r.stderr };
+  for (const line of r.stdout.split("\n").filter(Boolean)) {
+    const i = line.indexOf("=");
+    const [k, v] = [line.slice(0, i), line.slice(i + 1)];
+    if (k === "warning") out.warnings.push(v);
+    else out[k] = v;
+  }
+  return out;
+}
+
+const good = (board = "logbook", server = LOGBK) => ({ version: 1, board, server });
+
+describe("precedence", () => {
+  test("outside a git repo, with nothing set: the connection's default", () => {
+    const r = run({ cwd: dir("plain") });
+    assert.equal(r.code, 0);
+    assert.equal(r.board, "");
+    assert.equal(r.source, "default");
+    assert.equal(r.reason, "not-a-repo");
+  });
+
+  test("a repo without the file: the connection's default", () => {
+    const r = run({ cwd: repo("nofile") });
+    assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-file"]);
+    assert.equal(r.file, undefined);
+  });
+
+  test("the file's board, read from the repo root even in a subdirectory", () => {
+    const root = repo("withfile", good());
+    const sub = join(root, "a", "b");
+    mkdirSync(sub, { recursive: true });
+    const r = run({ cwd: sub, args: ["--server", `${LOGBK}/api/mcp`] });
+    assert.deepEqual([r.board, r.source, r.server_check], ["logbook", "file", "match"]);
+    assert.ok(r.file.endsWith(join(".logbook", "logbook.json")));
+    assert.equal(r.reason, undefined);
+  });
+
+  test("--dir points at the repo instead of the working directory", () => {
+    const root = repo("bydir", good("acme"));
+    const r = run({ cwd: dir("elsewhere"), args: ["--dir", root] });
+    assert.deepEqual([r.board, r.source], ["acme", "file"]);
+  });
+
+  test("LOGBOOK_BOARD with no file", () => {
+    const r = run({ cwd: repo("envonly"), env: { LOGBOOK_BOARD: "flight" } });
+    assert.deepEqual([r.board, r.source, r.reason], ["flight", "env", undefined]);
+  });
+
+  test("LOGBOOK_BOARD outranks the file, and says so when they differ", () => {
+    const r = run({ cwd: repo("envwins", good("logbook")), env: { LOGBOOK_BOARD: "flight" } });
+    assert.deepEqual([r.board, r.source, r.file_board], ["flight", "env", "logbook"]);
+    assert.ok(r.warnings.some((w) => w.includes("overrides")), r.warnings.join("; "));
+  });
+
+  test("LOGBOOK_BOARD equal to the file's board: no override warning", () => {
+    const r = run({ cwd: repo("envsame", good("logbook")), env: { LOGBOOK_BOARD: "logbook" } });
+    assert.equal(r.source, "env");
+    assert.ok(!r.warnings.some((w) => w.includes("overrides")));
+  });
+
+  test("an empty LOGBOOK_BOARD counts as unset", () => {
+    const r = run({ cwd: repo("envempty", good("logbook")), env: { LOGBOOK_BOARD: "" } });
+    assert.deepEqual([r.board, r.source], ["logbook", "file"]);
+  });
+
+  test("a LOGBOOK_BOARD that is not a slug is ignored with a warning; the file applies", () => {
+    const r = run({ cwd: repo("envbad", good("logbook")), env: { LOGBOOK_BOARD: "a b; rm -rf" } });
+    assert.deepEqual([r.board, r.source], ["logbook", "file"]);
+    assert.ok(r.warnings.some((w) => w.includes("LOGBOOK_BOARD")));
+  });
+
+  test('"personal" is a board like any other', () => {
+    const r = run({ cwd: repo("personal", good("personal")) });
+    assert.deepEqual([r.board, r.source], ["personal", "file"]);
+  });
+
+  test("a worktree reads its own checkout's file, not the main checkout's", () => {
+    const main = repo("wt-main", good("main-board"));
+    git(main, "add", ".logbook/logbook.json");
+    git(main, "commit", "-q", "-m", "board");
+    const wt = join(scratch, `wt-tree-${++n}`);
+    git(main, "worktree", "add", "-q", "-b", "other", wt);
+    writeBoardFile(wt, good("worktree-board"));
+    assert.equal(run({ cwd: wt }).board, "worktree-board");
+    assert.equal(run({ cwd: main }).board, "main-board");
+  });
+
+  test("bad arguments exit 2", () => {
+    assert.equal(run({ cwd: scratch, args: ["--nope"] }).code, 2);
+    assert.equal(run({ cwd: scratch, args: ["--server"] }).code, 2);
+  });
+});
+
+describe("server check", () => {
+  test("no --server: the file's board is used, unverified, with a warning", () => {
+    const r = run({ cwd: repo("unverified", good()) });
+    assert.deepEqual([r.board, r.source, r.server_check], ["logbook", "file", "unverified"]);
+    assert.ok(r.warnings.some((w) => w.includes("not checked")));
+  });
+
+  test("origins compare without case, path, default port or a leading www.", () => {
+    const root = repo("origin", good("logbook", "https://logbk.dev"));
+    for (const s of ["HTTPS://WWW.LOGBK.DEV:443/api/mcp", "https://www.logbk.dev/api/mcp/logbook", "https://logbk.dev:00443"]) {
+      const r = run({ cwd: root, args: ["--server", s] });
+      assert.equal(r.server_check, "match", s);
+      assert.equal(r.source, "file", s);
+    }
+  });
+
+  test("a different server: the file's board is not used, and the reason is given", () => {
+    const r = run({ cwd: repo("mismatch", good()), args: ["--server", "http://localhost:3000/api/mcp"] });
+    assert.deepEqual([r.board, r.source, r.reason, r.server_check], ["", "default", "server-mismatch", "mismatch"]);
+    assert.equal(r.file_board, "logbook");
+    assert.equal(r.file_server, "https://logbk.dev");
+    assert.equal(r.connected_server, "http://localhost:3000");
+  });
+
+  test("a different port is a different server", () => {
+    const r = run({ cwd: repo("port", good("logbook", "http://localhost:3000")), args: ["--server", "http://localhost:3001"] });
+    assert.equal(r.reason, "server-mismatch");
+  });
+
+  test("LOGBOOK_BOARD still applies when the file's server does not match", () => {
+    const r = run({
+      cwd: repo("envmismatch", good()),
+      args: ["--server", "http://localhost:3000"],
+      env: { LOGBOOK_BOARD: "flight" },
+    });
+    assert.deepEqual([r.board, r.source, r.server_check], ["flight", "env", "mismatch"]);
+  });
+
+  test("a file with no server is not used", () => {
+    for (const args of [["--server", LOGBK], []]) {
+      const r = run({ cwd: repo("noserver", { version: 1, board: "logbook" }), args });
+      assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-server"]);
+    }
+  });
+
+  test("effective ports: 443 and 80 when omitted, leading zeros ignored", () => {
+    const cases = [
+      ["http://localhost", "http://localhost:80/api/mcp", "match"],
+      ["https://logbk.dev", "https://www.logbk.dev:0443", "match"],
+      ["https://logbk.dev", "https://logbk.dev:80", "mismatch"],
+      ["https://logbk.dev", "http://logbk.dev", "mismatch"],
+    ];
+    for (const [file, conn, want] of cases) {
+      const r = run({ cwd: repo("ports", good("logbook", file)), args: ["--server", conn] });
+      assert.equal(r.server_check, want, `${file} vs ${conn}`);
+    }
+  });
+});
+
+// Each reader on its own, where the machine has it (plutil is macOS only).
+const has = (tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
+for (const tool of ["jq", "plutil", "python3"]) {
+  describe(`reading the file with ${tool}`, { skip: has(tool) ? false : `${tool} not installed` }, () => {
+    const env = { LOGBOOK_JSON_TOOL: tool };
+    const cases = [
+      ["a good file", good("logbook"), { board: "logbook", source: "file", server_check: "match" }],
+      ["not JSON", "{bad", { source: "default", reason: "invalid-file" }],
+      ["not an object", "[1]", { source: "default", reason: "invalid-file" }],
+      ["version 2", { ...good(), version: 2 }, { source: "default", reason: "unsupported-version" }],
+      ["version as a string", { ...good(), version: "1" }, { source: "default", reason: "unsupported-version" }],
+      ["no version", { board: "logbook", server: LOGBK }, { source: "default", reason: "unsupported-version" }],
+      ["no board", { version: 1, server: LOGBK }, { source: "default", reason: "no-board" }],
+      ["a numeric board", { ...good(), board: 5 }, { source: "default", reason: "no-board" }],
+      ["a board that is not a slug", good("../x y"), { source: "default", reason: "bad-board" }],
+      ["version 1.0", { ...good(), version: "VERSION_1_0" }, { source: "default", reason: "unsupported-version" }],
+      ["version 1e0", { ...good(), version: "VERSION_1E0" }, { source: "default", reason: "unsupported-version" }],
+      ["version true", { ...good(), version: true }, { source: "default", reason: "unsupported-version" }],
+      ["an uppercase board", good("Personal-2"), { board: "personal-2", source: "file" }],
+      ["a server elsewhere", good("logbook", "https://example.com"), { source: "default", reason: "server-mismatch" }],
+    ];
+    for (const [name, contents, want] of cases) {
+      test(name, () => {
+        const r = run({ cwd: repo(`${tool}-case`, contents), args: ["--server", LOGBK], env });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+        if (want.source === "default") assert.equal(r.board, "");
+      });
+    }
+  });
+}
+
+test("no JSON reader at all: says so instead of guessing", () => {
+  const r = run({ cwd: repo("notool", good()), env: { LOGBOOK_JSON_TOOL: "none" } });
+  assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-json-tool"]);
+});
+
+describe("hostile values", () => {
+  test("slugs: no non-ASCII letters (whatever the locale), no . or ..", () => {
+    for (const board of ["café", ".", "..", "a/b", "a b", "$(touch x)", "a.b", "a_b", "-a", "x".repeat(65)]) {
+      const r = run({ cwd: repo("slug", good(board)), env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } });
+      assert.equal(r.reason, "bad-board", board);
+      assert.equal(r.board, "", board);
+    }
+  });
+
+  test("a 64-character slug is fine; LOGBOOK_BOARD follows the same rule", () => {
+    assert.equal(run({ cwd: repo("long", good("a".repeat(64))) }).board, "a".repeat(64));
+    for (const bad of ["a.b", "a_b", "-a", "x".repeat(65)]) {
+      const r = run({ cwd: repo("envrule", good("logbook")), env: { LOGBOOK_BOARD: bad } });
+      assert.deepEqual([r.board, r.source], ["logbook", "file"], bad);
+      assert.ok(r.warnings.some((w) => w.includes("LOGBOOK_BOARD")), bad);
+    }
+  });
+
+  test("slugs are lowercased, from the file and from LOGBOOK_BOARD", () => {
+    assert.equal(run({ cwd: repo("upper", good("Logbook")) }).board, "logbook");
+    assert.equal(run({ cwd: repo("upperenv"), env: { LOGBOOK_BOARD: "Personal-2" } }).board, "personal-2");
+  });
+
+  test("a file server with a user part, query or fragment is refused, not matched", () => {
+    for (const server of [
+      "https://evil.com?x@www.logbk.dev",
+      "https://evil.com#@logbk.dev",
+      "https://user@www.logbk.dev",
+      "https://www.logbk.dev/?x=1",
+      "ftp://www.logbk.dev",
+      "logbk.dev",
+      "www.logbk.dev/api/mcp",
+      "https://logbk.dev:0",
+      "https://logbk.dev:65536",
+      "https://logbk.dev:99999",
+    ]) {
+      const r = run({ cwd: repo("hostile", good("logbook", server)), args: ["--server", LOGBK] });
+      assert.equal(r.source, "default", server);
+      assert.equal(r.reason, "bad-server", server);
+      assert.equal(r.server_check, "invalid", server);
+      assert.equal(r.file_server, undefined, server);
+    }
+  });
+
+  test("control characters and very long servers never reach the output", () => {
+    for (const server of ["https://www.logbk.dev\u001b[2J", "https://" + "a".repeat(3000) + ".dev"]) {
+      const root = repo("ctrl", good("logbook", server));
+      const raw = spawnSync("sh", [SCRIPT, "--server", LOGBK], { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: scratch } }).stdout;
+      assert.ok(!raw.includes("\u001b"), "escape leaked");
+      assert.ok(raw.length < 1000, "long value echoed");
+      assert.match(raw, /reason=bad-server/);
+    }
+  });
+
+  test("port 65535 is fine; a scheme-less --server is not used", () => {
+    const r = run({ cwd: repo("maxport", good("logbook", "http://localhost:65535")), args: ["--server", "http://localhost:65535/api/mcp"] });
+    assert.equal(r.server_check, "match");
+    const s = run({ cwd: repo("noscheme", good()), args: ["--server", "www.logbk.dev"] });
+    assert.deepEqual([s.server_check, s.connected_server], ["unverified", undefined]);
+  });
+
+  test("a UTF-8 byte order mark makes the file invalid for every reader", () => {
+    const text = "\ufeff" + JSON.stringify(good()) + "\n";
+    for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+      const r = run({ cwd: repo("bom", text), env: { LOGBOOK_JSON_TOOL: tool } });
+      assert.equal(r.reason, "invalid-file", tool);
+    }
+  });
+
+  test("a --server that is not a plain URL is not used, with a warning", () => {
+    const r = run({ cwd: repo("badarg", good()), args: ["--server", "https://evil.com?x@www.logbk.dev"] });
+    assert.deepEqual([r.source, r.server_check, r.connected_server], ["file", "unverified", undefined]);
+    assert.ok(r.warnings.some((w) => w.includes("--server")));
+  });
+
+  test("an XML plist named logbook.json is refused by every reader", () => {
+    const plist = '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>version</key><integer>1</integer><key>board</key><string>plist</string></dict></plist>\n';
+    for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+      const r = run({ cwd: repo("plist", plist), env: { LOGBOOK_JSON_TOOL: tool } });
+      assert.equal(r.reason, "invalid-file", tool);
+    }
+  });
+});
+
+// --mcp reads the URL from the CLI's MCP config. Fake CLIs print what the real
+// ones do, key included; nothing but the origin may come out.
+describe("--mcp", () => {
+  const SECRET = "lgbk_SHOULD_NEVER_APPEAR";
+  function fakeBin(name, body) {
+    const bin = dir("bin");
+    const f = join(bin, name);
+    writeFileSync(f, `#!/bin/sh\n${body}\n`);
+    chmodSync(f, 0o755);
+    return bin;
+  }
+  const claudeOut = (url) =>
+    `cat <<'OUT'\nlogbook:\n  Scope: User config\n  Status: connected\n  Type: http\n  URL: ${url}\n  Headers:\n    Authorization: Bearer ${SECRET}\nOUT`;
+  const codexOut = (url) =>
+    `cat <<'OUT'\nlogbook\n  enabled: true\n  transport: streamable_http\n  url: ${url}\n  http_headers: Authorization=${SECRET}\nOUT`;
+  function runWith(bin, args, contents = good()) {
+    const root = repo("mcp", contents);
+    const r = spawnSync("sh", [SCRIPT, ...args], {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: scratch },
+    });
+    assert.ok(!r.stdout.includes(SECRET) && !r.stderr.includes(SECRET), "the key leaked");
+    return run({ cwd: root, args, env: { PATH: `${bin}:${process.env.PATH}` } });
+  }
+
+  test("claude: the URL line only, as an origin", () => {
+    const r = runWith(fakeBin("claude", claudeOut(`${LOGBK}/api/mcp`)), ["--mcp", "claude"]);
+    assert.deepEqual([r.source, r.server_check, r.connected_server], ["file", "match", "https://logbk.dev"]);
+  });
+
+  test("codex, with a server name", () => {
+    const bin = fakeBin("codex", `[ "$3" = "lb" ] || exit 1\n${codexOut("http://localhost:3000/api/mcp")}`);
+    const r = runWith(bin, ["--mcp", "codex:lb"]);
+    assert.deepEqual([r.source, r.reason, r.connected_server], ["default", "server-mismatch", "http://localhost:3000"]);
+  });
+
+  test("a key inside the URL itself is refused, not printed", () => {
+    const r = runWith(fakeBin("claude", claudeOut(`https://x:${SECRET}@www.logbk.dev/api/mcp`)), ["--mcp", "claude"]);
+    assert.equal(r.server_check, "unverified");
+    assert.ok(r.warnings.some((w) => w.includes("not a plain")));
+  });
+
+  test("no such server, or no CLI: unverified, with a warning", () => {
+    const r = runWith(fakeBin("claude", "echo 'No MCP server named logbook' >&2; exit 1"), ["--mcp", "claude"]);
+    assert.deepEqual([r.source, r.server_check], ["file", "unverified"]);
+    assert.ok(r.warnings.some((w) => w.includes("no URL")));
+    const none = run({ cwd: repo("nocli", good()), args: ["--mcp", "codex"], env: { PATH: "/usr/bin:/bin" } });
+    assert.equal(none.server_check, "unverified");
+  });
+
+  test("sh -x never traces a key carried in the URL", () => {
+    const bin = fakeBin("claude", claudeOut(`https://www.logbk.dev/api/mcp?key=${SECRET}`));
+    const root = repo("xtrace", good());
+    for (const shell of [["sh", "-x"], ["sh"]]) {
+      const r = spawnSync(shell[0], [...shell.slice(1), SCRIPT, "--mcp", "claude"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: scratch, SHELLOPTS: "xtrace" },
+      });
+      assert.ok(!r.stdout.includes(SECRET) && !r.stderr.includes(SECRET), `${shell.join(" ")} leaked the key`);
+    }
+  });
+
+  test("bad --mcp arguments exit 2", () => {
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "cursor"] }).code, 2);
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "claude:"] }).code, 2);
+    assert.equal(run({ cwd: scratch, args: ["--mcp", "claude", "--server", LOGBK] }).code, 2);
+  });
+});
+
+// The docs must never tell an agent to run an MCP config command, or read an
+// MCP config file, whose output carries the key: any line that names one must
+// say "never". "mcp" and "get" split across a line break count too.
+test("no doc tells an agent to read MCP config itself", () => {
+  const skills = join(HERE, "..", "..", "..");
+  const files = [join(skills, "..", "README.md")];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".md")) files.push(p);
+    }
+  };
+  walk(skills);
+  const offenders = [];
+  const risky = /mcp\s+(get|list)\b|\.claude\.json|config\.toml/i;
+  for (const f of files) {
+    const lines = readFileSync(f, "utf8").split("\n");
+    lines.forEach((line, i) => {
+      const joined = i + 1 < lines.length ? `${line} ${lines[i + 1]}` : line;
+      const splitHere = /mcp\s*$/i.test(line) && /^\W*(get|list)\b/i.test(lines[i + 1] ?? "");
+      if ((risky.test(line) || splitHere) && !/never/i.test(splitHere ? joined : line)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(offenders, []);
+  assert.match(readFileSync(join(HERE, "..", "..", "board.md"), "utf8"), /--mcp/);
+});

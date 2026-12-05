@@ -26,6 +26,8 @@ Learned from an un-planned 30-PR batch that took a full extra session to untangl
 
 ## Step 0 — Discover the repo (once, cheap)
 
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, announce it once, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**.
+
 ```bash
 # Base branch — what these PRs target
 git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||'
@@ -55,7 +57,7 @@ Identify the tool from what you find and learn its chaining convention before ed
 
 ## Step 1 — Build the conflict map
 
-Gather the READY PRs — from the run, from `gh pr list --state open --json number,title,headRefName`, or from the `links` already carried on the logbook items (`pull_items` on the batch's refs returns them). **There is no logbook tool that lists pull requests**; PR state comes from `gh` or from those links.
+Gather the READY PRs — from the run, from `gh pr list --state open --json number,title,headRefName`, or from the `links` already carried on the logbook items (`pull_items` on the batch's refs returns them; on a board that isn't the connection's, `pull_item(board, ref)` per ref, never `pull_items`: see `../_shared/board.md`). **There is no logbook tool that lists pull requests**; PR state comes from `gh` or from those links.
 
 ```bash
 gh pr diff <pr> --name-only        # the files it changes
@@ -85,7 +87,7 @@ gh run view --job <failing-job-id> --log | grep -iE 'FAILED|assert|Error' | head
 
 Cross the failing test files against the PR's changed files:
 
-- **Failure is IN the diff's files (or the module it touches)** → a *real* break. The PR is **not merge-ready** — do not order it. Route it back to a build/fix pass (`logbook:build`), `add_note` what failed, and exclude it from this merge run. Faking it green wastes a CI cycle and lands a bug.
+- **Failure is IN the diff's files (or the module it touches)** → a *real* break. The PR is **not merge-ready** — do not order it. Route it back to a build/fix pass (`logbook:build`), `add_note` what failed (on another board: list it under **Writes not made** instead), and exclude it from this merge run. Faking it green wastes a CI cycle and lands a bug.
 - **Failure is in UNRELATED files** (end-to-end suites the PR never touches, a different module) → usually a **harness flake**, not the diff. The classic signature is shared-fixture or seed collision under parallel test sharding: a unique-constraint violation on a seeded row, surfacing downstream as a "not found" error because the row was never created. **Confirm** it is a flake by running the named test files *alone*, serially, with no sharding, using the Step 0 test command; if they pass, the parallel collision was the cause. Then proceed — the base-branch merge in Step 3 retriggers CI, and that **fresh run is the arbiter** (lesson #5). Don't block on a stale flake.
 - **Checks merely PENDING (nothing failed yet)** → not a signal. Let them finish (`gh pr checks <pr> --watch`) before ordering.
 
@@ -141,7 +143,7 @@ git merge origin/<base> --no-edit         # 3-way; auto-resolves additive hunks
 ## Step 4 — Verify & report
 - The base branch has a **single migration head** (linear chain) — verified with the tool, not a regex.
 - Report what merged, in what order, which conflicts were semantic (and how they were combined), the UNSTABLE verdicts from Step 1.5, and anything left open (bounced or deferred PRs). Report everything deferred — no silent drops.
-- **Closing the logbook items:** if the plugin's `webhookWired` setting is true, don't touch them — the merge webhook crosses them off and writes the resolution stub. If it is false, the merge would otherwise never be recorded, so `update_items` the merged batch to `done` with a resolution citing the PR number and merge commit.
+- **Closing the logbook items:** if the plugin's `webhookWired` setting is true, don't touch them — the merge webhook crosses them off and writes the resolution stub. If it is false, the merge would otherwise never be recorded, so `update_items` the merged batch to `done` with a resolution citing the PR number and merge commit. Check the board first, as `../_shared/board.md` (from this skill's directory) says: `update_items` reaches only the connection's board, so if the logs are on another one, list the closes and resolutions in your report instead.
 
 ## Anti-patterns (don't)
 - ❌ Re-point every migration's predecessor upfront, then merge → red CI on branches whose predecessors aren't on the base branch yet.

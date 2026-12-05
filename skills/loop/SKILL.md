@@ -22,9 +22,9 @@ You are running a batch. If you pull every item's full payload into *your* conte
 
 The pattern, in order:
 
-1. **`backlog_stats` for shape.** Counts by status/label/priority. Cheap. This tells you what the batch even looks like before you name a single ref.
+1. **`backlog_stats` for shape** (on another board: `list_backlog(board, verbosity: "refs")` and count). Counts by status/label/priority. Cheap. This tells you what the batch even looks like before you name a single ref.
 2. **`list_backlog` for scope.** Index rows (ref, title, status, priority, labels, size) — enough to select, rank, and cap. Select the target set from index rows, not from full items.
-3. **Dispatch subagents that call `pull_items` in THEIR context** and return *structured findings* — a compact table, not the payloads. The triage pass (Step 1.6), each build, and each review all read their own items. Their token cost dies with them.
+3. **Dispatch subagents that call `pull_items` in THEIR context** (on another board: `pull_item(board, ref)` per ref; every brief carries the hard rule from `../_shared/board.md` word for word) and return *structured findings* — a compact table, not the payloads. The triage pass (Step 1.6), each build, and each review all read their own items. Their token cost dies with them.
 4. **Expand one item yourself only when a decision genuinely turns on something the index lacks** — a single `pull_item` / `get_document` when you must adjudicate a tier or a fusion call. One item, not the batch.
 
 **Single-writer rule.** Only the orchestrator writes to logbook. Triage, review, and planning subagents are **read-only against logbook** — they return findings as text and *you* record them (`update_item`, `add_note`, `create_item`). The one sanctioned exception is `logbook:build`, which owns the item it was dispatched for while it holds it (its own `complete_task` / `add_links` / `add_note` / `status=stuck`). Everything else routes through you. Two agents writing the same item is how progress bars start lying.
@@ -39,6 +39,7 @@ Nothing below is allowed to assume a stack. Resolve, in this order, and report w
 - **Test + lint/format/type commands** — the plugin's `testCommand` config if set; otherwise detect from the repo's manifest or CI config, in this order: `package.json` `scripts.test`/`lint`/`typecheck`, `Makefile` targets, `pyproject.toml` / `noxfile.py` / `tox.ini`, `Cargo.toml`, `go.mod`, then the checks actually run by `.github/workflows/*.yml` (the CI file is the most honest source — it is the gate that must pass). Record the *scoped* form too (how to run one module/package's tests), since the inner loop uses it.
 - **Whether a merge webhook is wired** — the plugin's `webhookWired` config. This decides who closes items (Step 3.5). Do not guess it from the presence of a PR link.
 - **Collision hotspots** — see Step 1.6; derived from history, never hardcoded.
+- **The board** — as `../_shared/board.md` (from this skill's directory) says. Pass it as `board` wherever a tool takes one, and put it in every subagent's brief. If it isn't the connection's board, its hard rule applies: never call a tool that takes no `board` with the board's refs (nor take refs from `briefing` / `backlog_stats` to use on it), never retry a refused `board` call without `board`, put that rule word for word in every subagent's brief, and list each write you couldn't make under **Writes not made**.
 
 If detection fails for the test command, say so plainly and ask, rather than inventing a command that will fail in every build.
 
@@ -48,9 +49,9 @@ Parse `$ARGUMENTS` into a list of item refs, staying at index level:
 
 - **Explicit refs** (`LOG-321 LOG-322`) → that's your set.
 - **Filter** (`--tag costing --count 10`, `--mine`, a status) → `list_backlog` with `label` / `assignee_email` / `status` + `limit`, ranked by priority.
-- **Nothing / "the next N"** → `backlog_stats` for shape, then `briefing`, then `list_backlog` for the top unclaimed items by priority.
+- **Nothing / "the next N"** → `backlog_stats` for shape, then `briefing`, then `list_backlog` for the top unclaimed items by priority. On another board, take refs only from `list_backlog(board, …)`: `briefing` and `backlog_stats` read the connection's board, and their refs name different logs.
 
-**Claim the set** once it survives Steps 1.5–1.6: `update_items` to set `status=in_progress` + assignee across the batch in one call. Claim *after* tiering and fusing, so refused and deferred items stay unclaimed for the next run.
+**Claim the set** once it survives Steps 1.5–1.6: `update_items` to set `status=in_progress` + assignee across the batch in one call (on a board other than the connection's: `pull_item(board, ref, claim: true)` per item). Claim *after* tiering and fusing, so refused and deferred items stay unclaimed for the next run.
 
 **Sanity-check each item is a real build brief.** The triage pass (Step 1.6) reports thin items — one-liner, no acceptance criteria, no affected-files section. Do not build from guesswork: flesh it out with `logbook:add` or surface it to the user, and drop it from the batch until it's a brief.
 
@@ -86,7 +87,7 @@ Rules:
 
 **This is the single highest-leverage step for avoiding the merge cascade.** Before choosing execution mode, predict which items will collide and **fuse the colliders into one build unit**. Two items that edit the same file are far cheaper to build as one branch/PR/review (the author resolves the overlap *while building*, with full context) than as two standalones that a merge-time agent must reconcile blind.
 
-**Run this as a triage subagent**, not inline: dispatch one agent with the batch's refs, have it `pull_items` in its own context, and return only the table below. That keeps the payloads out of yours.
+**Run this as a triage subagent**, not inline: dispatch one agent with the batch's refs, have it `pull_items` in its own context (on another board: `pull_item(board, ref)` per ref, with the hard rule in its brief), and return only the table below. That keeps the payloads out of yours.
 
 **1. Predict each item's file footprint.** For every item, derive the set of files/modules it will touch:
 - Primary source: the spec's **`Affected files`** / **`Affected modules`** section and the file refs in its **`Evidence (file refs verified against code)`** lines (the `logbook:add` template captures these — if an item lacks them, that's a thinness signal; flesh it out first).
@@ -118,7 +119,7 @@ The top of the churn list plus anything with a high co-change count against a ba
 
 If the batch contains items that render a user-facing surface (page, tab, panel, drawer, flow — signalled by a front-end/UI label or by a footprint under the app's UI directory), **check for an attached UX spec before queuing them.** The triage subagent's `pull_items` payload carries a `documents` array per item; have it report, per surface item, whether a `ux-spec.md` document is attached.
 
-- **Attached** → queue it. The builder reads the body with `get_document(number, "ux-spec.md")` and builds to its depth bar.
+- **Attached** → queue it. The builder reads the body with `get_document(number, "ux-spec.md")` and builds to its depth bar. **On another board, `get_document` can't read it** (it takes a number, no board, and would read the same-numbered log's spec on the connection's board): don't queue the item; report it as *needs a connection to the board* so the spec can be read.
 - **Missing** → do not build it blind. Either invoke `logbook:ux` to spec the surface and attach it, or drop the item from the batch and report it as *needs UX spec*. A surface-shaped item without a spec is how thin v0s ship.
 
 This is a real gate with a real check, not an aspiration. If the project has no UI, resolve this step to a no-op and say so once.
@@ -161,7 +162,7 @@ For each build unit (one item, or one fused cluster), run this loop. In sequenti
 On READY: leave a final PR comment "Ready for human review" and confirm the PR + branch links are attached to the item(s). Then close out according to the resolved `webhookWired` config — **this is not optional bookkeeping; get it wrong and finished work is either double-written or never closed anywhere:**
 
 - **`webhookWired: true`** — **do NOT set the item to done.** The merge webhook crosses it off and writes the resolution stub automatically when the PR merges; marking done now makes that a no-op and loses the auto-resolution. Leave it `in_progress` with the PR attached, awaiting human review + merge.
-- **`webhookWired: false`** — **you are the only thing that will ever close this item.** Nothing downstream is listening. Once the PR is merged, `update_item` to `done` with a resolution summarizing what shipped (problem solved, how, PR link). If the human hasn't merged yet when the run ends, leave it `in_progress`, say so explicitly in the summary, and tell the user these items need closing after merge — never let "the webhook will get it" be the reason an item sits open forever.
+- **`webhookWired: false`** — **you are the only thing that will ever close this item.** Nothing downstream is listening. Once the PR is merged, `update_item` to `done` (on another board: list the close and its resolution under **Writes not made**) with a resolution summarizing what shipped (problem solved, how, PR link). If the human hasn't merged yet when the run ends, leave it `in_progress`, say so explicitly in the summary, and tell the user these items need closing after merge — never let "the webhook will get it" be the reason an item sits open forever.
 
 Then **render the completion card** (see below) to the user so each finished unit lands as a satisfying, skimmable summary — not buried in tool output.
 
@@ -205,7 +206,7 @@ The gauntlet is most useful as a conveyor: finish one, tee up the next, keep goi
 1. **Remaining items** in the current run's target set.
 2. **Unclaimed siblings / related** of what you just built (same cluster via linked items, or same module) — momentum: the context and files are still warm, and related work batches naturally.
 3. **Next highest-priority unclaimed item matching the run's `--tag`** (`list_backlog`).
-4. Else the **next highest-priority unclaimed item overall** (`briefing`).
+4. Else the **next highest-priority unclaimed item overall** (`briefing`; on another board, `list_backlog(board, status: "backlog")` instead).
 
 Always show *why* you picked it (priority, relation, tier) — a suggestion the user can't reason about isn't one they can confidently hit `y` on. If the only candidates are XL, say so and recommend engineer-in-the-loop rather than auto-teeing-up something the gauntlet would refuse.
 

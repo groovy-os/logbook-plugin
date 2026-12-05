@@ -58,9 +58,11 @@ full; it carries each principle's failure mode and a worked example. In brief:
 Create a TodoWrite todo per step for anything non-trivial.
 
 ### 1. Pull the item & read the existing surface
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**.
+
 - `pull_item("LOG-NNN")` — get the problem, description, tasks, labels. Confirm it's
   `front-end`-labelled and surface-shaped (see scope check above).
-- If the item already has documents, `get_document` the relevant ones — an existing
+- If the item already has documents, `get_document` the relevant ones (on another board you can't: say an existing spec couldn't be read) — an existing
   `ux-spec.md` is what you're revising, not something to duplicate.
 - **Read the existing component.** The item's brief usually names a file. Read it and the
   data/API module it calls. You're looking for what exists and where the depth gap is — the
@@ -120,6 +122,12 @@ The spec lives **on the logbook item** (fetched via MCP at build time) — not i
 (off-branch docs rot). The long-form spec goes in a **document attachment**, not the
 `description` — that keeps `list_backlog` / `pull_item` payloads small while the full spec
 stays one fetch away. Four writes:
+
+**On a board that isn't the connection's, none of the four can be made** (all take a number,
+no board). Write the spec as your reply (the whole `ux-spec.md`), with the description line,
+the tasks and the note under **Writes not made**, and say the item stays ungated until someone
+attaches it, or connects to the board's own URL and re-runs this.
+
 
 - **`attach_document(number, "ux-spec.md", content)`** — the filled spec template (the whole
   `## UX/UI Spec` body) as the document `content`. **`ux-spec.md` is the stable filename and

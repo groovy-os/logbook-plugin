@@ -38,9 +38,11 @@ git fetch origin <base>
 
 ## Step 1 — Scope the sweep (director) — index rows only
 
-- **`backlog_stats` first** — the shape of the backlog in one small object. It sizes the audit before you spend anything on it, and its `unsized` count is itself an audit finding worth reporting.
+**Which board.** Resolve it before the first logbook call, as `../_shared/board.md` (from this skill's directory) says, and pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**. Put it in every worker's brief too. If it isn't the connection's board, the closes in Step 5 can't be made: they become the list in your report.
+
+- **`backlog_stats` first** (on another board: `list_backlog(board, verbosity: "refs")` and count; skip `briefing`) — the shape of the backlog in one small object. It sizes the audit before you spend anything on it, and its `unsized` count is itself an audit finding worth reporting.
 - **Then `briefing` for the scoreboard, and `list_backlog` at index verbosity** across the open statuses (backlog, in_progress, stuck). One line per item — ref, title, summary, size, status, assignees, labels — is enough to bucket provisionally and to shard the workers. Batch tools, never per-item loops.
-- **Do not call `pull_items` in your own context.** The specs — problem, description, tasks, notes, links with live PR state, documents — are what the retrievers and code-checkers read in *their* contexts. Give each worker a slice of refs; it calls `pull_items` itself and returns structured evidence. Holding the whole backlog here defeats the tiering the rest of this skill is built on.
+- **Do not call `pull_items` in your own context.** The specs — problem, description, tasks, notes, links with live PR state, documents — are what the retrievers and code-checkers read in *their* contexts. Give each worker a slice of refs; it calls `pull_items` itself (on another board: `pull_item(board, ref)` per ref, with the hard rule from `../_shared/board.md` word for word in its brief) and returns structured evidence. Holding the whole backlog here defeats the tiering the rest of this skill is built on.
 - Expand a single item yourself (`pull_item`) **only** to adjudicate a verdict the workers disagree on, or to write its resolution — and then only that item.
 - Do **not** claim — this is an audit, not a pickup.
 - Record the raw count. Every item must land in exactly one verdict bucket at the end — **no silent drops, no silent caps.**
@@ -113,7 +115,7 @@ File **one dated item** — `create_item` titled "Bill of work — <date>", assi
 
 ## Step 7 — Report
 
-Close with the accounting: raw count swept → per-bucket counts, the closed list (ref · title · evidence one-liner), the propose-list verdict, the bill-of-work item ref, and the surviving VALID count — with the suggestion to run `/logbook:plan` on it next. Offer `archive_done_items` as an optional final sweep.
+Close with the accounting: raw count swept → per-bucket counts, the closed list (ref · title · evidence one-liner), the propose-list verdict, the bill-of-work item ref, and the surviving VALID count — with the suggestion to run `/logbook:plan` on it next. Offer `archive_done_items` as an optional final sweep, but only when the resolved board is the connection's: it archives every done log on the connection's board, so on another board it would archive the wrong board's logs. There, say the repo board's done logs can be archived from the app.
 
 ## Guardrails
 
