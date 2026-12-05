@@ -574,6 +574,36 @@ describe("round 2 probes", () => {
   });
 });
 
+// Unpaired surrogate escapes, in any string: Swift and plutil refuse them, jq
+// turned a lone low one into U+FFFD and python3 kept it. scan_top refuses
+// them for every reader; python3 also checks its decoded strings.
+describe("unpaired surrogate escapes, every reader", () => {
+  const S = `"version": 1, "board": "logbook", "server": "${LOGBK}"`;
+  const ok = { source: "file", board: "logbook" };
+  const cases = [
+    ["a lone high surrogate in an unrelated string", `{"note": "a\\ud800b", ${S}}`, { reason: "invalid-file" }],
+    ["a lone high surrogate at the end of a string", `{"note": "a\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a lone low surrogate", `{"note": "\\udc00", ${S}}`, { reason: "invalid-file" }],
+    ["a high surrogate, then a non-low escape", `{"note": "\\ud800\\u0041", ${S}}`, { reason: "invalid-file" }],
+    ["two high surrogates", `{"note": "\\ud800\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a low surrogate before a high one", `{"note": "\\udc00\\ud800", ${S}}`, { reason: "invalid-file" }],
+    ["a lone surrogate in a nested key", `{"m": [{"\\udfff": 1}], ${S}}`, { reason: "invalid-file" }],
+    ["a lone surrogate in the board", `{"version": 1, "board": "logbook\\ud800", "server": "${LOGBK}"}`, { reason: "invalid-file" }],
+    ["a valid pair (an emoji)", `{"note": "\\ud83d\\ude00", ${S}}`, ok],
+    ["a valid pair in upper case", `{"note": "\\uD83D\\uDE00", ${S}}`, ok],
+    ["the highest valid pair", `{"note": "\\udbff\\udfff", ${S}}`, ok],
+    ["an escaped backslash, then text that looks like an escape", `{"note": "\\\\ud800", ${S}}`, ok],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("sur", text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
 // Where the file may be read from, as Flight Deck's LogbookRepoFile.escape(in:)
 // decides: .logbook must resolve to a folder inside the repo, and the file, when
 // it is a link, must resolve inside the repo too.

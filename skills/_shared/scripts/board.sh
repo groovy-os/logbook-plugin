@@ -248,7 +248,8 @@ valid_utf8() {
 #   <servers> how many top-level keys decode to "server"
 #
 # or the single line "bad" when the text is not something it can walk: not an
-# object at the top, anything but whitespace after that object's closing "}", an unterminated string, a missing ":" or ",", or a
+# object at the top, anything but whitespace after that object's closing "}",
+# an unpaired surrogate escape in any string (even one nobody reads), an unterminated string, a missing ":" or ",", or a
 # trailing comma anywhere (before a "}" or "]", at any depth).
 #
 # Why it exists: the JSON readers (plutil, python3, jq) agree on values but not
@@ -273,7 +274,10 @@ valid_utf8() {
 #   - str() reads a string literal from its opening quote to the first quote
 #     not preceded by a backslash escape (a backslash always consumes the next
 #     byte, so \" and \\ are handled), leaving i just past the closing quote and
-#     its raw text, quotes included, in the global "raw".
+#     its raw text, quotes included, in the global "raw". It also fails on a
+#     \u escape that is not four hex digits or an unpaired surrogate; since
+#     trailing() passes every string in the file through it, that covers
+#     strings at any depth.
 #   - decode() turns a key literal into its value so an escaped key counts:
 #     "version" is "version". It decodes \" \\ \/ and \uXXXX below 0x7f
 #     (printable ASCII); any other escape becomes "?", which can never be part
@@ -292,15 +296,43 @@ scan_top() {
     # Skip JSON whitespace at i.
     function ws() { while (i <= n && index(" \t\n\r", substr(s, i, 1)) > 0) i++ }
 
+    # Four hex digits to their value, or -1 when they are not four hex digits.
+    function hexval(h,   v, k, d) {
+      if (length(h) != 4) return -1
+      v = 0
+      for (k = 1; k <= 4; k++) {
+        d = index("0123456789abcdef", tolower(substr(h, k, 1)))
+        if (d == 0) return -1
+        v = v * 16 + d - 1
+      }
+      return v
+    }
+
     # A string literal starting at i (must be a quote). On success: i is just
     # past the closing quote, raw holds the literal with its quotes, returns 1.
-    # Returns 0 when there is no quote at i or the string never closes.
-    function str(   c, start) {
+    # Returns 0 when there is no quote at i, the string never closes, a \u
+    # escape is not four hex digits, or a surrogate escape is unpaired: a
+    # high one (D800-DBFF) must be followed at once by a \u low one
+    # (DC00-DFFF), and a low one may not stand alone. Swift and plutil refuse
+    # those, jq turns a lone low one into U+FFFD, python3 keeps it.
+    function str(   c, start, h, l) {
       if (substr(s, i, 1) != "\"") return 0
       start = i; i++
       while (i <= n) {
         c = substr(s, i, 1)
-        if (c == "\\") { i += 2; continue }   # an escape: skip it and the next byte
+        if (c == "\\") {
+          if (substr(s, i + 1, 1) != "u") { i += 2; continue }   # \" \\ \n ...: skip both bytes
+          h = hexval(substr(s, i + 2, 4))
+          if (h < 0) return 0
+          if (h >= 55296 && h <= 56319) {                # high surrogate
+            if (substr(s, i + 6, 2) != "\\u") return 0
+            l = hexval(substr(s, i + 8, 4))
+            if (l < 56320 || l > 57343) return 0          # not followed by a low one
+            i += 12; continue
+          }
+          if (h >= 56320 && h <= 57343) return 0          # a lone low surrogate
+          i += 6; continue
+        }
         if (c == "\"") break
         i++
       }
@@ -457,6 +489,24 @@ except Exception:
     sys.exit(1)
 if not isinstance(d, dict):
     sys.exit(1)
+# json decodes a lone surrogate escape ("\ud800", "\udc00", or a high one
+# not followed by a low one) into a str that is not valid Unicode; Swift,
+# plutil and jq refuse such a file, so refuse it too, wherever the string
+# is (keys included). A valid pair has already become one code point and
+# encodes fine. Iterative, so deep nesting cannot hit the recursion limit.
+todo = [d]
+while todo:
+    x = todo.pop()
+    if isinstance(x, dict):
+        todo.extend(x.keys())
+        todo.extend(x.values())
+    elif isinstance(x, list):
+        todo.extend(x)
+    elif isinstance(x, str):
+        try:
+            x.encode("utf-8")
+        except UnicodeEncodeError:
+            sys.exit(1)
 v = d.get("version")
 print(v if isinstance(v, int) and not isinstance(v, bool) else "")
 for k in ("board", "server"):
