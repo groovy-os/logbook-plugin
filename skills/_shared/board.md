@@ -28,7 +28,7 @@ The first answer that applies wins:
 3. **`board` in `.logbook/logbook.json`**, read only at the git top (in a worktree, the
    worktree's own top): `{ "version": 1, "board": "<slug>", "server": "https://www.logbk.dev" }`.
    It is used only when all of these hold (the same v1 contract Flight Deck implements):
-   the file is at most 64 KiB of valid UTF-8 holding exactly one JSON object; exactly one
+   the file is at most 64 KiB of valid UTF-8, with no NUL byte, holding exactly one JSON object; exactly one
    `version` key, the JSON integer `1` (not `1.0`, `1e0` or `"1"`), at most one
    `board` and one `server` key (keys count after decoding, at the top level only; nested
    ones are ignored), and no trailing commas; `board`, ASCII and never trimmed, lowercased,

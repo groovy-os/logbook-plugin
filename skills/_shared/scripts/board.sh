@@ -30,18 +30,19 @@
 #
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
 # reader and writer implement too: read only at the git top; at most 64 KiB,
-# valid UTF-8, exactly one JSON object with nothing after it; exactly one
-# top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); at most one
-# top-level "board" and "server" key (keys compared decoded; nested keys are
+# valid UTF-8 with no NUL byte, exactly one JSON object with nothing after it;
+# exactly one top-level "version" key, the JSON integer 1 (not 1.0, 1e0,
+# "1"); at most one top-level "board" and "server" key (keys compared decoded; nested keys are
 # ignored); no trailing commas; .logbook a folder and neither it nor the file a
 # link that leads out of the repo (a link that stays inside is fine); "board"
 # ASCII, never trimmed, lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$ (LOGBOOK_BOARD
 # too); "server" required, printable ASCII (0x21-0x7e),
 # http(s)://host[:port][/path], the host a DNS name of [a-z0-9.-] or a
-# bracketed IPv6 literal, a port in 1-65535 (not empty), no user, query or
+# bracketed IPv6 literal (with a ":"), a port in 1-65535 (not empty), no user, query or
 # fragment, at most 2048 characters; the path's other characters are not
 # checked. A NUL or other control character in the board or server is
-# refused, never stripped; so is one in a link target. A UTF-8 byte order mark
+# refused, never stripped; so is one in a link target, along with C1
+# controls and invisible Unicode format characters (see odd_name). A UTF-8 byte order mark
 # makes the file invalid. Servers are compared by scheme, host (one leading
 # "www." dropped) and effective port
 # (443/80 when omitted); a path is ignored.
@@ -60,6 +61,8 @@ export LC_ALL
 NL='
 '
 SOH=$(printf '\001')
+# UTF-8 byte patterns for odd_name (C1 controls, Unicode format characters).
+ODD_BYTES=$(printf '\302[\200-\237]|\302\255|\330\234|\342\200[\213-\217]|\342\200[\252-\256]|\342\201[\240-\244]|\342\201[\246-\251]|\357\273\277')
 
 usage() {
   echo "usage: sh board.sh [--mcp claude|codex[:<name>] | --server <url>] [--dir <path>]" >&2
@@ -134,7 +137,9 @@ origin_of() {
       host="[$inner]"
       after=${authority#"$host"}
       case "$inner" in
-        "" | *[!0-9a-f:.]*) return 1 ;;
+        "" | *[!0-9a-f:.]*) return 1 ;;   # hex digits, ":" and "." only
+        *:*) ;;                            # an IPv6 literal always has a ":"
+        *) return 1 ;;                     # [1.2.3.4], [.], [...] are not
       esac
       case "$after" in
         "") port="" ;;
@@ -188,6 +193,9 @@ read_fields() {
   # Valid UTF-8 throughout, even in values nobody reads (jq would take
   # \xff\xfe in a string; plutil, python3 and Flight Deck refuse it).
   valid_utf8 "$f" || return $?
+  # No raw NUL byte anywhere: awk stops a line at one, so scan_top would
+  # never see what follows it (jq took a NUL after the closing brace).
+  [ "$(tr -d '\000' <"$f" | wc -c | tr -d ' ')" = "$size" ] || return 1
   # The structure as written, the same way for every reader, from scan_top
   # (top level only; nested keys never count): no trailing comma anywhere
   # (plutil would take one); at most one top-level "version", "board" and
@@ -486,7 +494,8 @@ real_path() {
     # one, so its output can't be trusted to the byte.
     t=$(readlink -n -- "$p" && echo x) || return 1
     t=${t%x}
-    case "$t" in "" ) return 1 ;; *[[:cntrl:]]*) return 2 ;; esac
+    [ -n "$t" ] || return 1
+    odd_name "$t" && return 2
     case "$t" in
       /*) p=$t ;;
       *) p=$(parent_of "$p")/$t ;;
@@ -501,8 +510,20 @@ real_path() {
   rp=${rp%x}
   rp=${rp%"$NL"}
   [ -d "$p" ] || rp=${rp%/}/${p##*/}
-  case "$rp" in *[[:cntrl:]]*) return 2 ;; esac
+  odd_name "$rp" && return 2
   return 0
+}
+
+# True when path text $1 holds a character no honest path needs, as Flight
+# Deck refuses it: a C0 control or DEL, a C1 control (UTF-8 C2 80-C2 9F,
+# U+0085 included), or an invisible Unicode format character that can make a
+# path read as something else: U+00AD, U+061C, U+200B-U+200F, U+202A-U+202E
+# (U+202E reverses text), U+2060-U+2064, U+2066-U+2069 and U+FEFF. Matched as
+# UTF-8 bytes under LC_ALL=C. grep sees no newline here: the control check
+# runs first and catches it.
+odd_name() {
+  case "$1" in *[[:cntrl:]]*) return 0 ;; esac
+  printf '%s\n' "$1" | grep -Eq "$ODD_BYTES"
 }
 
 # The folder holding path $1, by parameter expansion ($1 never ends in "/").
@@ -532,7 +553,7 @@ location_problem() {
   real_root=$(cd -P -- "$1" 2>/dev/null && pwd -P && echo x) || { echo outside-repo; return 0; }
   real_root=${real_root%x}
   real_root=${real_root%"$NL"}
-  case "$real_root" in *[[:cntrl:]]*) echo outside-repo; return 0 ;; esac
+  odd_name "$real_root" && { echo outside-repo; return 0; }
   real_path "$folder"
   case $? in
     0) ;;

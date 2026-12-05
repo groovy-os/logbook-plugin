@@ -480,6 +480,100 @@ describe("link targets with a newline", () => {
   });
 });
 
+// Round 2 of the #6 review: raw NUL bytes, bracketed hosts without a ":",
+// and link targets with C1 controls or Unicode format characters.
+describe("round 2 probes", () => {
+  const body = JSON.stringify(good());
+  const nulFile = (before, after) => {
+    const root = repo("nul");
+    mkdirSync(join(root, ".logbook"), { recursive: true });
+    writeFileSync(join(root, ".logbook", "logbook.json"), Buffer.concat([Buffer.from(before), Buffer.from([0]), Buffer.from(after)]));
+    return root;
+  };
+  const nulCases = [
+    ["a NUL after the closing brace", body, "\n"],
+    ["a NUL, then a second object", body, body + "\n"],
+    ["a NUL before the object", "", body + "\n"],
+    ["a NUL between keys", body.slice(0, -1) + ", ", '"x": 1}\n'],
+  ];
+  // jq 1.7.1 on macOS refuses the NUL itself, but other versions don't (the
+  // reviewer's accepted it), and awk stops at it. A stand-in jq that takes
+  // anything proves the up-front byte check alone refuses it.
+  test("a NUL after the object is refused before any reader runs", () => {
+    const bin = dir("lenient-jq");
+    writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '1\\nlogbook\\n${LOGBK}\\n'\n`);
+    chmodSync(join(bin, "jq"), 0o755);
+    const r = run({
+      cwd: nulFile(body, "\n"),
+      args: ["--server", LOGBK],
+      env: { LOGBOOK_JSON_TOOL: "jq", PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(r.reason, "invalid-file");
+    const ok = run({
+      cwd: repo("lenient-ok", body + "\n"),
+      args: ["--server", LOGBK],
+      env: { LOGBOOK_JSON_TOOL: "jq", PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(ok.source, "file", "the stand-in does read a clean file");
+  });
+  const ip = (server) => JSON.stringify(good("logbook", server)) + "\n";
+  const hostCases = [
+    ["[1.2.3.4]", ip("http://[1.2.3.4]:3000"), { reason: "bad-server" }],
+    ["[.]", ip("http://[.]"), { reason: "bad-server" }],
+    ["[...]", ip("http://[...]:3000"), { reason: "bad-server" }],
+    ["[::ffff:1.2.3.4] (still an IPv6 literal)", ip("http://[::ffff:1.2.3.4]:3000"), { source: "file", board: "logbook" }, "http://[::ffff:1.2.3.4]:3000"],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, before, after] of nulCases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: nulFile(before, after), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        assert.equal(r.reason, "invalid-file", name);
+      });
+    }
+    for (const [name, text, want, connected = LOGBK] of hostCases) {
+      test(`${tool}: a bracketed host ${name}`, () => {
+        const r = run({ cwd: repo("br", text), args: ["--server", connected], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+
+  const goodText = body + "\n";
+  const oddNames = [
+    ["U+202E (right-to-left override)", "in‮side"],
+    ["U+0085 (a C1 control)", "in\u0085side"],
+    ["U+009F (the last C1 control)", "in\u009Fside"],
+    ["U+200B (zero width space)", "in​side"],
+    ["U+2066 (an isolate)", "in⁦side"],
+    ["U+FEFF (zero width no-break space)", "﻿inside"],
+  ];
+  for (const [name, odd] of oddNames) {
+    test(`a link target with ${name} is refused, even pointing inside`, () => {
+      const a = repo("oddlink");
+      mkdirSync(join(a, odd));
+      writeFileSync(join(a, odd, "logbook.json"), goodText);
+      symlinkSync(odd, join(a, ".logbook"));
+      assert.equal(run({ cwd: a, args: ["--server", LOGBK] }).reason, "outside-repo", ".logbook level");
+      const b = repo("oddfile");
+      mkdirSync(join(b, ".logbook"));
+      writeFileSync(join(b, ".logbook", odd + ".json"), goodText);
+      symlinkSync(odd + ".json", join(b, ".logbook", "logbook.json"));
+      assert.equal(run({ cwd: b, args: ["--server", LOGBK] }).reason, "outside-repo", "logbook.json level");
+    });
+  }
+
+  test("a link target with ordinary non-ASCII (é, an em dash) is fine", () => {
+    const root = repo("nicelink");
+    const name = "café — board";
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, "logbook.json"), goodText);
+    symlinkSync(name, join(root, ".logbook"));
+    const r = run({ cwd: root, args: ["--server", LOGBK] });
+    assert.equal(r.source, "file");
+    assert.equal(r.board, "logbook");
+  });
+});
+
 // Where the file may be read from, as Flight Deck's LogbookRepoFile.escape(in:)
 // decides: .logbook must resolve to a folder inside the repo, and the file, when
 // it is a link, must resolve inside the repo too.
