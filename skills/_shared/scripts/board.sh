@@ -28,8 +28,9 @@
 # keeps everything but the URL line inside this script.
 #
 # The file follows the .logbook/logbook.json v1 contract that Flight Deck's
-# reader and writer implement too: read only at the git top; "version" the JSON
-# integer 1 (not 1.0, 1e0, "1"); "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
+# reader and writer implement too: read only at the git top; exactly one
+# top-level "version" key, the JSON integer 1 (not 1.0, 1e0, "1"); no trailing
+# commas; "board" lowercased, then ^[a-z0-9][a-z0-9-]{0,63}$
 # (LOGBOOK_BOARD too); "server" required, http(s)://host[:port][/path] with the
 # scheme, a port in 1-65535, no user, query, fragment or control characters, at
 # most 2048 characters. A UTF-8 byte order mark makes the file invalid. Servers
@@ -125,22 +126,129 @@ mcp_url() {
 # no reader is available.
 read_fields() {
   f=$1
-  # No byte order mark (jq would take one; plutil and python3 would not), and
-  # "version" as the literal 1 in the source: readers turn 1e0 into 1.
+  # No byte order mark (jq would take one; plutil and python3 would not).
   [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf ] && return 1
-  flat=$(tr -d ' \t\r\n' <"$f")
-  n=$(printf '%s' "$flat" | grep -o '"version":' | wc -l | tr -d ' ')
-  vok=1
-  if [ "$n" != 1 ] || ! printf '%s' "$flat" | grep -Eq '"version":1[,}]'; then vok=0; fi
+  # The structure as written, the same way for every reader: no trailing
+  # comma anywhere (plutil would take one), and exactly one top-level
+  # "version" key (an escaped "version" counts; readers keep only the
+  # last of a duplicate) whose raw token is 1 (readers turn 1e0 into 1).
+  scan=$(scan_top "$f")
+  count=$(printf '%s\n' "$scan" | sed -n 1p)
+  token=$(printf '%s\n' "$scan" | sed -n 2p)
+  case "$count" in
+    bad | "") return 1 ;;
+  esac
+  [ "$count" -gt 1 ] && return 1
   raw=$(read_raw "$f")
   rc=$?
   [ $rc -eq 0 ] || return $rc
-  if [ "$vok" = 1 ]; then
+  if [ "$count" = 1 ] && [ "$token" = 1 ]; then
     printf '%s\n' "$raw" | sed -n 1p
   else
     echo
   fi
   printf '%s\n' "$raw" | sed -n 2,3p
+}
+
+# Walks the file's top-level object (as Flight Deck's reader does) and prints
+# the number of "version" keys and the raw token of the first, or "bad" when
+# it isn't an object it can walk or holds a trailing comma. Not a full JSON
+# check: the readers do that.
+scan_top() {
+  awk '
+    { s = s $0 "\n" }
+    function ws() { while (i <= n && index(" \t\n\r", substr(s, i, 1)) > 0) i++ }
+    function str(   c, start) {
+      if (substr(s, i, 1) != "\"") return 0
+      start = i; i++
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\\") { i += 2; continue }
+        if (c == "\"") break
+        i++
+      }
+      if (i > n) return 0
+      i++; raw = substr(s, start, i - start); return 1
+    }
+    function hexchar(h,   v, k, d) {
+      v = 0
+      for (k = 1; k <= 4; k++) {
+        d = index("0123456789abcdef", tolower(substr(h, k, 1)))
+        if (d == 0) return "?"
+        v = v * 16 + d - 1
+      }
+      return (v >= 32 && v < 127) ? sprintf("%c", v) : "?"
+    }
+    function decode(r,   out, j, c, e) {
+      r = substr(r, 2, length(r) - 2); out = ""
+      for (j = 1; j <= length(r); j++) {
+        c = substr(r, j, 1)
+        if (c != "\\") { out = out c; continue }
+        j++; e = substr(r, j, 1)
+        if (e == "u") { out = out hexchar(substr(r, j + 1, 4)); j += 4 }
+        else if (e == "\"" || e == "\\" || e == "/") out = out e
+        else out = out "?"
+      }
+      return out
+    }
+    function skipval(   c, depth) {
+      c = substr(s, i, 1)
+      if (c == "\"") return str()
+      if (c == "{" || c == "[") {
+        depth = 0
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\"") { if (!str()) return 0; continue }
+          if (c == "{" || c == "[") depth++
+          else if (c == "}" || c == "]") { depth--; if (depth == 0) { i++; return 1 } }
+          i++
+        }
+        return 0
+      }
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "," || c == "}" || c == "]" || index(" \t\n\r", c) > 0) break
+        i++
+      }
+      return 1
+    }
+    function trailing(   c, j) {
+      i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\"") { if (!str()) return 1; continue }
+        if (c == ",") {
+          j = i + 1
+          while (j <= n && index(" \t\n\r", substr(s, j, 1)) > 0) j++
+          c = substr(s, j, 1)
+          if (c == "}" || c == "]") return 1
+        }
+        i++
+      }
+      return 0
+    }
+    END {
+      n = length(s)
+      if (trailing()) { print "bad"; exit }
+      i = 1; ws()
+      if (substr(s, i, 1) != "{") { print "bad"; exit }
+      i++; count = 0; tok = ""; ws()
+      if (substr(s, i, 1) == "}") { print 0; print ""; exit }
+      while (1) {
+        ws(); if (!str()) { print "bad"; exit }
+        key = decode(raw)
+        ws(); if (substr(s, i, 1) != ":") { print "bad"; exit }
+        i++; ws(); start = i
+        if (!skipval()) { print "bad"; exit }
+        if (key == "version") { count++; if (count == 1) tok = substr(s, start, i - start) }
+        ws(); c = substr(s, i, 1)
+        if (c == ",") { i++; continue }
+        if (c == "}") break
+        print "bad"; exit
+      }
+      print count; print tok
+    }
+  ' "$1"
 }
 
 # The three fields as each reader sees them (read_fields applies the guards).

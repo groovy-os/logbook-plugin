@@ -240,6 +240,31 @@ for (const tool of ["jq", "plutil", "python3"]) {
   });
 }
 
+// Parity with Flight Deck's reader (LogbookRepoFile.parse): the same file
+// gives the same answer whichever reader runs.
+describe("structure edges, every reader", () => {
+  const S = `"board": "logbook", "server": "${LOGBK}"`;
+  const cases = [
+    ["a duplicate version key", `{"version": 2, "version": 1, ${S}}`, { reason: "invalid-file" }],
+    ["a duplicate, escaped", `{"version": 1, "vers\\u0069on": 1, ${S}}`, { reason: "invalid-file" }],
+    ["a trailing comma at the top", `{"version": 1, ${S},}`, { reason: "invalid-file" }],
+    ["a trailing comma inside", `{"version": 1, ${S}, "m": [1, 2, ]}`, { reason: "invalid-file" }],
+    ["1e0 with a nested version 1", `{"version": 1e0, "m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["an escaped 1e0 with a nested version 1", `{"vers\\u0069on": 1e0, "m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["a nested version only", `{"m": {"version": 1}, ${S}}`, { reason: "unsupported-version" }],
+    ["an escaped version key, value 1", `{"vers\\u0069on": 1, ${S}}`, { board: "logbook", source: "file" }],
+    ["strings holding braces, commas and quotes", `{"version": 1, "note": "a,} \\" {\\"version\\": 2,]", ${S}}`, { board: "logbook", source: "file" }],
+  ];
+  for (const tool of ["jq", "plutil", "python3"].filter(has)) {
+    for (const [name, text, want] of cases) {
+      test(`${tool}: ${name}`, () => {
+        const r = run({ cwd: repo("edge", text + "\n"), args: ["--server", LOGBK], env: { LOGBOOK_JSON_TOOL: tool } });
+        for (const [k, v] of Object.entries(want)) assert.equal(r[k], v, `${k} for ${name}`);
+      });
+    }
+  }
+});
+
 test("no JSON reader at all: says so instead of guessing", () => {
   const r = run({ cwd: repo("notool", good()), env: { LOGBOOK_JSON_TOOL: "none" } });
   assert.deepEqual([r.board, r.source, r.reason], ["", "default", "no-json-tool"]);
