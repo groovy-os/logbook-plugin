@@ -23,7 +23,7 @@ import {
   renderInitReport,
   DEFAULT_STAGES,
 } from "../harness-init-rules.mjs";
-import { CORE_MAX, DEFAULT_STAGE_KEYS } from "../harness-import-rules.mjs";
+import { CORE_MAX, DEFAULT_STAGE_KEYS, coreHeader, renderEntry } from "../harness-import-rules.mjs";
 import { scanRepo, loadTemplates } from "../harness-scan.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-scan.mjs");
@@ -242,9 +242,15 @@ describe("planInit", () => {
     assert.equal(rule.core, false);
     assert.deepEqual(rule.stages, DEFAULT_STAGE_KEYS);
     assert.equal(entryProblem(rule), null);
-    assert.ok(plan.core.used + plan.core.added <= CORE_MAX);
+    assert.equal(plan.core.added, 0);
     assert.deepEqual(plan.core.moved_to_stages, ["Decide against the guiding docs"]);
     assert.match(renderInitReport(plan, []), /filed under every stage instead of the core/);
+    // Counted as the server renders core.md: header plus the rule's block.
+    const board = { name: "Pantry", slug: "pantry" };
+    const empty = planInit({ pack: p, harness: { entries: [] }, board });
+    assert.equal(empty.core.used, coreHeader(board).length);
+    const block = renderEntry({ kind: "rule", number: 999999, version: 1, tier: "judgement", title: rule.title, body: rule.body });
+    assert.equal(empty.core.added, block.length + 1);
     // With room, it stays in the core.
     assert.equal(planInit({ pack: p, harness: null }).creates.find((e) => e.title === "Decide against the guiding docs").core, true);
   });

@@ -4,11 +4,12 @@
 // and written by the agent through the Logbook MCP tools; this script only
 // takes a saved get_harness answer as input.
 //
-//   node harness-scan.mjs init   [repo] --harness <file|-> [--with <path>]... [--linked <owner/name>]...
-//                                [--confirmed] [--date <YYYY-MM-DD>] [--json]
-//   node harness-scan.mjs import [repo] --harness <file|-> [--file <path>]... [--date <YYYY-MM-DD>] [--json]
-//   node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]...
-//                                [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
+//   node harness-scan.mjs init   [repo] --harness <file|-> [--board <slug> --board-name <name>]
+//                                [--with <path>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] [--json]
+//   node harness-scan.mjs import [repo] --harness <file|-> [--board <slug> --board-name <name>]
+//                                [--file <path>]... [--date <YYYY-MM-DD>] [--json]
+//   node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... --expect <path>=<sha256>...
+//                                [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
 //
 // init and import only read: they never write to the repo. trim is the one
 // command that writes, and only on a new branch in a new worktree.
@@ -19,6 +20,7 @@
 // Every rule lives in harness-init-rules.mjs and harness-import-rules.mjs.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync, realpathSync, existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -29,11 +31,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const TEMPLATES_DIR = join(HERE, "..", "references", "templates");
 
 const USAGE = `usage:
-  node harness-scan.mjs init   [repo] --harness <file|-> [--with <path>]... [--linked <owner/name>]...
-                               [--confirmed] [--date <YYYY-MM-DD>] [--json]
-  node harness-scan.mjs import [repo] --harness <file|-> [--file <path>]... [--date <YYYY-MM-DD>] [--json]
-  node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]...
-                               [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
+  node harness-scan.mjs init   [repo] --harness <file|-> [--board <slug> --board-name <name>]
+                               [--with <path>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] [--json]
+  node harness-scan.mjs import [repo] --harness <file|-> [--board <slug> --board-name <name>]
+                               [--file <path>]... [--date <YYYY-MM-DD>] [--json]
+  node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... --expect <path>=<sha256>...
+                               [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
 
   repo            a path inside the repo (default: current directory)
   --with <path>   init: also read another of the board's repos (a checkout); repeat
@@ -45,7 +48,11 @@ const USAGE = `usage:
                   (default: CLAUDE.md, AGENTS.md and .claude/CLAUDE.md, those present)
   --moved <id>    trim, required: a section whose entry the harness now holds
                   (e.g. CLAUDE.md#4); repeat. Only these leave the file.
-  --board <slug>  trim: the board the pointer names
+  --board <slug>  trim: the board the pointer names. init/import: with --board-name,
+                  counts the core file's header exactly (else a long name is reserved)
+  --board-name <n> init/import: the board's name, as list_boards gives it
+  --expect <p>=<h> trim, required: each file's sha256 from import's file_hashes; the
+                  trim refuses a file that changed since it was imported
   --base <branch> trim: the branch to cut from (default: origin's default branch)
   --json          print the full result as JSON
 
@@ -59,9 +66,9 @@ const PRESENCE = ["pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock", "packa
 const FILE_MAX = 256 * 1024;
 
 function parseArgs(argv) {
-  const opts = { cmd: null, repo: ".", with: [], linked: [], harness: null, confirmed: false, files: [], moved: [], board: null, base: null, date: null, message: null, json: false, help: false };
-  const takes = { "--with": "with", "--linked": "linked", "--file": "files", "--moved": "moved" };
-  const single = { "--harness": "harness", "--board": "board", "--base": "base", "--date": "date", "--message": "message" };
+  const opts = { cmd: null, repo: ".", with: [], linked: [], harness: null, confirmed: false, files: [], moved: [], expect: [], boardName: null, board: null, base: null, date: null, message: null, json: false, help: false };
+  const takes = { "--with": "with", "--linked": "linked", "--file": "files", "--moved": "moved", "--expect": "expect" };
+  const single = { "--harness": "harness", "--board": "board", "--board-name": "boardName", "--base": "base", "--date": "date", "--message": "message" };
   let repoSeen = false;
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
@@ -234,11 +241,20 @@ function readHarness(arg, cmd) {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** A file's content hash, as import reports it and trim checks it. */
+export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+
+// The board, for counting core.md's header exactly: both or neither.
+function boardOf(opts) {
+  if (opts.boardName && !opts.board) throw new CannotRun("--board-name needs --board <slug> too");
+  return opts.board && opts.boardName ? { slug: opts.board, name: opts.boardName } : null;
+}
+
 function runInit(opts) {
   const scans = [opts.repo, ...opts.with].map((p) => scanRepo(p));
   const facts = scans.map(repoFacts);
   const pack = buildPack({ facts, linked: opts.linked, templates: loadTemplates(), date: opts.date ?? today() });
-  const plan = planInit({ pack, harness: readHarness(opts.harness, "init"), confirmed: opts.confirmed });
+  const plan = planInit({ pack, harness: readHarness(opts.harness, "init"), confirmed: opts.confirmed, board: boardOf(opts) });
   const report = renderInitReport(plan, facts);
   return { result: { ...plan, repos: facts.map((f) => f.repo).sort(), report }, report };
 }
@@ -261,15 +277,17 @@ function runImport(opts) {
   const files = importFiles(top, opts.files);
   if (files.length === 0) throw new CannotRun(`no ${AGENT_FILES.join(", ")} in ${top}; name one with --file`);
   const date = opts.date ?? today();
-  const plan = planImport({ files, harness, date });
+  const plan = planImport({ files, harness, date, board: boardOf(opts) });
   const report = renderImportReport(plan);
   // The preview assumes every entry in `creates` reaches the harness.
   const moved = plan.creates.map((e) => e.source);
   const trimPreview = files.map((f) => {
     const t = trimFile({ path: f.path, text: f.text, board: "<board>", date, moved });
-    return { path: f.path, changed: t.changed, chars_before: f.text.length, chars_after: t.changed ? t.text.length : f.text.length, removed: t.removed, kept: t.kept };
+    return { path: f.path, sha256: sha256(f.text), changed: t.changed, chars_before: f.text.length, chars_after: t.changed ? t.text.length : f.text.length, removed: t.removed, kept: t.kept };
   });
-  return { result: { ...plan, files: files.map((f) => f.path), trim_preview: trimPreview, report }, report };
+  // Trim checks these, so its --moved ids can't land on a file that changed.
+  const fileHashes = Object.fromEntries(files.map((f) => [f.path, sha256(f.text)]));
+  return { result: { ...plan, files: files.map((f) => f.path), file_hashes: fileHashes, trim_preview: trimPreview, report }, report };
 }
 
 /** origin's default branch: origin/HEAD, else ls-remote, else main. */
@@ -297,6 +315,12 @@ function runTrim(opts) {
   if (!opts.board) throw new CannotRun("trim needs --board <slug>: the board the pointer names");
   if (opts.moved.length === 0)
     throw new CannotRun("trim needs --moved <section id> for each section whose entry the harness now holds");
+  const expected = new Map();
+  for (const x of opts.expect) {
+    const m = x.match(/^(.+)=([0-9a-f]{64})$/);
+    if (!m) throw new CannotRun(`--expect ${x}: give <path>=<sha256>, from import's file_hashes`);
+    expected.set(m[1], m[2]);
+  }
   const top = tryGit(resolve(opts.repo), ["rev-parse", "--show-toplevel"]);
   if (!top) throw new CannotRun(`${opts.repo} is not in a git repo`);
   if (!tryGit(top, ["remote", "get-url", "origin"])) throw new CannotRun("the repo has no origin remote to cut the trim from");
@@ -309,6 +333,16 @@ function runTrim(opts) {
   }
   const working = importFiles(top, opts.files);
   if (working.length === 0) throw new CannotRun(`no ${AGENT_FILES.join(", ")} in ${top}; name one with --file`);
+  // The --moved ids are section numbers in the text that was imported: a file
+  // changed since would shift them onto sections that never moved.
+  for (const f of working) {
+    const want = expected.get(f.path);
+    if (!want) throw new CannotRun(`trim needs --expect ${f.path}=<sha256>, from import's file_hashes`);
+    if (sha256(f.text) !== want)
+      throw new CannotRun(`${f.path} changed since it was imported: run import again and settle its sections before trimming`);
+  }
+  const unknownExpect = [...expected.keys()].filter((p) => !working.some((f) => f.path === p));
+  if (unknownExpect.length) throw new CannotRun(`--expect ${unknownExpect.join(", ")}: not a file this trim reads`);
 
   // The trim is cut from origin/<base>, so it must remove exactly what the
   // import read: refuse when the working copy differs from the base's.
