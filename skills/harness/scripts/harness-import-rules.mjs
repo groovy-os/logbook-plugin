@@ -35,7 +35,7 @@ const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const HEADING_RE = /^\s{0,3}(#{1,6})[ \t]+(.*?)[ \t]*(?:[ \t]#+[ \t]*)?$/;
 const INCLUDE_RE = /^\s*@[^\s]+\s*$/; // `@AGENTS.md`: Claude Code pulls that file in
 const COMMENT_RE = /<!--[\s\S]*?-->/g;
-const COMMENT_LINE_RE = /^\s*<!--.*-->\s*$/;
+const COMMENT_LINE_RE = /^\s*<!--[\s\S]*?-->\s*$/; // tested one line at a time
 // A comment that closes a block (`<!-- END:x -->`, `<!-- /x -->`) ends the section above it.
 const CLOSING_COMMENT_RE = /^\s*<!--\s*(?:\/|end\b)/i;
 // Text with its HTML comments gone, for reading only (never for output). Any
