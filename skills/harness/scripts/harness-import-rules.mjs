@@ -35,6 +35,9 @@ const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const HEADING_RE = /^\s{0,3}(#{1,6})[ \t]+(.*?)[ \t]*(?:[ \t]#+[ \t]*)?$/;
 const INCLUDE_RE = /^\s*@[^\s]+\s*$/; // `@AGENTS.md`: Claude Code pulls that file in
 const COMMENT_RE = /<!--[\s\S]*?-->/g;
+// Text with its HTML comments gone, for reading only (never for output). Any
+// stray angle bracket left behind goes too, so no partial comment survives.
+const withoutComments = (text) => text.replace(COMMENT_RE, " ").replace(/[<>]/g, " ");
 
 const normalizeNewlines = (text) => text.replace(/\r\n?/g, "\n");
 
@@ -155,9 +158,8 @@ function stem(w) {
 
 /** The content words of a text: lowercase, stopwords out, lightly stemmed, as a Set. */
 export function contentWords(text) {
-  const words = text
+  const words = withoutComments(text)
     .toLowerCase()
-    .replace(COMMENT_RE, " ")
     .replace(/[`*_>#[\]()|"“”]/g, " ")
     .split(/[^a-z0-9'+.-]+/)
     .map((w) => w.replace(/^['.-]+|['.-]+$/g, ""))
@@ -173,7 +175,7 @@ function clausesOf(text) {
   const blocks = [];
   let current = null;
   let fence = false;
-  for (const raw of normalizeNewlines(text).replace(COMMENT_RE, " ").split("\n")) {
+  for (const raw of withoutComments(normalizeNewlines(text)).split("\n")) {
     if (FENCE_RE.test(raw)) {
       fence = !fence;
       current = null;
@@ -184,8 +186,9 @@ function clausesOf(text) {
       current = null;
       continue;
     }
-    if (LIST_ITEM_RE.test(raw) || /^\s*>/.test(raw) || current === null) {
-      current = [raw.replace(LIST_ITEM_RE, "").replace(/^\s*>\s?/, "")];
+    // (Blockquote markers are gone already: withoutComments drops every < and >.)
+    if (LIST_ITEM_RE.test(raw) || current === null) {
+      current = [raw.replace(LIST_ITEM_RE, "")];
       blocks.push(current);
     } else current.push(raw.trim());
   }
@@ -287,8 +290,7 @@ export function stagesFor(heading, body) {
 
 // What a section says once includes, comments and blank lines are set aside.
 const substance = (body) =>
-  normalizeNewlines(body)
-    .replace(COMMENT_RE, "")
+  withoutComments(normalizeNewlines(body))
     .split("\n")
     .filter((l) => l.trim() !== "" && !INCLUDE_RE.test(l))
     .join("\n")
@@ -470,7 +472,7 @@ export function planImport({ files, harness = null, date }) {
 // ---------------------------------------------------------------------------
 // The report
 
-const cell = (s) => String(s).replace(/\|/g, "\\|").replace(/\n/g, " ");
+const cell = (s) => String(s).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
 
 function withName(x) {
   return x.entry !== undefined ? `harness #${x.entry} "${x.title}"` : `${x.section} "${x.title}"`;
