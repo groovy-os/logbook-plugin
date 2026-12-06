@@ -15,6 +15,7 @@ import {
   coreBudget,
   isSnapshot,
   leaks,
+  nameEntries,
   parseEntries,
   planExport,
   slugify,
@@ -220,6 +221,18 @@ describe("planExport", () => {
     assert.equal(coreBudget(CORE, {}), null);
   });
 
+  test("a written CLAUDE.md over 8,000 characters is flagged even when the served core fits", () => {
+    const body = "- Keep it short. ".repeat(440); // ~7,500 characters
+    const big = `${CORE}\n## Long rule\n\n*rule #20 · v1 · tier: judgement*\n\n${body}\n`;
+    assert.ok(big.length < 8_000);
+    const p = planExport({ board: "pantry", date: DATE, ...FIXTURE, core: { markdown: big, headers: {} } });
+    assert.ok(p.files[0].text.length > 8_000);
+    const flag = p.flags.find((f) => f.kind === "agent-file-long");
+    assert.ok(flag, "flagged");
+    assert.equal(flag.chars, p.files[0].text.length);
+    assert.ok(!p.flags.some((f) => f.kind === "core-over-budget"));
+  });
+
   test("a core over 8,000 characters is flagged, naming what Logbook left out and what no stage holds", () => {
     const notice = `> **Over budget.** This board's core is 9,412 characters; the budget is 8,000. Left out of this file: #3 "Never touch .logbook/logbook.json" (60 characters), #12 "Huge rule" (4,000 characters). Move them to a stage (core off, filed under a stage), or shorten them.\n`;
     const over = CORE.replace("\n## Never touch", `\n${notice}\n## Never touch`);
@@ -256,6 +269,30 @@ describe("names and checks", () => {
     const twin = BUILD.replace("## Release checklist\n\n*skill #8", "## Plan playbook\n\n*skill #8");
     const p = planExport({ board: "pantry", date: DATE, ...FIXTURE, stages: { ...FIXTURE.stages, build: { markdown: twin } } });
     assert.deepEqual(p.skills.map((s) => s.name), ["plan-playbook", "plan-playbook-8"]);
+  });
+
+  test("a `-<number>` name another entry already holds moves on until it is free", () => {
+    const named = nameEntries(
+      [
+        { number: 3, title: "Foo 8" },
+        { number: 5, title: "Foo" },
+        { number: 8, title: "Foo" },
+      ],
+      "skill",
+    );
+    assert.deepEqual(named.map((e) => e.name), ["foo-8", "foo", "foo-8-2"]);
+    assert.equal(new Set(named.map((e) => e.name)).size, 3);
+  });
+
+  test("a name a hand-written skill holds is never used, and the move is flagged", () => {
+    const p = planExport({ board: "pantry", date: DATE, ...FIXTURE, takenSkills: ["release-checklist", "release-checklist-8"] });
+    const skill = p.skills.find((s) => s.number === 8);
+    assert.equal(skill.name, "release-checklist-8-2");
+    assert.equal(skill.clash, "release-checklist");
+    assert.ok(!p.files.some((f) => f.path === ".claude/skills/release-checklist/SKILL.md"));
+    const flag = p.flags.find((f) => f.kind === "skill-renamed");
+    assert.match(flag.message, /`\.claude\/skills\/release-checklist\/` is the team's own skill/);
+    assert.match(p.report, /team's own skill/);
   });
 
   test("leaks finds the key and the server's URL, with or without www.", () => {
@@ -449,6 +486,30 @@ describe("exportHarness (stub board client)", () => {
     assert.equal(git(repo, "show", `${result.branch}:.claude/skills/mine/SKILL.md`) + "\n", own);
     const changed = git(repo, "diff", "--name-only", `origin/main...${result.branch}`).split("\n");
     assert.ok(!changed.includes(".logbook/logbook.json"));
+  });
+
+  test("a board skill with a hand-written skill's name goes elsewhere; the team's skill is untouched", async () => {
+    const own = "---\nname: release-checklist\ndescription: \"Ours\"\n---\n\nHand-written.\n";
+    const repo = newRepo({ ".claude/skills/release-checklist/SKILL.md": own, ".claude/skills/release-checklist/notes.md": "ours\n" });
+    const { result, report } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.equal(git(repo, "show", `${result.branch}:.claude/skills/release-checklist/SKILL.md`) + "\n", own);
+    const changed = git(repo, "diff", "--name-only", `origin/main...${result.branch}`).split("\n");
+    assert.ok(!changed.some((p) => p.startsWith(".claude/skills/release-checklist/")));
+    assert.ok(changed.includes(".claude/skills/release-checklist-8/SKILL.md"));
+    assert.match(git(repo, "show", `${result.branch}:.claude/skills/release-checklist-8/SKILL.md`), /^---\nname: release-checklist-8\n/);
+    assert.match(report, /goes to `\.claude\/skills\/release-checklist-8\/SKILL\.md`: `\.claude\/skills\/release-checklist\/` is the team's own skill/);
+    // The dry run plans the same names.
+    const dry = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE, dryRun: true });
+    assert.ok(dry.result.files.some((f) => f.path === ".claude/skills/release-checklist-8/SKILL.md"));
+  });
+
+  test("an earlier export's skill folder is rewritten in place", async () => {
+    const plan = planExport({ board: "pantry", date: "2026-11-01", ...FIXTURE });
+    const old = plan.files.find((f) => f.path === ".claude/skills/release-checklist/SKILL.md").text;
+    const repo = newRepo({ ".claude/skills/release-checklist/SKILL.md": old });
+    const { result } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.ok(result.files.some((f) => f.path === ".claude/skills/release-checklist/SKILL.md"));
+    assert.ok(!result.flags.some((f) => f.kind === "skill-renamed"));
   });
 
   test("an export the repo already holds makes no branch", async () => {

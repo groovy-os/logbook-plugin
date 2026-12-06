@@ -169,14 +169,23 @@ export function slugify(title, fallback = "entry") {
   return s || fallback;
 }
 
-/** Unique names for entries, in number order: a clash takes `-<number>`. */
-function nameEntries(entries, fallback) {
+/** `base` with `suffix`, held to 64 characters. */
+const withSuffix = (base, suffix) => `${base.slice(0, NAME_MAX - suffix.length).replace(/-+$/, "")}${suffix}`;
+
+/**
+ * Unique names for entries, in number order. A name another entry took, or
+ * one in `taken` (a folder the team wrote by hand), becomes `-<number>`, then
+ * `-<number>-2`, … until it is free. `clash` on an entry names the taken
+ * folder it moved away from.
+ */
+export function nameEntries(entries, fallback, taken = new Set()) {
   const used = new Set();
   return entries.map((e) => {
-    let name = slugify(e.title, `${fallback}-${e.number}`);
-    if (used.has(name)) name = `${name.slice(0, NAME_MAX - String(e.number).length - 1).replace(/-+$/, "")}-${e.number}`;
+    const want = slugify(e.title, `${fallback}-${e.number}`);
+    let name = want;
+    for (let n = 1; used.has(name) || taken.has(name); n++) name = withSuffix(want, n === 1 ? `-${e.number}` : `-${e.number}-${n}`);
     used.add(name);
-    return { ...e, name };
+    return { ...e, name, ...(name !== want && taken.has(want) ? { clash: want } : {}) };
   });
 }
 
@@ -260,6 +269,10 @@ function readmeFile(ctx, files) {
       `On Logbook the harness is served to every session and can change at any time; these files are a copy taken on ${ctx.date}, ` +
       "for people and tools that don't read it from Logbook.",
     "",
+    `The ${CORE_BUDGET.toLocaleString("en-US")}-character budget is the core's as Logbook serves it (what a session loads at its start); ` +
+      "CLAUDE.md and AGENTS.md add the snapshot notice and the list of files to it. A skill folder the team wrote by hand is never written into: " +
+      "an exported skill that would share its name takes another one.",
+    "",
     "| File | What |",
     "|---|---|",
     ...files.map((f) => `| \`${f.path}\` | ${f.what} |`),
@@ -280,7 +293,7 @@ function readmeFile(ctx, files) {
  * skills, flags, report }. `empty` (the board has no harness: no entry in
  * the core or any stage) means write nothing.
  */
-export function planExport({ board, date, core, stages = {} }) {
+export function planExport({ board, date, core, stages = {}, takenSkills = [] }) {
   const coreMd = core && typeof core.markdown === "string" ? core.markdown : "";
   const stageFiles = DEFAULT_STAGE_KEYS.map((key) => ({ key, markdown: (stages[key] && stages[key].markdown) || "" }));
   const live = stageFiles.filter((s) => !isEmptyHarness(s.markdown));
@@ -298,7 +311,8 @@ export function planExport({ board, date, core, stages = {} }) {
   }
   const all = [...byNumber.values()].sort((a, b) => a.number - b.number);
   const docs = nameEntries(all.filter((e) => e.kind === "doc"), "doc");
-  const skills = nameEntries(all.filter((e) => e.kind === "skill"), "skill");
+  // A skill folder the team wrote by hand is never written into: the export's skill takes another name.
+  const skills = nameEntries(all.filter((e) => e.kind === "skill"), "skill", new Set(takenSkills));
 
   const flags = [];
   const budget = coreBudget(coreMd, core && core.headers);
@@ -321,10 +335,36 @@ export function planExport({ board, date, core, stages = {} }) {
     });
   }
 
+  for (const s of skills.filter((x) => x.clash)) {
+    flags.push({
+      kind: "skill-renamed",
+      number: s.number,
+      name: s.name,
+      clash: s.clash,
+      message:
+        `Skill #${s.number} "${s.title}" goes to \`${skillPath(s.name)}\`: \`${SKILLS_DIR}/${s.clash}/\` is the team's own skill, ` +
+        "which the export leaves as it is.",
+    });
+  }
+
   const notice = snapshotNotice({ board, date });
   const ctx = { board, name, date, notice, core: coreMd, stages: live, docs, skills, flags };
   const files = [];
   const agent = agentFile(ctx);
+  // The budget is the served core's (it is what a session start loads). The
+  // written CLAUDE.md adds the notice and the list of files, so say when that
+  // takes it past 8,000 too.
+  if (!budget && agent.length > CORE_BUDGET) {
+    flags.push({
+      kind: "agent-file-long",
+      chars: agent.length,
+      budget: CORE_BUDGET,
+      message:
+        `CLAUDE.md and AGENTS.md are ${agent.length.toLocaleString("en-US")} characters: the core is within its ` +
+        `${CORE_BUDGET.toLocaleString("en-US")}-character budget, but the snapshot notice and the list of files take the written file past it. ` +
+        "A shorter core keeps it under.",
+    });
+  }
   for (const path of AGENT_FILES) files.push({ path, text: agent, what: "The always-on core, and where the rest is" });
   for (const s of live) files.push({ path: stagePath(s.key), text: `${notice}\n${s.markdown.trimEnd()}\n`, what: `The \`${s.key}\` stage` });
   for (const d of docs) files.push({ path: docPath(d.name), text: docFile(d, ctx), what: `Guiding doc #${d.number}: ${d.title}` });
@@ -340,7 +380,7 @@ export function planExport({ board, date, core, stages = {} }) {
     files,
     stages: live.map((s) => s.key),
     docs: docs.map((d) => ({ number: d.number, title: d.title, path: docPath(d.name) })),
-    skills: skills.map((s) => ({ number: s.number, title: s.title, name: s.name, path: skillPath(s.name) })),
+    skills: skills.map((s) => ({ number: s.number, title: s.title, name: s.name, path: skillPath(s.name), ...(s.clash ? { clash: s.clash } : {}) })),
     flags,
   };
   result.report = renderExportReport(result);

@@ -240,7 +240,13 @@ Every file opens with a notice that it is a snapshot and will not update itself 
 SKILL.md opens with its frontmatter, then the notice). No file holds a key or a server
 URL: if an entry's text would put one in a file, nothing is written. A re-export removes
 what an earlier export wrote and this one doesn't (`.logbook/harness/**`, and skill files
-that open with the notice); a skill the team wrote by hand is never touched.
+that open with the notice).
+
+**Skill folders.** A skill's folder is named from its title (`Release checklist` →
+`release-checklist`); a `name` in the skill's own frontmatter is not used. A skill folder
+the team wrote by hand (its SKILL.md does not open with the notice) is never written into
+or removed: an exported skill that would take its name goes to `<name>-<number>` instead,
+and the report says so under **Needs attention**. Two exported skills never share a folder.
 
 **The script** reads the harness the way the session loader does: the key and server only
 from `LOGBOOK_API_KEY` or the `logbook` MCP server in your own Claude Code config, the
@@ -259,10 +265,13 @@ from a cached copy.
 2. **Plan.** Run it with `--dry-run --json`. With `"empty": true` the board has no
    harness: say so and stop; nothing was written. Otherwise show the `report` (each file,
    its size, and anything under **Needs attention**).
-3. **Flags.** A core over 8,000 characters is flagged: the server leaves the entries that
-   don't fit out of the core file, so CLAUDE.md doesn't hold them, and one that is in no
-   stage is in no file at all (`not_exported`). Say so plainly and suggest moving them to
-   a stage or shortening them, then exporting again. The person may export anyway.
+3. **Flags.** A core over 8,000 characters (the core as the server serves it) is flagged:
+   the server leaves the entries that don't fit out of the core file, so CLAUDE.md doesn't
+   hold them, and one that is in no stage is in no file at all (`not_exported`). Say so
+   plainly and suggest moving them to a stage or shortening them, then exporting again.
+   When the core fits but the written CLAUDE.md (the notice and the list of files added)
+   passes 8,000, that is flagged too (`agent-file-long`). A skill moved off a hand-written
+   skill's name is listed (`skill-renamed`). The person may export anyway.
 4. **Confirm once**: "This replaces CLAUDE.md and AGENTS.md with the `<board>` harness
    version and adds N files, in one pull request. Go ahead?" No → stop.
 5. **Export.** Run it again without `--dry-run`, with the base branch found the way

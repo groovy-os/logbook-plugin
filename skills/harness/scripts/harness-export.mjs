@@ -190,6 +190,9 @@ function writable(folder, files) {
   for (const f of files) {
     const link = linkOnPath(folder, f.path);
     if (!link) {
+      // The plan names skills around the team's own; this only catches a base that moved since.
+      if (f.path.startsWith(`${SKILLS_DIR}/`) && existsSync(join(folder, f.path)) && !isSnapshot(readFileSync(join(folder, f.path), "utf8")))
+        throw new CannotRun(`${f.path} is the team's own skill on the base branch: the export won't overwrite it. Run the export again.`);
       write.push(f);
       continue;
     }
@@ -227,6 +230,23 @@ function staleFiles(folder, keep) {
   return out;
 }
 
+/**
+ * The skill folders under .claude/skills/ on `ref` that the team wrote by
+ * hand: every name there except a folder whose SKILL.md opens with the
+ * snapshot notice (an earlier export's, which this one may rewrite).
+ */
+function handWrittenSkills(top, ref) {
+  const listed = (tryGit(top, ["ls-tree", "-r", "-z", "--name-only", ref, "--", `${SKILLS_DIR}/`]) || "").split("\0").filter(Boolean);
+  const names = new Set(listed.map((p) => p.slice(SKILLS_DIR.length + 1).split("/")[0]).filter(Boolean));
+  const taken = [];
+  for (const name of names) {
+    const skill = `${SKILLS_DIR}/${name}/SKILL.md`;
+    const text = listed.includes(skill) ? tryGit(top, ["show", `${ref}:${skill}`]) : null;
+    if (!isSnapshot(text)) taken.push(name);
+  }
+  return taken.sort();
+}
+
 function cleanup(top, folder, branch) {
   tryGit(top, ["worktree", "remove", "--force", folder]);
   tryGit(top, ["branch", "-D", branch]);
@@ -242,9 +262,25 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
   const day = date ?? today();
 
   const harness = await readHarness(client);
-  const plan = planExport({ board, date: day, ...harness });
+  const first = planExport({ board, date: day, ...harness });
+  if (first.empty) return { result: { changed: false, empty: true, board, files: [] }, report: first.report };
+
+  // The tree the export is cut from: origin/<base>, fetched (a dry run doesn't
+  // fetch; it uses what is here). Its hand-written skill folders are never
+  // written into, so the plan names skills around them.
+  const hasOrigin = Boolean(tryGit(top, ["remote", "get-url", "origin"]));
+  if (!dryRun && !hasOrigin) throw new CannotRun("the repo has no origin remote to cut the export from");
+  const from = base ?? (hasOrigin ? defaultBase(top) : null);
+  if (!dryRun) {
+    try {
+      git(top, ["fetch", "--quiet", "origin", from]);
+    } catch (e) {
+      throw new CannotRun(`cannot fetch origin ${from}: ${String(e.stderr || e.message).trim()}`);
+    }
+  }
+  const ref = from && tryGit(top, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${from}`]) ? `origin/${from}` : "HEAD";
+  const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref) });
   const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags };
-  if (plan.empty) return { result: { changed: false, empty: true, board, files: [] }, report: plan.report };
 
   // The key and the server's URL never reach a file.
   const leaked = leaks(plan.files, secrets);
@@ -260,13 +296,6 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     };
   }
 
-  if (!tryGit(top, ["remote", "get-url", "origin"])) throw new CannotRun("the repo has no origin remote to cut the export from");
-  const from = base ?? defaultBase(top);
-  try {
-    git(top, ["fetch", "--quiet", "origin", from]);
-  } catch (e) {
-    throw new CannotRun(`cannot fetch origin ${from}: ${String(e.stderr || e.message).trim()}`);
-  }
   const { branch, folder } = freeBranch(top, day);
   git(top, ["worktree", "add", "--quiet", "--no-track", "-b", branch, folder, `origin/${from}`]);
   try {
