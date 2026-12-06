@@ -143,6 +143,27 @@ describe("splitSections", () => {
     assert.doesNotMatch(t.text, /BEGIN|END/);
   });
 
+  test("a keep marker on a section's last line keeps that section, not the next", () => {
+    const text = "## Old notes\n\nThese stay in the file on purpose.\n<!-- logbook:keep -->\n## Testing rules\n\n- Always run the tests before you push.\n";
+    const s = splitSections(text);
+    assert.deepEqual(s.map((x) => x.heading), ["Old notes", "Testing rules"]);
+    assert.match(s[0].raw, /<!-- logbook:keep -->$/);
+    assert.doesNotMatch(s[1].raw, /logbook:keep/);
+    assert.deepEqual(s.map((x) => classifySection(x).bucket), ["kept", "rule"]);
+    // The marked section stays in the file; the next one is the one that moves.
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text }], date: DATE });
+    assert.deepEqual(plan.kept, ["CLAUDE.md#1"]);
+    assert.deepEqual(plan.creates.map((c) => c.source), ["CLAUDE.md#2"]);
+    const t = trimFile({ path: "CLAUDE.md", text, board: "b", date: DATE, moved: ["CLAUDE.md#1", "CLAUDE.md#2"] });
+    assert.deepEqual(t.removed, ["CLAUDE.md#2"]);
+    assert.match(t.text, /## Old notes\n\nThese stay in the file on purpose\.\n<!-- logbook:keep -->/);
+    assert.doesNotMatch(t.text, /Always run the tests/);
+    // Other comment lines above a heading still go with it, even below a keep marker.
+    const begin = splitSections("## A\n\nx\n<!-- logbook:keep -->\n<!-- BEGIN:b -->\n## B\n\ny\n<!-- END:b -->\n");
+    assert.match(begin[0].raw, /<!-- logbook:keep -->$/);
+    assert.match(begin[1].raw, /^<!-- BEGIN:b -->\n## B/);
+  });
+
   test("several H1s are the sections", () => {
     const s = splitSections("# One\nx\n# Two\ny\n");
     assert.deepEqual(s.map((x) => x.heading), ["One", "Two"]);
@@ -343,6 +364,65 @@ describe("the core budget, as the server renders core.md", () => {
     assert.ok(plan.core.used + plan.core.added >= rendered);
   });
 
+  test("Replace harness #n never takes the core past its cap as the server renders it", () => {
+    // Core entries filling most of the budget, one titled like the section to import.
+    const core = [...existing.slice(0, 4), { ...existing[4], title: "Ground rules", body: "- Always explain why.", version: 3 }];
+    const room = CORE_MAX - serverCore(core).length;
+    assert.ok(room > 0 && room < 2_000, `room ${room}`);
+    const replaceWith = (body) => {
+      const plan = planImport({ files: [{ path: "CLAUDE.md", text: `## Ground rules\n\n${body}\n` }], harness: { entries: core }, date: DATE, board });
+      assert.deepEqual(plan.held, ["CLAUDE.md#1"]);
+      const [x] = plan.held_entries[0].replaces;
+      assert.equal(x.entry, 5);
+      // The server's core after the update: #5 with the new body, one version on.
+      const updated = core.map((e) => (e.number === 5 ? { ...e, body: x.update.body, version: e.version + 1, core: x.update.core ?? e.core } : e));
+      return { plan, x, after: serverCore(updated.filter((e) => e.core)).length };
+    };
+
+    // A little longer: it fits, the update is the body alone, and the plan reserved the growth.
+    const small = replaceWith("- Always explain why a change is needed, in its message.");
+    assert.equal(small.x.fits_core, true);
+    assert.deepEqual(Object.keys(small.x.update), ["body"]);
+    assert.ok(small.after <= CORE_MAX, `core is ${small.after}`);
+    assert.ok(small.plan.core.used + small.plan.core.added >= small.after);
+
+    // Longer than the room left: replacing would overflow, so the update takes #5 out of the core.
+    const long = "- Always explain why a change is needed in its message. ".repeat(Math.ceil(room / 50) + 2).trim();
+    const asCore = serverCore(core.map((e) => (e.number === 5 ? { ...e, body: long, version: e.version + 1 } : e))).length;
+    assert.ok(asCore > CORE_MAX, "the body alone would overflow the core");
+    const big = replaceWith(long);
+    assert.equal(big.x.fits_core, false);
+    assert.deepEqual(big.x.update, { body: big.plan.held_entries[0].body, core: false, stages: ["build", "review"] });
+    assert.ok(big.after <= CORE_MAX, `core is ${big.after}`);
+    assert.match(renderImportReport(big.plan), /Replacing harness #5 with it would take the core past 8,000 characters, so that choice also moves #5 out of the core, to build, review\./);
+
+    // An entry outside the core: the body alone, whatever its length.
+    const stageOnly = core.map((e) => (e.number === 5 ? { ...e, core: false, stages: ["build"] } : e));
+    const p = planImport({ files: [{ path: "CLAUDE.md", text: `## Ground rules\n\n${long}\n` }], harness: { entries: stageOnly }, date: DATE, board });
+    assert.deepEqual(p.held_entries[0].replaces, [{ entry: 5, fits_core: true, update: { body: p.held_entries[0].body } }]);
+  });
+
+  test("two replaces that each fit alone can't overflow the core together", () => {
+    const core = [
+      ...existing.slice(0, 3),
+      { ...existing[3], title: "Ground rules", body: "- Always explain why.", version: 1 },
+      { ...existing[4], title: "Review manners", body: "- Always be kind.", version: 1 },
+    ];
+    const room = CORE_MAX - serverCore(core).length;
+    const grow = (lead) => `${lead} ` + "and say why it matters to the reader. ".repeat(Math.ceil((room * 0.7) / 38)).trim();
+    const text = `## Ground rules\n\n${grow("- Always explain why")}\n\n## Review manners\n\n${grow("- Always be kind")}\n`;
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text }], harness: { entries: core }, date: DATE, board });
+    assert.equal(plan.held.length, 2);
+    const choices = plan.held_entries.map((h) => h.replaces[0]);
+    assert.deepEqual(choices.map((x) => x.fits_core), [true, false]);
+    // Both replaced, as the plan says to send them: still inside the cap.
+    const updated = core.map((e) => {
+      const x = choices.find((c) => c.entry === e.number);
+      return x ? { ...e, body: x.update.body, version: e.version + 1, core: x.update.core ?? e.core } : e;
+    });
+    assert.ok(serverCore(updated.filter((e) => e.core)).length <= CORE_MAX);
+  });
+
   test("without the board's name, a long header is reserved", () => {
     assert.ok(coreUsed(null) > coreUsed(null, board));
     assert.ok(coreUsed(null) >= coreHeader({ name: "n".repeat(80), slug: "s".repeat(64) }).length);
@@ -379,10 +459,10 @@ describe("trimFile", () => {
     assert.match(t.text, /## Old notes\n<!-- logbook:keep -->\nThese stay in the file on purpose\./);
     assert.doesNotMatch(t.text, /Testing rules|squash|Architecture/);
     assert.ok(t.text.length < CLAUDE_MD.length);
-    // The pointer itself is short, and claims nothing about session loading.
+    // The pointer itself is short, and says the plugin loads the harness into each session.
     const pointer = t.text.split("\n").filter((l) => l.startsWith(">")).join("\n");
     assert.ok(pointer.length < 500, `pointer is ${pointer.length} characters`);
-    assert.doesNotMatch(pointer, /loads/);
+    assert.match(pointer.replace(/\n> /g, " "), /the logbook plugin loads them into each session/);
   });
 
   test("only moved sections go: one that never reached the harness stays", () => {
@@ -444,6 +524,8 @@ const GIT_ENV = {
   GIT_COMMITTER_NAME: "test",
   GIT_COMMITTER_EMAIL: "test@example.com",
   GIT_CONFIG_NOSYSTEM: "1",
+  // The person's own git config (signing, hooks, default branch) stays out of the test repos.
+  GIT_CONFIG_GLOBAL: "/dev/null",
 };
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();

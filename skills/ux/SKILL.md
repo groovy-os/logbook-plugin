@@ -74,8 +74,9 @@ Create a TodoWrite todo per step for anything non-trivial.
 `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" design`
 (`<skill dir>` is this skill's base directory; leave off `LOGBOOK_BOARD=<board>` when the
 board is the connection's default). **If it prints nothing (the board has no harness) or
-only a "Harness unavailable" line (it can't be loaded and there is no cached copy): skip
-this paragraph and find the canon exactly as below.** If it prints the design stage (its rules and guiding docs, such as `design.md`, plus any custom stage
+only a "Harness unavailable" line (it can't be loaded and there is no cached copy) or a
+"Harness not loaded" line (the repo's `.logbook/logbook.json` names a server your key
+isn't for): skip this paragraph and find the canon exactly as below.** If it prints the design stage (its rules and guiding docs, such as `design.md`, plus any custom stage
 attached to `design`), it is canon the team set on purpose: the spec meets it, and names
 each harness rule it applies by number (`#12`) in its **Canon source** line. A file that opens
 with "cached copy … (stale)" is the last copy fetched: use it and say so in the spec. Then

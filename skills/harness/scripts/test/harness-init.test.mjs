@@ -45,6 +45,8 @@ const GIT_ENV = {
   GIT_COMMITTER_NAME: "test",
   GIT_COMMITTER_EMAIL: "test@example.com",
   GIT_CONFIG_NOSYSTEM: "1",
+  // The person's own git config (signing, hooks, default branch) stays out of the test repos.
+  GIT_CONFIG_GLOBAL: "/dev/null",
 };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -139,6 +141,25 @@ describe("facts", () => {
     assert.equal(f.notes.architecture.from, "README.md § Architecture");
     assert.match(f.notes.design.text, /Calm, dense screens/);
     assert.deepEqual(f.agentFiles, [{ path: "CLAUDE.md", chars: WEB["CLAUDE.md"].length }]);
+  });
+
+  test("product notes come from an About or Overview heading, not one that merely starts like it", () => {
+    const facts = (readme) => repoFacts({ repo: "acme/x", files: [{ path: "README.md", text: readme }], present: [] });
+    const loose = facts("# X\n\nX does a thing.\n\n## Overviews\n\nDashboards of every kind.\n\n## Productivity tips\n\nUse the keyboard.\n\n## Aboutness\n\nPhilosophy.\n");
+    assert.equal(loose.notes.product, undefined);
+    for (const heading of ["Overview", "About this project", "Why", "Features", "Product"]) {
+      const f = facts(`# X\n\nX does a thing.\n\n## ${heading}\n\nWho it is for.\n`);
+      assert.equal(f.notes.product && f.notes.product.from, `README.md § ${heading}`, heading);
+    }
+  });
+
+  test("the report lists agent files sorted by repo, whatever order the repos ran in", () => {
+    const one = (repo, path) => repoFacts({ repo, files: [{ path, text: "## Rules\n\n- Always lint.\n", agent: true }], present: [] });
+    const facts = [one("acme/web", "CLAUDE.md"), one("acme/api", "AGENTS.md")];
+    const plan = planInit({ pack: buildPack({ facts, templates: TEMPLATES, date: DATE }), harness: null });
+    const line = (fs) => renderInitReport(plan, fs).split("\n").find((l) => l.startsWith("Found "));
+    assert.equal(line(facts), "Found `AGENTS.md` in acme/api, `CLAUDE.md` in acme/web. Run `/logbook:harness import` to bring its rules into the harness too.");
+    assert.equal(line([...facts].reverse()), line(facts));
   });
 
   test("a CLAUDE.md that links to AGENTS.md is read once", () => {

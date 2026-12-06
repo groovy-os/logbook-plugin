@@ -21,6 +21,9 @@ and the loader resolves the board itself. It never guesses one.
 - **It prints only a "Harness unavailable" line**: Logbook couldn't be reached and there is
   no cached copy. Carry on exactly as you would have, and say once that the harness
   couldn't be loaded.
+- **It prints only a "Harness not loaded" line**: the repo's `.logbook/logbook.json` names
+  a Logbook server your key isn't for, so nothing was fetched. Carry on exactly as you
+  would have, and say once that the harness wasn't loaded and why.
 - **It prints the stage file**: read it and follow it for the work at hand, alongside the
   repo's own `CLAUDE.md` / `AGENTS.md`. It already holds any custom stage the team
   attached to `design`. When you follow a rule or find one broken, cite it by its number

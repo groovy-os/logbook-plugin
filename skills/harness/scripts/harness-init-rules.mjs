@@ -235,7 +235,8 @@ export function readmeFacts(text) {
 
 // Which existing sections fill which doc's "From the repo" part.
 const NOTE_HEADINGS = {
-  product: /^(about|overview|introduction|what (it|this) (is|does)|why\b|features|the product|product)/i,
+  // Anchored at both ends of the word: "Overviews" or "Productivity" is not product notes.
+  product: /^(about|overview|introduction|what (it|this) (is|does)|why|features|the product|product)\b/i,
   architecture: /(architecture|project structure|code structure|repo(sitory)? (layout|structure)|layout|how it works|modules|directory)/i,
   design: /(design system|\bdesign\b|\bui\b|\bux\b|style guide|styling|theming|\bbrand)/i,
 };
@@ -457,7 +458,11 @@ export function renderInitReport(plan, facts) {
       `The board's core file already takes ${plan.core.used.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters, ` +
         `so ${plan.core.moved_to_stages.map((t) => `"${t}"`).join(", ")} is filed under every stage instead of the core.`,
     );
-  const agentFiles = facts.flatMap((f) => f.agentFiles.map((a) => `\`${a.path}\` in ${f.repo}`));
+  // Sorted by repo, then path: the same line whichever repo init runs from.
+  const agentFiles = facts
+    .flatMap((f) => f.agentFiles.map((a) => ({ repo: f.repo, path: a.path, key: `${f.repo}\0${a.path}` })))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((a) => `\`${a.path}\` in ${a.repo}`);
   if (agentFiles.length)
     out.push(
       "",
