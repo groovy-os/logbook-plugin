@@ -6,7 +6,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -293,10 +293,14 @@ describe("similarity", () => {
   });
 });
 
+// Every section of CLAUDE_MD that can move: #2 Architecture … #6 Be kind.
+const ALL_MOVED = ["CLAUDE.md#2", "CLAUDE.md#3", "CLAUDE.md#4", "CLAUDE.md#5", "CLAUDE.md#6"];
+
 describe("trimFile", () => {
   test("shrinks the file to a pointer and keeps the kept sections word for word", () => {
-    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE });
+    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE, moved: ALL_MOVED });
     assert.ok(t.changed);
+    assert.deepEqual(t.removed, ALL_MOVED);
     assert.match(t.text, /^# Pantry — agent notes\n/);
     assert.match(t.text, /Logbook harness of the\n> `pantry` board/);
     assert.match(t.text, /@AGENTS\.md/);
@@ -304,22 +308,50 @@ describe("trimFile", () => {
     assert.match(t.text, /## Old notes\n<!-- logbook:keep -->\nThese stay in the file on purpose\./);
     assert.doesNotMatch(t.text, /Testing rules|squash|Architecture/);
     assert.ok(t.text.length < CLAUDE_MD.length);
-    // The pointer itself is short.
+    // The pointer itself is short, and claims nothing about session loading.
     const pointer = t.text.split("\n").filter((l) => l.startsWith(">")).join("\n");
     assert.ok(pointer.length < 500, `pointer is ${pointer.length} characters`);
+    assert.doesNotMatch(pointer, /loads/);
   });
 
-  test("a held section the person keeps stays in the file", () => {
-    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE, keep: ["CLAUDE.md#5"] });
+  test("only moved sections go: one that never reached the harness stays", () => {
+    // A partial write: #5 was held (or its create was refused), so it isn't moved.
+    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE, moved: ALL_MOVED.filter((id) => id !== "CLAUDE.md#5") });
     assert.match(t.text, /## Commit hygiene\n\nAlways squash commits before merging\./);
     assert.ok(t.kept.includes("CLAUDE.md#5"));
+    assert.ok(!t.removed.includes("CLAUDE.md#5"));
   });
 
-  test("a file with nothing to import is left as it is", () => {
-    const text = "@AGENTS.md\n";
-    const t = trimFile({ path: "CLAUDE.md", text, board: "pantry", date: DATE });
+  test("with nothing moved, the file is left as it is", () => {
+    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE });
     assert.equal(t.changed, false);
-    assert.equal(t.text, text);
+    assert.equal(t.text, CLAUDE_MD);
+    // A kept section can't be moved.
+    assert.equal(trimFile({ path: "CLAUDE.md", text: "@AGENTS.md\n", board: "p", date: DATE, moved: ["CLAUDE.md#1"] }).changed, false);
+  });
+});
+
+describe("include lines (@file) inside a section", () => {
+  const TEXT = "# Notes\n\n## Rules\n\n@docs/rules.md\n- Always run the tests before a push.\n\n```py\n@app.route\n```\n";
+
+  test("stay out of the entry, and the report says they stay in the file", () => {
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text: TEXT }], date: DATE });
+    const row = plan.sections.find((r) => r.heading === "Rules");
+    assert.deepEqual(row.includes, ["@docs/rules.md"]);
+    assert.match(renderImportReport(plan), /include line \(@docs\/rules\.md\) stays in the file/);
+    const entry = plan.creates.find((e) => e.source === row.id);
+    assert.doesNotMatch(entry.body, /@docs\/rules\.md/);
+    assert.match(entry.body, /Always run the tests/);
+    // A decorator in a code block is code, not an include.
+    assert.match(entry.body, /@app\.route/);
+  });
+
+  test("the trim carries them over, so the file still pulls them in", () => {
+    const t = trimFile({ path: "CLAUDE.md", text: TEXT, board: "pantry", date: DATE, moved: ["CLAUDE.md#2"] });
+    assert.ok(t.changed);
+    assert.deepEqual(t.includes, ["@docs/rules.md"]);
+    assert.match(t.text, /^@docs\/rules\.md$/m);
+    assert.doesNotMatch(t.text, /Always run the tests|@app\.route/);
   });
 });
 
@@ -393,7 +425,8 @@ describe("harness-scan import / trim", () => {
   test("accepting the trim makes one branch with one commit holding only the trimmed file", () => {
     const repo = newRepo();
     const before = state(repo);
-    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE, "--json"]);
+    const moved = ALL_MOVED.flatMap((id) => ["--moved", id]);
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, "--date", DATE, "--json"]);
     assert.equal(r.code, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.branch, `harness/trim-${DATE}`);
@@ -417,7 +450,7 @@ describe("harness-scan import / trim", () => {
     assert.equal(git(repo, "ls-remote", "--heads", "origin", out.branch), "");
 
     // A second trim the same day gets its own branch and folder.
-    const again = JSON.parse(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE, "--json"]).stdout);
+    const again = JSON.parse(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, "--date", DATE, "--json"]).stdout);
     assert.equal(again.branch, `harness/trim-${DATE}-2`);
     assert.ok(existsSync(again.worktree));
   });
@@ -425,16 +458,51 @@ describe("harness-scan import / trim", () => {
   test("trim refuses when the working copy differs from the base", () => {
     const repo = newRepo();
     writeFileSync(join(repo, "CLAUDE.md"), CLAUDE_MD + "\n## New\n\n- Always lint.\n");
-    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE]);
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--date", DATE]);
     assert.equal(r.code, 3);
     assert.match(r.stderr, /differs from origin\/main/);
     assert.equal(git(repo, "branch", "--list", "harness/*"), "");
   });
 
+  test("import refuses to run without the board's harness", () => {
+    const repo = newRepo();
+    const r = run(["import", repo, "--date", DATE]);
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /import needs --harness <file>: save get_harness's answer first/);
+  });
+
+  test("trim refuses without --moved, and on an id that names no imported section", () => {
+    const repo = newRepo();
+    const none = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE]);
+    assert.equal(none.code, 3);
+    assert.match(none.stderr, /trim needs --moved/);
+    const typo = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#99", "--date", DATE]);
+    assert.equal(typo.code, 3);
+    assert.match(typo.stderr, /CLAUDE\.md#99: no such imported section/);
+    // A kept section can't be moved either.
+    assert.equal(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#7", "--date", DATE]).code, 3);
+    assert.equal(git(repo, "branch", "--list", "harness/*"), "");
+  });
+
+  test("a linked folder leading out of the repo is not read", () => {
+    const repo = newRepo();
+    const outside = join(scratch, `outside-${counter}`);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "CLAUDE.md"), "## Secret\n\n- Never share this.\n");
+    symlinkSync(outside, join(repo, ".claude"));
+    const empty = join(scratch, "empty-harness.json");
+    writeFileSync(empty, JSON.stringify({ stages: [], entries: [] }));
+    const plan = JSON.parse(run(["import", repo, "--harness", empty, "--date", DATE, "--json"]).stdout);
+    assert.deepEqual(plan.files, ["CLAUDE.md", "AGENTS.md"]);
+    assert.equal(run(["import", repo, "--harness", empty, "--file", ".claude/CLAUDE.md"]).code, 3);
+  });
+
   test("bad input cannot run", () => {
     const repo = newRepo();
-    assert.equal(run(["trim", repo]).code, 3); // no --board
-    assert.equal(run(["import", repo, "--file", "../outside.md"]).code, 3);
+    const empty = join(scratch, "empty-harness.json");
+    writeFileSync(empty, JSON.stringify({ stages: [], entries: [] }));
+    assert.equal(run(["trim", repo, "--moved", "CLAUDE.md#3"]).code, 3); // no --board
+    assert.equal(run(["import", repo, "--harness", empty, "--file", "../outside.md"]).code, 3);
     assert.equal(run(["import", repo, "--harness", join(scratch, "nope.json")]).code, 3);
     assert.equal(run(["nonsense"]).code, 3);
   });

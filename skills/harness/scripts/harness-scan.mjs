@@ -4,10 +4,10 @@
 // and written by the agent through the Logbook MCP tools; this script only
 // takes a saved get_harness answer as input.
 //
-//   node harness-scan.mjs init   [repo] [--with <path>]... [--linked <owner/name>]...
-//                                [--harness <file|->] [--confirmed] [--date <YYYY-MM-DD>] [--json]
-//   node harness-scan.mjs import [repo] [--file <path>]... [--harness <file|->] [--date <YYYY-MM-DD>] [--json]
-//   node harness-scan.mjs trim   [repo] --board <slug> [--file <path>]... [--keep <section id>]...
+//   node harness-scan.mjs init   [repo] --harness <file|-> [--with <path>]... [--linked <owner/name>]...
+//                                [--confirmed] [--date <YYYY-MM-DD>] [--json]
+//   node harness-scan.mjs import [repo] --harness <file|-> [--file <path>]... [--date <YYYY-MM-DD>] [--json]
+//   node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]...
 //                                [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
 //
 // init and import only read: they never write to the repo. trim is the one
@@ -29,20 +29,22 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const TEMPLATES_DIR = join(HERE, "..", "references", "templates");
 
 const USAGE = `usage:
-  node harness-scan.mjs init   [repo] [--with <path>]... [--linked <owner/name>]...
-                               [--harness <file|->] [--confirmed] [--date <YYYY-MM-DD>] [--json]
-  node harness-scan.mjs import [repo] [--file <path>]... [--harness <file|->] [--date <YYYY-MM-DD>] [--json]
-  node harness-scan.mjs trim   [repo] --board <slug> [--file <path>]... [--keep <section id>]...
+  node harness-scan.mjs init   [repo] --harness <file|-> [--with <path>]... [--linked <owner/name>]...
+                               [--confirmed] [--date <YYYY-MM-DD>] [--json]
+  node harness-scan.mjs import [repo] --harness <file|-> [--file <path>]... [--date <YYYY-MM-DD>] [--json]
+  node harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]...
                                [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--json]
 
   repo            a path inside the repo (default: current directory)
   --with <path>   init: also read another of the board's repos (a checkout); repeat
   --linked <repo> init: a repo linked to the board whose checkout isn't here; repeat
-  --harness <f>   the get_harness answer saved as JSON (- for stdin)
+  --harness <f>   init/import, required: the get_harness answer saved as JSON
+                  (- for stdin). A board with no harness answers "entries": [].
   --confirmed     init: the person said yes to adding to an existing harness
   --file <path>   import/trim: the agent file(s) to import, repo-relative
                   (default: CLAUDE.md, AGENTS.md and .claude/CLAUDE.md, those present)
-  --keep <id>     trim: leave this section in the file (a held section, e.g. CLAUDE.md#4)
+  --moved <id>    trim, required: a section whose entry the harness now holds
+                  (e.g. CLAUDE.md#4); repeat. Only these leave the file.
   --board <slug>  trim: the board the pointer names
   --base <branch> trim: the branch to cut from (default: origin's default branch)
   --json          print the full result as JSON
@@ -57,8 +59,8 @@ const PRESENCE = ["pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock", "packa
 const FILE_MAX = 256 * 1024;
 
 function parseArgs(argv) {
-  const opts = { cmd: null, repo: ".", with: [], linked: [], harness: null, confirmed: false, files: [], keep: [], board: null, base: null, date: null, message: null, json: false, help: false };
-  const takes = { "--with": "with", "--linked": "linked", "--file": "files", "--keep": "keep" };
+  const opts = { cmd: null, repo: ".", with: [], linked: [], harness: null, confirmed: false, files: [], moved: [], board: null, base: null, date: null, message: null, json: false, help: false };
+  const takes = { "--with": "with", "--linked": "linked", "--file": "files", "--moved": "moved" };
   const single = { "--harness": "harness", "--board": "board", "--base": "base", "--date": "date", "--message": "message" };
   let repoSeen = false;
   for (let i = 0; i < argv.length; i++) {
@@ -139,8 +141,10 @@ function readInside(top, rel) {
   } catch {
     return null; // a dangling link
   }
+  // Every read, link or not, must resolve inside the repo: a linked folder
+  // (.claude -> elsewhere) leads out just as a linked file does.
   const realTop = realpathSync(top);
-  if (st.isSymbolicLink() && real !== realTop && !real.startsWith(realTop + sep)) return null;
+  if (!real.startsWith(realTop + sep)) return null;
   const rst = lstatSync(real);
   if (!rst.isFile() || rst.size > FILE_MAX) return null;
   return { text: readFileSync(real, "utf8"), real };
@@ -205,8 +209,13 @@ export function loadTemplates(dir = TEMPLATES_DIR) {
   };
 }
 
-function readHarness(arg) {
-  if (arg === null) return null;
+function readHarness(arg, cmd) {
+  // Required: without the board's harness, init can't know to ask first and
+  // import can't find duplicates or contradictions.
+  if (arg === null)
+    throw new CannotRun(
+      `${cmd} needs --harness <file>: save get_harness's answer first (a board with no harness answers "entries": [])`,
+    );
   let text;
   try {
     text = arg === "-" ? readFileSync(0, "utf8") : readFileSync(arg, "utf8");
@@ -229,7 +238,7 @@ function runInit(opts) {
   const scans = [opts.repo, ...opts.with].map((p) => scanRepo(p));
   const facts = scans.map(repoFacts);
   const pack = buildPack({ facts, linked: opts.linked, templates: loadTemplates(), date: opts.date ?? today() });
-  const plan = planInit({ pack, harness: readHarness(opts.harness), confirmed: opts.confirmed });
+  const plan = planInit({ pack, harness: readHarness(opts.harness, "init"), confirmed: opts.confirmed });
   const report = renderInitReport(plan, facts);
   return { result: { ...plan, repos: facts.map((f) => f.repo).sort(), report }, report };
 }
@@ -247,14 +256,17 @@ function importFiles(top, files) {
 }
 
 function runImport(opts) {
+  const harness = readHarness(opts.harness, "import");
   const top = topOf(opts.repo);
   const files = importFiles(top, opts.files);
   if (files.length === 0) throw new CannotRun(`no ${AGENT_FILES.join(", ")} in ${top}; name one with --file`);
   const date = opts.date ?? today();
-  const plan = planImport({ files, harness: readHarness(opts.harness), date });
+  const plan = planImport({ files, harness, date });
   const report = renderImportReport(plan);
+  // The preview assumes every entry in `creates` reaches the harness.
+  const moved = plan.creates.map((e) => e.source);
   const trimPreview = files.map((f) => {
-    const t = trimFile({ path: f.path, text: f.text, board: "<board>", date });
+    const t = trimFile({ path: f.path, text: f.text, board: "<board>", date, moved });
     return { path: f.path, changed: t.changed, chars_before: f.text.length, chars_after: t.changed ? t.text.length : f.text.length, removed: t.removed, kept: t.kept };
   });
   return { result: { ...plan, files: files.map((f) => f.path), trim_preview: trimPreview, report }, report };
@@ -283,6 +295,8 @@ function freeBranch(top, date) {
 
 function runTrim(opts) {
   if (!opts.board) throw new CannotRun("trim needs --board <slug>: the board the pointer names");
+  if (opts.moved.length === 0)
+    throw new CannotRun("trim needs --moved <section id> for each section whose entry the harness now holds");
   const top = tryGit(resolve(opts.repo), ["rev-parse", "--show-toplevel"]);
   if (!top) throw new CannotRun(`${opts.repo} is not in a git repo`);
   if (!tryGit(top, ["remote", "get-url", "origin"])) throw new CannotRun("the repo has no origin remote to cut the trim from");
@@ -299,6 +313,7 @@ function runTrim(opts) {
   // The trim is cut from origin/<base>, so it must remove exactly what the
   // import read: refuse when the working copy differs from the base's.
   const trims = [];
+  const matched = new Set();
   for (const f of working) {
     if (lstatSync(join(top, f.path)).isSymbolicLink())
       throw new CannotRun(`${f.path} is a link: trim the file it points to instead`);
@@ -310,9 +325,13 @@ function runTrim(opts) {
     }
     if (baseText !== f.text)
       throw new CannotRun(`${f.path} here differs from origin/${base}: import and trim the same text (pull, or push and merge your change, first)`);
-    const t = trimFile({ path: f.path, text: f.text, board: opts.board, date, keep: opts.keep });
+    const t = trimFile({ path: f.path, text: f.text, board: opts.board, date, moved: opts.moved });
     if (t.changed) trims.push({ path: f.path, ...t });
+    for (const id of t.removed) matched.add(id);
   }
+  // A --moved id that names no movable section is a typo, not a no-op.
+  const unknown = opts.moved.filter((id) => !matched.has(id));
+  if (unknown.length) throw new CannotRun(`--moved ${unknown.join(", ")}: no such imported section in ${working.map((f) => f.path).join(", ")}`);
   if (trims.length === 0) return { result: { changed: false, branch: null, files: [] }, report: "Nothing to trim: every section stays in the file." };
 
   const { branch, folder } = freeBranch(top, date);
@@ -323,12 +342,13 @@ function runTrim(opts) {
   git(folder, ["add", "--", ...paths]);
   git(folder, ["commit", "--quiet", "-m", message, "--", ...paths]);
   const commit = git(folder, ["rev-parse", "HEAD"]).trim();
-  const result = { changed: true, branch, worktree: folder, base, commit, files: trims.map((t) => ({ path: t.path, removed: t.removed, kept: t.kept, chars: t.text.length })) };
+  const result = { changed: true, branch, worktree: folder, base, commit, files: trims.map((t) => ({ path: t.path, removed: t.removed, kept: t.kept, includes: t.includes, chars: t.text.length })) };
   const report = [
     `Trim committed on \`${branch}\` in ${folder} (from origin/${base}), one commit:`,
-    ...trims.map((t) => `- \`${t.path}\`: ${t.removed.length} sections moved to the harness, ${t.kept.length} kept, now ${t.text.length} characters`),
+    ...trims.map((t) => `- \`${t.path}\`: ${t.removed.length} moved to the harness, ${t.kept.length} kept, now ${t.text.length} characters`),
     "",
     `Nothing is pushed. Push with \`git -C ${folder} push -u origin refs/heads/${branch}:refs/heads/${branch}\`.`,
+    `Once the pull request is open, the folder can go: \`git worktree remove ${folder}\` (the branch stays).`,
   ].join("\n");
   return { result, report };
 }

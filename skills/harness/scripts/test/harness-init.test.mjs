@@ -165,6 +165,7 @@ describe("buildPack", () => {
     assert.equal(p.filter((e) => e.core).length, 1);
     assert.equal(new Set(titles).size, titles.length);
     assert.ok(p.length <= 20, `lean: ${p.length} entries`);
+    assert.match(p.find((e) => e.title === "Design / UX playbook").body, /every design session/);
   });
 
   test("fills from the repo, and marks every unfilled part as a blank with a prompt", () => {
@@ -234,6 +235,20 @@ describe("planInit", () => {
     }
   });
 
+  test("a core near its cap: the starter core rule goes to every stage instead", () => {
+    const full = { entries: [entry(1, "Big", { core: true, stages: [], chars: CORE_MAX - 50 })] };
+    const plan = planInit({ pack: p, harness: full, confirmed: true });
+    const rule = plan.creates.find((e) => e.title === "Decide against the guiding docs");
+    assert.equal(rule.core, false);
+    assert.deepEqual(rule.stages, DEFAULT_STAGE_KEYS);
+    assert.equal(entryProblem(rule), null);
+    assert.ok(plan.core.used + plan.core.added <= CORE_MAX);
+    assert.deepEqual(plan.core.moved_to_stages, ["Decide against the guiding docs"]);
+    assert.match(renderInitReport(plan, []), /filed under every stage instead of the core/);
+    // With room, it stays in the core.
+    assert.equal(planInit({ pack: p, harness: null }).creates.find((e) => e.title === "Decide against the guiding docs").core, true);
+  });
+
   test("only retired entries is still no harness", () => {
     const plan = planInit({ pack: p, harness: { entries: [entry(1, "Old", { status: "retired" })] } });
     assert.equal(plan.decision, "write");
@@ -256,6 +271,13 @@ describe("planInit", () => {
   });
 });
 
+// The get_harness answer of a board that never used its harness.
+function emptyHarness() {
+  const file = join(scratch, "empty-harness.json");
+  writeFileSync(file, JSON.stringify({ stages: [], entries: [] }));
+  return file;
+}
+
 describe("harness-scan init", () => {
   const run = (args, cwd = scratch) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", env: GIT_ENV });
@@ -265,8 +287,8 @@ describe("harness-scan init", () => {
   test("the same pack from either repo, and the repo is left untouched", () => {
     const web = newRepo("acme/pantry-web", WEB);
     const api = newRepo("acme/pantry-api", API);
-    const a = run(["init", web, "--with", api, "--date", DATE, "--json"]);
-    const b = run(["init", "--with", web, "--date", DATE, "--json"], api);
+    const a = run(["init", web, "--with", api, "--harness", emptyHarness(), "--date", DATE, "--json"]);
+    const b = run(["init", "--with", web, "--harness", emptyHarness(), "--date", DATE, "--json"], api);
     assert.equal(a.code, 0, a.stderr);
     assert.equal(b.code, 0, b.stderr);
     const pa = JSON.parse(a.stdout);
@@ -294,15 +316,23 @@ describe("harness-scan init", () => {
 
   test("the markdown report lists the entries and points at import", () => {
     const web = newRepo("acme/pantry-web", WEB);
-    const r = run(["init", web, "--date", DATE]);
+    const r = run(["init", web, "--harness", emptyHarness(), "--date", DATE]);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /This board has no harness yet\./);
     assert.match(r.stdout, /\| product\.md \| doc \| plan, design \|/);
     assert.match(r.stdout, /Run `\/logbook:harness import`/);
   });
 
+  test("refuses to run without the board's harness, so it can never skip asking", () => {
+    const web = newRepo("acme/pantry-web", WEB);
+    const r = run(["init", web, "--date", DATE, "--json"]);
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /init needs --harness <file>: save get_harness's answer first/);
+    assert.equal(r.stdout, "");
+  });
+
   test("bad arguments cannot run", () => {
-    assert.equal(run(["init", join(scratch, "no-such-dir")]).code, 3);
+    assert.equal(run(["init", join(scratch, "no-such-dir"), "--harness", emptyHarness()]).code, 3);
     assert.equal(run(["init", "--date", "06/12/2026"]).code, 3);
     assert.equal(run(["init", "--bogus"]).code, 3);
   });

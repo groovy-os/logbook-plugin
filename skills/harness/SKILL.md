@@ -36,12 +36,15 @@ nothing into the repo except the trim pull request the person accepts.
   a saved `get_harness` answer.
 
   ```bash
-  node <skill dir>/scripts/harness-scan.mjs init   [repo] [--with <checkout>]... [--linked <owner/name>]... --harness <file> [--confirmed] --json
-  node <skill dir>/scripts/harness-scan.mjs import [repo] [--file <path>]... --harness <file> --json
-  node <skill dir>/scripts/harness-scan.mjs trim   [repo] --board <slug> [--file <path>]... [--keep <section id>]... [--base <branch>] --json
+  node <skill dir>/scripts/harness-scan.mjs init   [repo] --harness <file> [--with <checkout>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs import [repo] --harness <file> [--file <path>]... [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] --json
   ```
 
   Exit `0` done, `3` could not run (the message says why). `init` and `import` only read.
+  `--harness` is required for both: without the board's harness, init could not know to
+  ask first and import could not find duplicates. A board with no harness still answers
+  (`"entries": []`); save that.
 - **Save `get_harness` answers outside the repo**, in a fresh temporary folder
   (`mktemp -d`), exactly as the tool returned them. Never write scratch files into the repo.
 - **The core is capped at 8,000 characters** (a session's start-of-session context is
@@ -117,9 +120,12 @@ read. Never replace a blank with an invented answer.
      is about no stage in particular joins the always-on core while the core has room;
    - **guiding doc**: description (architecture, stack, commands, domain), filed under
      its stages;
-   - **kept in the file**: the title, `@file` include lines, sections about the repo
-     rather than agents (license, contact), sections marked `<!-- logbook:keep -->`, and
-     anything over 50,000 characters.
+   - **kept in the file**: the title, sections that are only `@file` include lines,
+     sections about the repo rather than agents (license, contact), sections marked
+     `<!-- logbook:keep -->`, and anything over 50,000 characters.
+
+   An `@file` include line inside a section that moves never goes into its entry (nothing
+   on the server expands it). The report says so, and the trim keeps the line in the file.
 
    A section that **duplicates** a harness entry (or an earlier section), or
    **contradicts** one (opposite instructions about the same thing), is **held**: listed,
@@ -132,27 +138,36 @@ read. Never replace a blank with an invented answer.
    - *Skip it: the harness already says this*: create nothing.
    - *Replace harness #n with it*: `update_harness_entry` on #n with the section's text,
      `expected_version` from `get_harness_entry`, and a `note` naming the file.
-   - *Keep it in the file*: create nothing, and keep it in the trim (`--keep <id>`).
+   - *Keep it in the file*: create nothing; it stays in the file.
 
    A contradiction is the team's call. Never pick a side because one text is newer or
    longer.
 5. **Write.** Once they approve the plan, create every entry in `creates`, then the held
    ones they chose, with `create_harness_entry` (same fields as init). Stop at the first
    refusal and report what was and wasn't created.
-6. **Report** the entries created (number, title, stages or core), the sections kept in
+6. **Keep the list of what moved.** A section has **moved** only when the harness now
+   holds it: its entry was created, it replaced harness #n, or the person skipped it
+   because the harness already says it. Write the moved section ids (`source`, e.g.
+   `CLAUDE.md#3`) down as you go. A section whose create was refused, never ran, or that
+   the person declined, kept in the file or left undecided, has not moved.
+7. **Report** the entries created (number, title, stages or core), the sections kept in
    the file, and the held sections with what was decided for each.
 
 ### The trim: one pull request, only if accepted
 
 The trim shrinks each imported file to its title, a short pointer to the board's harness,
-and the sections kept in it. Nothing in the repo changes unless the person says yes.
+its include lines, and every section that has not moved. Only the sections you pass with
+`--moved` leave the file, so a rule that never reached the harness can't be deleted. With
+nothing moved (every write refused or declined), don't offer the trim. Nothing in the repo
+changes unless the person says yes.
 
 1. **Before offering, check that sessions load the harness.** The plugin's session-start
    loader is a hook under `<skill dir>/../../hooks/`. If this plugin has no harness hook
    there, trimming would take these rules out of every session: say so plainly and
    recommend declining for now. Offer it either way; it is the person's call.
 2. **Offer it once.** Show `trim_preview` (characters before and after, sections moved and
-   kept) and ask: "Open one pull request that trims CLAUDE.md to a pointer to the harness?
+   kept; it assumes every entry in `creates` was written, so name any that wasn't) and
+   ask: "Open one pull request that trims CLAUDE.md to a pointer to the harness?
    You can decline; nothing in the repo changes then." Declined → stop. No branch, no file.
 3. **Accepted.** Find the base branch the way `/logbook:map` does
    (`git symbolic-ref --short refs/remotes/origin/HEAD`, else
@@ -160,12 +175,11 @@ and the sections kept in it. Nothing in the repo changes unless the person says 
 
    ```bash
    node <skill dir>/scripts/harness-scan.mjs trim --board <slug> --base <base> \
-     --file CLAUDE.md [--file AGENTS.md] [--keep <id>]... --message "<message>" --json
+     --file CLAUDE.md [--file AGENTS.md] --moved <id> [--moved <id>]... --message "<message>" --json
    ```
 
-   - `--keep` each held section the person chose to keep in the file, and each held
-     section left undecided. Sections created in the harness, or skipped because the
-     harness already has them, go.
+   - `--moved` each section id on your moved list (step 6), and nothing else. Every other
+     section stays in the file. An id that names no imported section stops the trim.
    - The message follows the repo's commit convention (read `git log -20 --format=%s`):
      `docs(harness): …` in a conventional-commits repo; the default is `harness: …`.
    - The script fetches `origin/<base>` and refuses if a file there differs from the one
@@ -173,7 +187,8 @@ and the sections kept in it. Nothing in the repo changes unless the person says 
    - It cuts `harness/trim-<yyyy-mm-dd>` (with `-2`, `-3`, … if taken) with `--no-track`
      into a new sibling worktree, writes only the trimmed files, and commits only them
      (`git commit -- <files>`). It never touches the person's checkout, and never
-     reuses, resets or removes an existing branch or worktree.
+     reuses, resets or removes an existing branch or worktree. Its answer names the
+     folder (`worktree`), next to the repo as `<repo>-harness-trim-<date>`.
 4. **Push and open the pull request** from the new worktree, with an explicit refspec:
 
    ```bash
@@ -184,6 +199,9 @@ and the sections kept in it. Nothing in the repo changes unless the person says 
    The body says the file's rules now live in the `<slug>` board's harness, lists the
    entries created (number and title) and the sections kept, and that declining or
    closing the pull request changes nothing. Never merge it.
+5. **Tell the person where the worktree is**, and that once the pull request is open it
+   can go with `git worktree remove <worktree>` (the branch stays on the remote). Don't
+   remove it yourself unless they ask.
 
 ## What this skill never does
 

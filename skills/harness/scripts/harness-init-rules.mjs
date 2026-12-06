@@ -372,7 +372,7 @@ export function buildPack({ facts, linked = [], templates, date }) {
     entries.push({
       kind: "skill",
       title: `${name} playbook`,
-      body: fillTemplate(templates.skill, { ...values, stage_name: name, stage_lower: name.toLowerCase() }),
+      body: fillTemplate(templates.skill, { ...values, stage_name: name, stage_lower: key }),
       stages: [key],
       core: false,
       note,
@@ -406,11 +406,24 @@ const normTitle = (t) => (t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").tri
 export function planInit({ pack, harness = null, confirmed = false }) {
   const active = ((harness && harness.entries) || []).filter((e) => e && e.status !== "retired");
   const have = new Set(active.map((e) => normTitle(e.title)));
-  const proposed = pack.filter((e) => !have.has(normTitle(e.title)));
   const skipped = pack.filter((e) => have.has(normTitle(e.title))).map((e) => e.title);
   const used = active.filter((e) => e.core).reduce((n, e) => n + (e.chars ?? (e.body ?? "").length), 0);
-  const added = proposed.filter((e) => e.core).reduce((n, e) => n + e.body.length, 0);
-  const core = { used, added, max: CORE_MAX };
+  // A starter core rule that would push the core past its cap is filed under
+  // every default stage instead: it still loads wherever a stage runs.
+  let added = 0;
+  const moved = [];
+  const proposed = pack
+    .filter((e) => !have.has(normTitle(e.title)))
+    .map((e) => {
+      if (!e.core) return e;
+      if (used + added + e.body.length <= CORE_MAX) {
+        added += e.body.length;
+        return e;
+      }
+      moved.push(e.title);
+      return { ...e, core: false, stages: [...DEFAULT_STAGE_KEYS] };
+    });
+  const core = { used, added, max: CORE_MAX, moved_to_stages: moved };
   if (active.length === 0)
     return { decision: "write", reason: "This board has no harness yet.", existing: 0, creates: pack, proposed: pack, skipped: [], core };
   const reason = `This board's harness already has ${active.length} active entr${active.length === 1 ? "y" : "ies"}.`;
@@ -434,6 +447,12 @@ export function renderInitReport(plan, facts) {
     out.push(`| ${e.title} | ${e.kind} | ${e.core ? "core" : e.stages.join(", ")} | ${e.blanks.length} |`);
   const blanks = plan.proposed.reduce((n, e) => n + e.blanks.length, 0);
   out.push("", `${plan.proposed.length} entries, ${blanks} blanks marked \`[[blank: …]]\`, each with its prompt.`);
+  if (plan.core.moved_to_stages.length)
+    out.push(
+      "",
+      `The board's core already holds ${plan.core.used.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters, ` +
+        `so ${plan.core.moved_to_stages.map((t) => `"${t}"`).join(", ")} is filed under every stage instead of the core.`,
+    );
   const agentFiles = facts.flatMap((f) => f.agentFiles.map((a) => `\`${a.path}\` in ${f.repo}`));
   if (agentFiles.length)
     out.push(

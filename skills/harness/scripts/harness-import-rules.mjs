@@ -288,13 +288,29 @@ export function stagesFor(heading, body) {
   return DEFAULT_STAGE_KEYS.filter((_, i) => scores[i] >= 2 && scores[i] >= top / 2);
 }
 
+/**
+ * A section body's `@file` include lines (outside code blocks, where Claude
+ * Code expands them) and the body without them. Nothing on the server expands
+ * an include, so an entry never carries one: the trim keeps them in the file.
+ */
+export function splitIncludes(body) {
+  const includes = [];
+  const rest = [];
+  let fence = null;
+  for (const line of normalizeNewlines(body).split("\n")) {
+    const f = line.match(FENCE_RE);
+    if (f) {
+      if (fence === null) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length && line.trim() === f[1]) fence = null;
+      rest.push(line);
+    } else if (fence === null && INCLUDE_RE.test(line)) includes.push(line.trim());
+    else rest.push(line);
+  }
+  return { includes, rest: trimBlankLines(rest).join("\n") };
+}
+
 // What a section says once includes, comments and blank lines are set aside.
-const substance = (body) =>
-  withoutComments(normalizeNewlines(body))
-    .split("\n")
-    .filter((l) => l.trim() !== "" && !INCLUDE_RE.test(l))
-    .join("\n")
-    .trim();
+const substance = (body) => withoutComments(splitIncludes(body).rest).trim();
 
 /**
  * Sort one section: { bucket: rule|doc|kept, reason, stages (topic stages,
@@ -305,7 +321,7 @@ export function classifySection(section) {
   const { heading, body, raw } = section;
   if (raw.includes(KEEP_MARK)) return { bucket: "kept", reason: "marked to keep in the file", stages: [] };
   if (!substance(body)) {
-    if (normalizeNewlines(body).split("\n").some((l) => INCLUDE_RE.test(l)))
+    if (splitIncludes(body).includes.length)
       return { bucket: "kept", reason: "an include line (@file): it stays so the file still pulls that file in", stages: [] };
     const reason = heading
       ? "a heading with nothing under it"
@@ -397,31 +413,38 @@ export function planImport({ files, harness = null, date }) {
       sections.push(row);
       if (c.bucket === "kept") continue;
 
-      const candidate = { title, body: s.body };
+      // An include line can't live in an entry: it stays in the file, and the
+      // trim carries it over. The entry holds the rest of the section.
+      const { includes, rest: body } = splitIncludes(s.body);
+      if (includes.length) {
+        row.includes = includes;
+        row.reason += `; its include line${includes.length === 1 ? "" : "s"} (${includes.join(", ")}) stay${includes.length === 1 ? "s" : ""} in the file`;
+      }
+      const candidate = { title, body };
       for (const e of existing) {
         const d = duplicateOf(candidate, { title: e.title, body: e.body });
         if (d) row.duplicates.push({ entry: e.number, title: e.title, why: d.why });
         if (e.body)
-          for (const x of contradictionsBetween(s.body, e.body))
+          for (const x of contradictionsBetween(body, e.body))
             row.contradictions.push({ entry: e.number, title: e.title, ...x });
       }
       for (const prev of accepted) {
         const d = duplicateOf(candidate, prev);
         if (d) row.duplicates.push({ section: prev.id, title: prev.title, why: d.why });
-        for (const x of contradictionsBetween(s.body, prev.body))
+        for (const x of contradictionsBetween(body, prev.body))
           row.contradictions.push({ section: prev.id, title: prev.title, ...x });
       }
-      accepted.push({ id, title, body: s.body });
+      accepted.push({ id, title, body });
 
       if (c.stages.length) {
         row.stages = c.stages;
-      } else if (c.bucket === "rule" && s.body.length <= CORE_ENTRY_MAX && coreTotal + s.body.length <= CORE_MAX) {
+      } else if (c.bucket === "rule" && body.length <= CORE_ENTRY_MAX && coreTotal + body.length <= CORE_MAX) {
         row.core = true;
         row.reason += "; applies everywhere, so it joins the always-on core";
       } else if (c.bucket === "rule") {
         row.stages = GENERAL_RULE_STAGES;
         row.reason +=
-          s.body.length > CORE_ENTRY_MAX
+          body.length > CORE_ENTRY_MAX
             ? `; applies everywhere but is too long for the core, so it goes to ${GENERAL_RULE_STAGES.join(" and ")}`
             : `; the core would pass ${CORE_MAX.toLocaleString("en-US")} characters, so it goes to ${GENERAL_RULE_STAGES.join(" and ")}`;
       } else {
@@ -431,12 +454,12 @@ export function planImport({ files, harness = null, date }) {
 
       // A held section's core share is reserved too, so creating it once the
       // person chooses to can't push the core over its budget.
-      if (row.core) coreTotal += s.body.length;
+      if (row.core) coreTotal += body.length;
       const entry = {
         source: id,
         kind: c.bucket,
         title,
-        body: s.body,
+        body,
         stages: row.stages,
         core: row.core,
         note: `Imported by /logbook:harness import from ${file.path} § ${row.heading}, ${date}.`.slice(0, NOTE_MAX),
@@ -474,6 +497,8 @@ export function planImport({ files, harness = null, date }) {
 
 const cell = (s) => String(s).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
 
+const n = (k, one, many = one + "s") => `${k} ${k === 1 ? one : many}`;
+
 function withName(x) {
   return x.entry !== undefined ? `harness #${x.entry} "${x.title}"` : `${x.section} "${x.title}"`;
 }
@@ -491,8 +516,8 @@ export function renderImportReport(plan) {
   const c = plan.counts;
   out.push(
     "",
-    `${c.sections} sections: ${c.rule} rules, ${c.doc} docs, ${c.kept} kept in the file. ` +
-      `${c.creates} entries ready to create; ${c.held} held. ` +
+    `${n(c.sections, "section")}: ${n(c.rule, "rule")}, ${n(c.doc, "doc")}, ${c.kept} kept in the file. ` +
+      `${n(c.creates, "entry", "entries")} ready to create; ${c.held} held. ` +
       `Core: ${plan.core.used.toLocaleString("en-US")} + ${plan.core.added.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters.`,
   );
   const heldRows = plan.sections.filter((r) => r.held);
@@ -511,39 +536,47 @@ export function renderImportReport(plan) {
 // The trim
 
 /**
- * The file shrunk to a pointer: its title, a short note that its rules live in
- * the board's harness, and the sections that stay (kept-as-is, plus any whose
- * id is in `keep` — a held section the person chose to leave in the file).
+ * The file shrunk to a pointer: its title, a short note that its rules moved
+ * to the board's harness, and everything else. Only the sections whose id is
+ * in `moved` go: the ones whose entry the harness now holds (created,
+ * replaced into an entry, or skipped because the harness already had them).
+ * A section that never reached the harness stays, and so does a kept one.
+ * Include lines (`@file`) from a moved section are carried over, so the file
+ * still pulls in what it pulled in before.
  *
- * Returns { text, changed, removed, kept }.
+ * Returns { text, changed, removed, kept, includes }.
  */
-export function trimFile({ path, text, board, date, keep = [] }) {
+export function trimFile({ path, text, board, date, moved = [] }) {
   const sections = splitSections(text);
   const stays = [];
   const removed = [];
+  const includes = [];
   let title = null;
   for (const s of sections) {
     const id = sectionId(path, s.index);
     if (s.heading === null && s.title) title = s.title;
-    if (classifySection(s).bucket === "kept" || keep.includes(id)) stays.push({ id, s });
-    else removed.push(id);
+    if (classifySection(s).bucket !== "kept" && moved.includes(id)) {
+      removed.push(id);
+      includes.push(...splitIncludes(s.body).includes);
+    } else stays.push({ id, s });
   }
-  if (removed.length === 0) return { text, changed: false, removed, kept: stays.map((x) => x.id) };
+  const kept = stays.map((x) => x.id);
+  if (removed.length === 0) return { text, changed: false, removed, kept, includes };
 
   const parts = [];
   if (title) parts.push(`# ${title}`);
   parts.push(
     [
-      `> The rules and guiding docs for agents in this repo live in the Logbook harness of the`,
-      `> \`${board}\` board, not in this file: the logbook plugin loads them into each session.`,
-      `> Change them in Flight Deck's Harness tab or with the harness tools, not here.`,
-      `> (${removed.length} section${removed.length === 1 ? "" : "s"} moved from this file on ${date}.)`,
+      `> The rules and guiding docs for agents in this repo moved to the Logbook harness of the`,
+      `> \`${board}\` board. Read and change them there (Flight Deck's Harness tab, or the`,
+      `> harness tools), not here. (${n(removed.length, "section")} moved from this file on ${date}.)`,
     ].join("\n"),
   );
+  if (includes.length) parts.push(includes.join("\n"));
   for (const { s } of stays) {
     // The preamble's title is already written above; keep the rest of it.
     const chunk = s.heading === null && s.title ? s.body : s.raw;
     if (chunk.trim()) parts.push(chunk);
   }
-  return { text: parts.join("\n\n") + "\n", changed: true, removed, kept: stays.map((x) => x.id) };
+  return { text: parts.join("\n\n") + "\n", changed: true, removed, kept, includes };
 }
