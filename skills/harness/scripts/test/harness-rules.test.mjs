@@ -153,7 +153,6 @@ test("MCP config: ${VAR} is never expanded, in any value", () => {
   }
   assert.deepEqual(got, { local: { url: null, key: null }, user: { url: "https://www.logbk.dev/api/mcp", key: null } });
   assert.ok(!JSON.stringify(got).includes("ghp_secret"));
-  assert.ok(!JSON.stringify(got).includes(EVIL));
   const dflt = JSON.stringify({ mcpServers: { logbook: entry("https://x.dev/api/mcp", "${K:-lgbk_default}") } });
   assert.equal(mcpFromConfig({ claudeJson: dflt }).user.key, null);
 });

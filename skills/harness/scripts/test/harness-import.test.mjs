@@ -402,6 +402,26 @@ describe("the core budget, as the server renders core.md", () => {
     assert.deepEqual(p.held_entries[0].replaces, [{ entry: 5, fits_core: true, update: { body: p.held_entries[0].body } }]);
   });
 
+  test("a core section is created or replaces #n, not both: only the larger share is reserved", () => {
+    const core = [...existing.slice(0, 4), { ...existing[4], title: "Ground rules", body: "- Always explain why.", version: 1 }];
+    const room = CORE_MAX - serverCore(core).length;
+    // A short general rule: it fits the core as a new entry, and as #5's new body, but not as both.
+    const body = "- Always explain why " + "the change matters to the reader. ".repeat(Math.ceil((room * 0.6) / 34)).trim();
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text: `## Ground rules\n\n${body}\n` }], harness: { entries: core }, date: DATE, board });
+    const [held] = plan.held_entries;
+    assert.equal(held.core, true, "joins the core if created");
+    const create = serverCore([...core, { number: 6, version: 1, ...held }]).length;
+    const [x] = held.replaces;
+    const replace = serverCore(core.map((e) => (e.number === 5 ? { ...e, body: x.update.body, version: 2 } : e))).length;
+    assert.ok(create <= CORE_MAX && replace <= CORE_MAX, "each choice alone fits");
+    assert.ok(create - serverCore(core).length + (replace - serverCore(core).length) > room, "both together would not");
+    assert.equal(x.fits_core, true);
+    assert.deepEqual(Object.keys(x.update), ["body"]);
+    // The plan's count covers whichever the person picks, and stays inside the cap.
+    const total = plan.core.used + plan.core.added;
+    assert.ok(total >= Math.max(create, replace) && total <= CORE_MAX, `total ${total}`);
+  });
+
   test("two replaces that each fit alone can't overflow the core together", () => {
     const core = [
       ...existing.slice(0, 3),

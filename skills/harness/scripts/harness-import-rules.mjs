@@ -566,8 +566,10 @@ export function planImport({ files, harness = null, date, board = null }) {
  * `number`, `expected_version` and `note`: the new body, and, when the core
  * would pass CORE_MAX as the server renders it (the update bumps the version
  * too), `core: false` with stages, so the entry leaves the core instead of
- * overflowing it. The growth of each replace that fits is reserved, like a held
- * create's share, so any mix of choices stays inside the budget.
+ * overflowing it. Each held section reserves the larger of its create share
+ * and its largest fitting replace's growth (it can be one or the other), so
+ * any mix of choices stays inside the budget. Two sections that could both
+ * replace the same entry each reserve their own growth: safe, if generous.
  *
  * Returns the new core total.
  */
@@ -578,12 +580,16 @@ function planReplaces({ sections, heldEntries, existing, coreTotal }) {
   for (const entry of heldEntries) {
     const row = rows.get(entry.source);
     const numbers = [...new Set([...row.duplicates, ...row.contradictions].filter((x) => x.entry !== undefined).map((x) => x.entry))];
+    // Creating the section and replacing with it are one choice or the other:
+    // a core section's create share is already in the total, so a replace is
+    // checked without it, and only what it needs beyond that share is added.
+    const own = entry.core ? coreCost(entry) : 0;
     let reserve = 0;
     entry.replaces = numbers.map((number) => {
       const e = byNumber.get(number);
       if (!e || !e.core) return { entry: number, fits_core: true, update: { body: entry.body } };
       const growth = coreCost({ ...e, body: entry.body, version: (e.version ?? 1) + 1 }) - coreCost(e);
-      if (total + growth <= CORE_MAX) {
+      if (total - own + growth <= CORE_MAX) {
         reserve = Math.max(reserve, growth);
         return { entry: number, fits_core: true, update: { body: entry.body } };
       }
@@ -591,7 +597,7 @@ function planReplaces({ sections, heldEntries, existing, coreTotal }) {
       const stages = entry.stages.length ? entry.stages : general;
       return { entry: number, fits_core: false, update: { body: entry.body, core: false, stages: [...stages] } };
     });
-    total += reserve;
+    total += Math.max(0, reserve - own);
   }
   return total;
 }

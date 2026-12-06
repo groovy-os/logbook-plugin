@@ -192,7 +192,8 @@ retired as easily as added. `/logbook:harness` starts one:
   settle; it settles none itself. Long material goes to stages, so the core stays under
   8,000 characters, even when you choose to replace a harness entry with a longer
   section. Mark a section `<!-- logbook:keep -->` anywhere inside it to keep it in the
-  file. It then offers **one optional pull request** that trims the file to a
+  file (since 0.8.1, a marker on a section's last line keeps that section, not the one
+  below it). It then offers **one optional pull request** that trims the file to a
   pointer to the harness (branch `harness/trim-<date>`, in its own worktree). Decline it
   and nothing in the repo changes.
 
