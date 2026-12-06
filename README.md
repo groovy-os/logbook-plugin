@@ -215,11 +215,13 @@ A custom stage loads with every default stage it is attached to. `logbook:build`
 request.
 
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
-Logbook key: `LOGBOOK_API_KEY` if set (sent to `LOGBOOK_URL`, your own `logbook` MCP
-server, or `https://www.logbk.dev`, never to a server a repo file names), otherwise the
-bearer header of your `logbook` MCP server, which the script reads from Claude Code's MCP
-config itself and never prints. A repo's `.mcp.json` counts only once you have approved it. The board comes from `LOGBOOK_BOARD`,
-`.logbook/logbook.json`, or a board-bound MCP URL. It keeps a copy in
+Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
+own Claude Code config (local or user scope), which the script reads itself and never
+prints. It goes only to that server, or to `https://www.logbk.dev` when there is only
+`LOGBOOK_API_KEY`: never to a server named by a file in the repo. A repo's `.mcp.json` is
+never read, and no `${VAR}` is expanded. The board comes from `LOGBOOK_BOARD`,
+`.logbook/logbook.json` (its board only; if its `server` isn't the key's, nothing loads
+and one line says so), or a board-bound MCP URL. It keeps a copy in
 `~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
 copy marked stale with its date, and with no cached copy, one line saying the harness is

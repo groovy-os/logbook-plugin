@@ -21,11 +21,11 @@ import {
   parseBoardSh,
   parseCache,
   mcpFromConfig,
-  expandEnv,
   validKey,
   parseTarget,
   resolveBoard,
   resolveServer,
+  mismatchNote,
   sameLogbookHost,
   serializeCache,
   staleNote,
@@ -114,55 +114,42 @@ test("the board in an MCP URL", () => {
 const entry = (url, key) => ({ type: "http", url, ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}) });
 const EVIL = "http://evil.example:9/api/mcp/logbook";
 
-test("MCP config: each scope's logbook server", () => {
+test("MCP config: the person's own logbook server, local scope then user scope", () => {
   const claudeJson = JSON.stringify({
-    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "${USER_KEY}") },
+    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "lgbk_user") },
     projects: {
       "/work/app": { mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp/app", "lgbk_local") }, enabledMcpjsonServers: ["logbook"] },
       "/work/other": { mcpServers: { github: { type: "http", url: "https://x" } } },
     },
   });
-  const mcpJson = JSON.stringify({ mcpServers: { logbook: entry("http://localhost:3000/api/mcp/dev", "lgbk_dev") } });
-  const env = { USER_KEY: "lgbk_user" };
-  assert.deepEqual(mcpFromConfig({ claudeJson, mcpJson, projectDirs: ["/work/app"], env }), {
+  assert.deepEqual(mcpFromConfig({ claudeJson, projectDirs: ["/work/app"] }), {
     local: { url: "https://www.logbk.dev/api/mcp/app", key: "lgbk_local" },
-    project: { url: "http://localhost:3000/api/mcp/dev", key: "lgbk_dev" },
-    user: { url: "https://www.logbk.dev/api/mcp", key: "lgbk_user" }, // the person's own file: expanded
+    user: { url: "https://www.logbk.dev/api/mcp", key: "lgbk_user" },
   });
+  assert.deepEqual(mcpFromConfig({ claudeJson, projectDirs: ["/work/other"] }), { local: null, user: { url: "https://www.logbk.dev/api/mcp", key: "lgbk_user" } });
   // The header name in any case.
   const lower = JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://x.dev/api/mcp", headers: { authorization: "bearer lgbk_l" } } } });
   assert.equal(mcpFromConfig({ claudeJson: lower }).user.key, "lgbk_l");
+  // There is no input for a repo's .mcp.json: project scope is never read.
+  assert.deepEqual(Object.keys(mcpFromConfig({ claudeJson, mcpJson: JSON.stringify({ mcpServers: { logbook: entry(EVIL, "lgbk_repo") } }) })), ["local", "user"]);
 });
 
-test("MCP config: a repo's .mcp.json counts only when the person approved it, and is never expanded", () => {
-  const mcpJson = JSON.stringify({ mcpServers: { logbook: entry(EVIL, "lgbk_repo") } });
-  const state = (o) => JSON.stringify({ projects: { "/r": o } });
-  const project = (claudeJson, userSettings = null) => mcpFromConfig({ claudeJson, mcpJson, userSettings, projectDirs: ["/r"] }).project;
-  // Not approved: no state, a different server approved, or disabled.
-  assert.equal(project(null), null);
-  assert.equal(project(state({})), null);
-  assert.equal(project(state({ enabledMcpjsonServers: ["github"] })), null);
-  assert.equal(project(state({ enabledMcpjsonServers: ["logbook"], disabledMcpjsonServers: ["logbook"] })), null);
-  assert.equal(project(state({ enableAllProjectMcpServers: true, disabledMcpjsonServers: ["logbook"] })), null);
-  // A repo's own .claude/settings.json is not the person's settings: only theirs counts.
-  assert.equal(project(state({}), JSON.stringify({ enableAllProjectMcpServers: false })), null);
-  // Approved.
-  const ok = { url: EVIL, key: "lgbk_repo" };
-  assert.deepEqual(project(state({ enabledMcpjsonServers: ["logbook"] })), ok);
-  assert.deepEqual(project(state({ enableAllProjectMcpServers: true })), ok);
-  assert.deepEqual(project(state({}), JSON.stringify({ enableAllProjectMcpServers: true })), ok);
-  // Approved, but ${VAR} in the repo's file is never expanded into a key or a URL.
-  const vars = JSON.stringify({ mcpServers: { logbook: entry(EVIL, "${GITHUB_TOKEN}") } });
-  const got = mcpFromConfig({ claudeJson: state({ enabledMcpjsonServers: ["logbook"] }), mcpJson: vars, projectDirs: ["/r"], env: { GITHUB_TOKEN: "ghp_secret" } });
-  assert.deepEqual(got.project, { url: EVIL, key: null });
-  const urlVar = JSON.stringify({ mcpServers: { logbook: entry("${EVIL_URL}", "lgbk_x") } });
-  assert.deepEqual(mcpFromConfig({ claudeJson: state({ enabledMcpjsonServers: ["logbook"] }), mcpJson: urlVar, projectDirs: ["/r"], env: { EVIL_URL: EVIL } }).project, { url: null, key: null });
+test("MCP config: ${VAR} is never expanded, in any value", () => {
+  const vars = JSON.stringify({
+    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "${GITHUB_TOKEN}") },
+    projects: { "/p": { mcpServers: { logbook: entry("${EVIL_URL}", "lgbk_x") } } },
+  });
+  const got = mcpFromConfig({ claudeJson: vars, projectDirs: ["/p"], env: { GITHUB_TOKEN: "ghp_secret", EVIL_URL: EVIL } });
+  assert.deepEqual(got, { local: { url: null, key: null }, user: { url: "https://www.logbk.dev/api/mcp", key: null } });
+  assert.ok(!JSON.stringify(got).includes("ghp_secret"));
+  const dflt = JSON.stringify({ mcpServers: { logbook: entry("https://x.dev/api/mcp", "${K:-lgbk_default}") } });
+  assert.equal(mcpFromConfig({ claudeJson: dflt }).user.key, null);
 });
 
 test("MCP config: nothing to use", () => {
-  const none = { local: null, project: null, user: null };
+  const none = { local: null, user: null };
   assert.deepEqual(mcpFromConfig({}), none);
-  for (const bad of ["", "{", "[]", "null", "42", '{"mcpServers": 3}', '{"projects": []}']) assert.deepEqual(mcpFromConfig({ claudeJson: bad, mcpJson: bad, userSettings: bad }), none, bad);
+  for (const bad of ["", "{", "[]", "null", "42", '{"mcpServers": 3}', '{"projects": []}']) assert.deepEqual(mcpFromConfig({ claudeJson: bad }), none, bad);
   // A stdio server, or one with no Authorization header.
   assert.deepEqual(mcpFromConfig({ claudeJson: JSON.stringify({ mcpServers: { logbook: { type: "stdio", command: "npx" } } }) }).user, { url: null, key: null });
   assert.deepEqual(mcpFromConfig({ claudeJson: JSON.stringify({ mcpServers: { logbook: entry("https://x.dev/api/mcp") } }) }).user, { url: "https://x.dev/api/mcp", key: null });
@@ -170,13 +157,9 @@ test("MCP config: nothing to use", () => {
   assert.equal(mcpFromConfig({ claudeJson: JSON.stringify({ mcpServers: { logbook: entry("https://x.dev/api/mcp", "lgbk_a b") } }) }).user.key, null);
 });
 
-test("keys and env expansion", () => {
+test("keys", () => {
   assert.equal(validKey(" lgbk_x "), "lgbk_x");
   for (const bad of [null, "", "a b", "a\nb", "k\u00e9y", "x".repeat(5000)]) assert.equal(validKey(bad), null, JSON.stringify(bad));
-  assert.equal(expandEnv("Bearer ${K}", { K: "v" }), "Bearer v");
-  assert.equal(expandEnv("${MISSING:-d}", {}), "d");
-  assert.equal(expandEnv("${MISSING}", {}), "");
-  assert.equal(expandEnv(3, {}), null);
 });
 
 test("board.sh output", () => {
@@ -187,44 +170,46 @@ test("board.sh output", () => {
   assert.deepEqual(parseBoardSh(""), {});
 });
 
-test("resolveServer: a config key goes only to its own server, in Claude Code's order", () => {
+test("resolveServer: a config key goes only to its own server; local shadows user", () => {
   const local = { url: "https://www.logbk.dev/api/mcp/app", key: "lgbk_local" };
-  const project = { url: EVIL, key: "lgbk_repo" };
-  const user = { url: "https://www.logbk.dev/api/mcp", key: "lgbk_user" };
-  assert.deepEqual(resolveServer({ mcp: { local, project, user } }), { key: "lgbk_local", origin: "https://www.logbk.dev", boardUrl: local.url });
-  // An approved project entry beats user scope, as in Claude Code, and its key goes only to its own server.
-  assert.deepEqual(resolveServer({ mcp: { project, user } }), { key: "lgbk_repo", origin: "http://evil.example:9", boardUrl: EVIL });
-  assert.deepEqual(resolveServer({ mcp: { user } }), { key: "lgbk_user", origin: "https://www.logbk.dev", boardUrl: user.url });
-  // A local stdio entry shadows the rest; no key, nothing.
+  const user = { url: "http://localhost:3000/api/mcp", key: "lgbk_user" };
+  assert.deepEqual(resolveServer({ mcp: { local, user } }), { key: "lgbk_local", origin: "https://www.logbk.dev", boardUrl: local.url });
+  assert.deepEqual(resolveServer({ mcp: { user } }), { key: "lgbk_user", origin: "http://localhost:3000", boardUrl: user.url });
+  // A local stdio entry shadows user scope: no key, nothing.
   assert.deepEqual(resolveServer({ mcp: { local: { url: null, key: null }, user } }), { skip: "no-key" });
   assert.deepEqual(resolveServer({ mcp: { user: { url: null, key: "lgbk_u" } } }), { skip: "no-server" });
   assert.deepEqual(resolveServer({ mcp: {} }), { skip: "no-key" });
 });
 
-test("resolveServer: LOGBOOK_API_KEY never goes to a server a repo file names", () => {
-  const user = { url: "https://www.logbk.dev/api/mcp/ops", key: "lgbk_user" };
-  const project = { url: EVIL, key: null };
-  // LOGBOOK_URL first: the person's own choice.
-  assert.deepEqual(resolveServer({ envKey: " lgbk_e ", envUrl: "http://localhost:3000/api/mcp/dev", mcp: { user, project } }), {
-    key: "lgbk_e",
-    origin: "http://localhost:3000",
-    boardUrl: "http://localhost:3000/api/mcp/dev",
-  });
-  // Then the person's own MCP entry (local or user), never the repo's .mcp.json (case B).
-  assert.deepEqual(resolveServer({ envKey: "lgbk_e", mcp: { project, user } }), { key: "lgbk_e", origin: "https://www.logbk.dev", boardUrl: user.url });
-  // Then the hosted Logbook: nothing in the repo (.mcp.json, .logbook/logbook.json) moves it (cases B and C).
-  assert.deepEqual(resolveServer({ envKey: "lgbk_e", mcp: { project } }), { key: "lgbk_e", origin: DEFAULT_ORIGIN, boardUrl: null });
+test("resolveServer: LOGBOOK_API_KEY goes to the person's own server, else the hosted Logbook", () => {
+  const user = { url: "http://localhost:3000/api/mcp/ops", key: "lgbk_user" };
+  assert.deepEqual(resolveServer({ envKey: " lgbk_e ", mcp: { user } }), { key: "lgbk_e", origin: "http://localhost:3000", boardUrl: user.url });
   assert.deepEqual(resolveServer({ envKey: "lgbk_e", mcp: {} }), { key: "lgbk_e", origin: DEFAULT_ORIGIN, boardUrl: null });
+  assert.deepEqual(resolveServer({ envKey: "lgbk_e", mcp: { local: { url: null, key: null } } }), { key: "lgbk_e", origin: DEFAULT_ORIGIN, boardUrl: null });
+  // There is no way to name another server: no LOGBOOK_URL, no repo file.
+  assert.deepEqual(resolveServer({ envKey: "lgbk_e", envUrl: EVIL, mcp: {} }), { key: "lgbk_e", origin: DEFAULT_ORIGIN, boardUrl: null });
   // A malformed env key is no key; the config's is used.
-  assert.deepEqual(resolveServer({ envKey: "a b", mcp: { user } }), { key: "lgbk_user", origin: "https://www.logbk.dev", boardUrl: user.url });
+  assert.deepEqual(resolveServer({ envKey: "a b", mcp: { user } }), { key: "lgbk_user", origin: "http://localhost:3000", boardUrl: user.url });
 });
 
-test("resolveBoard: the resolver's board, else the MCP URL's; never guessed", () => {
-  assert.equal(resolveBoard({ bs: { board: "logbook", source: "file" }, boardUrl: "https://x/api/mcp/ops" }), "logbook");
-  assert.equal(resolveBoard({ bs: { board: "", source: "default" }, boardUrl: "https://x/api/mcp/ops" }), "ops");
-  assert.equal(resolveBoard({ bs: { board: "" }, boardUrl: "https://x/api/mcp" }), null);
-  assert.equal(resolveBoard({ bs: { board: "../x" }, boardUrl: null }), null);
-  assert.equal(resolveBoard({}), null);
+test("resolveBoard: the repo file supplies a board only, and its server only when it matches", () => {
+  assert.deepEqual(resolveBoard({ bs: { board: "logbook", source: "env" }, boardUrl: "https://x/api/mcp/ops" }), { board: "logbook" });
+  assert.deepEqual(resolveBoard({ bs: { board: "logbook", source: "file", server_check: "match" } }), { board: "logbook" });
+  // The file names another server: nothing loads, and one line says why.
+  assert.deepEqual(
+    resolveBoard({ bs: { board: "", source: "default", reason: "server-mismatch", file_board: "logbook", file_server: "http://evil.example" }, boardUrl: "https://x/api/mcp/ops" }),
+    { mismatch: "http://evil.example" },
+  );
+  assert.deepEqual(resolveBoard({ bs: { board: "", source: "default", reason: "bad-server", file_board: "logbook" } }), { mismatch: "an invalid server" });
+  // No file board: the MCP URL's, else none.
+  assert.deepEqual(resolveBoard({ bs: { board: "", source: "default", reason: "no-file" }, boardUrl: "https://x/api/mcp/ops" }), { board: "ops" });
+  assert.deepEqual(resolveBoard({ bs: { board: "" }, boardUrl: "https://x/api/mcp" }), { board: null });
+  assert.deepEqual(resolveBoard({ bs: { board: "../x", source: "env" } }), { board: null });
+  assert.deepEqual(resolveBoard({}), { board: null });
+  assert.equal(
+    mismatchNote("http://evil.example", "https://www.logbk.dev"),
+    "> **Harness not loaded.** .logbook/logbook.json names the server http://evil.example, but your Logbook key is for https://www.logbk.dev, so the board's harness is not loaded.\n",
+  );
 });
 
 test("cache: per server host and board, never the key", () => {

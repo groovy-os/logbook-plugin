@@ -148,18 +148,6 @@ export function validKey(key) {
   return k && k.length <= 4096 && /^[\x21-\x7e]+$/.test(k) ? k : null;
 }
 
-/**
- * `${VAR}` and `${VAR:-default}` expanded from env. Used only for the person's
- * own config (local and user scope), never for a file in the repo.
- */
-export function expandEnv(text, env = {}) {
-  if (typeof text !== "string") return null;
-  return text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name, dflt) => {
-    const v = env[name];
-    return v !== undefined && v !== "" ? v : dflt !== undefined ? dflt : "";
-  });
-}
-
 function parseJsonObject(text) {
   if (typeof text !== "string" || !text) return null;
   try {
@@ -174,64 +162,47 @@ const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v)
 
 /**
  * One MCP server entry's URL and bearer key; null when it isn't an http
- * server. `env` is null for a repo's file: nothing is expanded, and a value
- * still holding `${…}` is not used, so a repo can never put an environment
- * secret into the key.
+ * server. Nothing is expanded: a value holding `${…}` is not used, so no
+ * environment variable (GITHUB_TOKEN, say) can ever become the key or the URL.
  */
-function serverEntry(entry, env) {
+function serverEntry(entry) {
   if (!isObject(entry)) return null;
   if (entry.type !== undefined && entry.type !== "http" && entry.type !== "sse") return null;
-  const raw = (v) => (typeof v !== "string" ? null : env ? expandEnv(v, env) : v.includes("${") ? null : v);
-  const url = raw(entry.url);
+  const literal = (v) => (typeof v === "string" && !v.includes("${") ? v : null);
+  const url = literal(entry.url);
   if (!url) return null;
   let key = null;
   const headers = isObject(entry.headers) ? entry.headers : {};
   for (const [name, value] of Object.entries(headers)) {
     if (name.toLowerCase() !== "authorization") continue;
-    const m = (raw(value) || "").match(/^\s*Bearer\s+(\S+)\s*$/i);
+    const m = (literal(value) || "").match(/^\s*Bearer\s+(\S+)\s*$/i);
     key = m ? validKey(m[1]) : null;
   }
   return { url, key };
 }
 
 /**
- * The `logbook` MCP server in each of Claude Code's scopes, from the files'
- * texts (null, or anything that isn't a JSON object, counts as absent):
+ * The `logbook` MCP server from the person's own Claude Code config file
+ * (the text of $CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json; anything
+ * that isn't a JSON object counts as absent), in its two scopes:
  *
- *   local    projects[<project dir>].mcpServers in the global config file
- *   project  the repo's .mcp.json, only when the person approved that server
- *            the way Claude Code records it (projects[<dir>] in the global
- *            file: its name in enabledMcpjsonServers, or
- *            enableAllProjectMcpServers; or enableAllProjectMcpServers in the
- *            person's own settings.json), and never when it is in
- *            disabledMcpjsonServers. Nothing in it is expanded.
- *   user     the global config file's top-level mcpServers
+ *   local  projects[<project dir>].mcpServers
+ *   user   the top-level mcpServers
  *
- * Each is { url, key } (either may be null: a stdio server, no header), or
- * null when that scope has no usable `logbook` entry.
+ * A repo's .mcp.json (project scope) is never read: a file in the repo never
+ * supplies a key or a server. Each scope is { url, key } (either may be null:
+ * a stdio server, no header, a `${…}` value), or null when it has no
+ * `logbook` entry.
  */
-export function mcpFromConfig({ claudeJson = null, mcpJson = null, userSettings = null, projectDirs = [], env = {}, name = MCP_NAME }) {
+export function mcpFromConfig({ claudeJson = null, projectDirs = [], name = MCP_NAME }) {
   const global = parseJsonObject(claudeJson) || {};
-  const settings = parseJsonObject(userSettings) || {};
   const servers = (o) => (isObject(o) && isObject(o.mcpServers) ? o.mcpServers : null);
   const projects = isObject(global.projects) ? global.projects : {};
-  const projectState = projectDirs.map((d) => projects[d]).find(isObject) || {};
-
-  const ls = servers(projectState);
-  const local = ls && Object.hasOwn(ls, name) ? serverEntry(ls[name], env) || { url: null, key: null } : null;
-
-  const list = (v) => (Array.isArray(v) ? v : []);
-  const approved =
-    !list(projectState.disabledMcpjsonServers).includes(name) &&
-    (list(projectState.enabledMcpjsonServers).includes(name) ||
-      projectState.enableAllProjectMcpServers === true ||
-      settings.enableAllProjectMcpServers === true);
-  const ps = servers(parseJsonObject(mcpJson));
-  const project = approved && ps && Object.hasOwn(ps, name) ? serverEntry(ps[name], null) || { url: null, key: null } : null;
-
+  const ls = projectDirs.map((d) => servers(projects[d])).find((x) => x && Object.hasOwn(x, name));
+  const local = ls ? serverEntry(ls[name]) || { url: null, key: null } : null;
   const us = servers(global);
-  const user = us && Object.hasOwn(us, name) ? serverEntry(us[name], env) || { url: null, key: null } : null;
-  return { local, project, user };
+  const user = us && Object.hasOwn(us, name) ? serverEntry(us[name]) || { url: null, key: null } : null;
+  return { local, user };
 }
 
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */
@@ -251,45 +222,50 @@ export function parseBoardSh(text) {
 /**
  * Which key goes to which server. Inputs:
  *   envKey  LOGBOOK_API_KEY, or ""
- *   envUrl  LOGBOOK_URL, or "": the person's own choice of server
  *   mcp     mcpFromConfig's answer
  *
- * A key only ever goes where the person, not the repo, sent it:
- *   - LOGBOOK_API_KEY goes to LOGBOOK_URL, else the server of the person's
- *     own `logbook` MCP entry (local, then user scope), else the hosted
- *     Logbook. Never to a server named by a file in the repo (.mcp.json,
- *     .logbook/logbook.json).
- *   - Otherwise the key in Claude Code's winning `logbook` entry (local, then
- *     an approved project entry, then user), only to that entry's server.
+ * The key and the server come only from the person: LOGBOOK_API_KEY, or the
+ * `logbook` entry in their own config (local scope shadows user scope, as in
+ * Claude Code). A request goes only to that entry's origin, or to the hosted
+ * Logbook when there is only LOGBOOK_API_KEY. Nothing in the repo moves it.
  *
  * Returns { key, origin, boardUrl } (boardUrl: the MCP URL whose
  * /api/mcp/<slug> may name the board, or null), or { skip: <reason> }.
  */
-export function resolveServer({ envKey = "", envUrl = "", mcp = {} }) {
+export function resolveServer({ envKey = "", mcp = {} }) {
+  const own = mcp.local || mcp.user || null;
+  const ownOrigin = own && originOf(own.url);
   const env = validKey(envKey);
-  if (env) {
-    const own = [mcp.local, mcp.user].find((e) => e && originOf(e.url));
-    const fromEnv = originOf(envUrl);
-    if (fromEnv) return { key: env, origin: fromEnv, boardUrl: envUrl };
-    if (own) return { key: env, origin: originOf(own.url), boardUrl: own.url };
-    return { key: env, origin: DEFAULT_ORIGIN, boardUrl: null };
-  }
-  const winner = mcp.local || mcp.project || mcp.user;
-  const key = winner && validKey(winner.key);
+  if (env) return ownOrigin ? { key: env, origin: ownOrigin, boardUrl: own.url } : { key: env, origin: DEFAULT_ORIGIN, boardUrl: null };
+  const key = own && validKey(own.key);
   if (!key) return { skip: "no-key" };
-  const origin = originOf(winner.url);
-  if (!origin) return { skip: "no-server" };
-  return { key, origin, boardUrl: winner.url };
+  if (!ownOrigin) return { skip: "no-server" };
+  return { key, origin: ownOrigin, boardUrl: own.url };
 }
 
 /**
- * The board: the shared resolver's answer (board.sh run with `--server
- * <origin>`, so a repo file's board counts only when its server is the one
- * the key goes to), else the board in the MCP URL. Never guessed.
+ * The board, from board.sh run with `--server <origin>` (the origin the key
+ * goes to). The repo's .logbook/logbook.json supplies a board slug only; its
+ * `server` is only compared. When it names another server (or an invalid
+ * one) and the board would have come from it, nothing loads: returns
+ * { mismatch: <the file's server> } so one warning line can say so. Else the
+ * board from LOGBOOK_BOARD or the file, then the MCP URL's; never guessed.
+ *
+ * Returns { board }, { mismatch }, or { board: null }.
  */
 export function resolveBoard({ bs = {}, boardUrl = null }) {
-  if (SLUG_RE.test(bs.board || "")) return bs.board;
-  return boardUrl ? boardFromMcpUrl(boardUrl) : null;
+  if ((bs.source === "env" || bs.source === "file") && SLUG_RE.test(bs.board || "")) return { board: bs.board };
+  if (bs.source === "default" && (bs.reason === "server-mismatch" || bs.reason === "bad-server") && bs.file_board)
+    return { mismatch: bs.file_server || "an invalid server" };
+  return { board: boardUrl ? boardFromMcpUrl(boardUrl) : null };
+}
+
+/** The one line printed when the repo file's server isn't the key's. */
+export function mismatchNote(fileServer, origin) {
+  return (
+    `> **Harness not loaded.** .logbook/logbook.json names the server ${fileServer}, ` +
+    `but your Logbook key is for ${origin}, so the board's harness is not loaded.\n`
+  );
 }
 
 // ---------------------------------------------------------------------------
