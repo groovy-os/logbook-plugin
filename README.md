@@ -53,6 +53,7 @@ as [Which board](#which-board) explains.
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
 | `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
+| `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
@@ -166,6 +167,35 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
+
+---
+
+## Harness
+
+A board's **harness** is what its agents work by: rules, guiding docs (product,
+architecture, design) and the team's own skills, filed under the stages `plan`, `build`,
+`design` and `review`, plus a short always-on core. It lives on Logbook, per board, so
+every repo linked to the board and every session gets the same one, and entries can be
+retired as easily as added. `/logbook:harness` starts one:
+
+- `/logbook:harness init` writes a lean starter pack: `product.md`, `architecture.md`
+  and `design.md`, two starter rules per stage, one core rule, and a playbook stub per
+  stage. It fills what the repo already says (README, package manifests, CLAUDE.md /
+  AGENTS.md) and leaves everything else as a marked blank with a prompt,
+  `[[blank: Who uses it, and what job do they need it to do?]]`, never filler. Give it
+  the checkouts of the board's other repos (`--with`) and the pack is the same whichever
+  repo you run it from. On a board whose harness already has entries, it asks before
+  adding anything.
+- `/logbook:harness import` sorts an existing CLAUDE.md or AGENTS.md, section by
+  section, into stage rules, guiding docs, or kept-in-the-file, and reports where every
+  section went. Duplicates of and contradictions with the harness are listed for you to
+  settle; it settles none itself. Long material goes to stages, so the core stays under
+  8,000 characters. It then offers **one optional pull request** that trims the file to a
+  pointer to the harness (branch `harness/trim-<date>`, in its own worktree). Decline it
+  and nothing in the repo changes.
+
+The harness is read and written through the Logbook MCP harness tools. The repo-reading
+script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`).
 
 ---
 

@@ -1,0 +1,225 @@
+---
+name: harness
+description: Starts a board's harness — the rules, guiding docs (product, architecture, design) and skills every agent session on that board works by, grouped into the stages plan, build, design and review and kept on Logbook, not in the repo. `init` writes a lean starter pack filled from the repo (README, package manifests, CLAUDE.md / AGENTS.md) with every unknown left as a marked blank carrying a prompt; `import` sorts an existing CLAUDE.md or AGENTS.md into harness entries, lists duplicates and contradictions for the person to settle, then offers one optional pull request that trims the file to a pointer. Use when the user runs /logbook:harness, says "start a harness", "build a custom harness", "set up the harness", "starter pack", "import my CLAUDE.md", "import AGENTS.md into logbook", "move our agent rules into the harness", or "trim CLAUDE.md". It never writes to a harness that already has entries without asking, and changes nothing in the repo unless the person accepts the trim.
+argument-hint: "init [--with <checkout>]... | import [CLAUDE.md|AGENTS.md]..."
+---
+
+# The harness
+
+A board's **harness** is what its agents work by: **rules**, **guiding docs** (what the
+product is, how the code is built, how it should look) and **skills** (a team's own
+playbooks). Entries are filed under **stages** — `plan`, `build`, `design`, `review`, plus
+any custom stage a team adds — and a short **always-on core** loads in every session. It
+lives on Logbook, per board, so every repo linked to the board and every engineer's session
+gets the same harness, and it can shrink as well as grow: retiring an entry is as ordinary
+as adding one.
+
+This skill starts one. It never edits a harness entry that already exists, and it writes
+nothing into the repo except the trim pull request the person accepts.
+
+## Before you start
+
+- **Which board.** Resolve it as `../_shared/board.md` (from this skill's directory) says,
+  and say once which board you are using and why. All eight harness tools take `board`;
+  pass it on every call when the board is not the connection's own.
+- **The harness tools** (Logbook MCP, arguments in snake_case): `get_harness` (`status`,
+  `stage`, `kind`, `core`, `include_bodies`), `get_harness_entry` (`number`, `history`,
+  `version`), `create_harness_entry` (`kind`, `title`, `body`, `stages`, `tier`, `core`,
+  `note`), `update_harness_entry` (`number` plus the fields that change, `note`,
+  `expected_version`), `retire_harness_entry` (`number`, `note`, `expected_version`), and
+  `create_harness_stage` / `update_harness_stage` / `retire_harness_stage`. If
+  `get_harness` is not among your tools, the server is too old for the harness: say so and
+  stop.
+- **The script** is `scripts/harness-scan.mjs` in this skill's directory (the base
+  directory shown when the skill loads). It needs only Node, reads the repo, and never
+  talks to Logbook: you read and write the harness through the tools, and hand the script
+  a saved `get_harness` answer.
+
+  ```bash
+  node <skill dir>/scripts/harness-scan.mjs init   [repo] --harness <file> --board <slug> --board-name <name> [--with <checkout>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs import [repo] --harness <file> --board <slug> --board-name <name> [--file <path>]... [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... --expect <path>=<sha256>... [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] --json
+  ```
+
+  Exit `0` done, `3` could not run (the message says why). `init` and `import` only read.
+  `--harness` is required for both: without the board's harness, init could not know to
+  ask first and import could not find duplicates. A board with no harness still answers
+  (`"entries": []`); save that.
+- **Save `get_harness` answers outside the repo**, in a fresh temporary folder
+  (`mktemp -d`), exactly as the tool returned them. Never write scratch files into the repo.
+- **The core is capped at 8,000 characters** (a session's start-of-session context is
+  10,000). The cap is on the whole core file the server serves: a header naming the board,
+  then each core entry with its title and a cite line. The script counts it that way and
+  keeps imported and starter entries inside it; anything that won't fit goes to a stage.
+  Pass `--board <slug> --board-name <name>` (the name as `list_boards` gives it) so the
+  header is counted exactly; without them a long header is reserved.
+
+## Which sub-command
+
+| Invocation | Does | Writes |
+|---|---|---|
+| `/logbook:harness init` | Builds a starter pack for the board, filled from the repo, with marked blanks. | Harness entries, after the person sees the plan (and agrees, if the board has a harness already) |
+| `/logbook:harness import [file]...` | Sorts CLAUDE.md / AGENTS.md into harness entries and reports where every section went. Then offers the trim. | Harness entries the person approves; the trim branch and pull request only if accepted |
+| `/logbook:harness` | Reads `get_harness`: with no active entry, explains the harness and offers `init` (and `import`, when the repo has a CLAUDE.md or AGENTS.md); with entries, lists the stages and counts. Never runs a sub-command unasked. | Nothing |
+
+## Blanks
+
+A starter entry never guesses and never pads. Anything the repo can't tell is a **blank**:
+
+```
+[[blank: Who uses it, and what job do they need it to do?]]
+```
+
+The prompt says what belongs there. The team fills blanks in Flight Deck's Harness tab, or
+you fill one when they tell you the answer: `get_harness_entry`, then
+`update_harness_entry` with the new `body` and `expected_version` set to the version you
+read. Never replace a blank with an invented answer.
+
+## `/logbook:harness init`
+
+1. **Board and harness.** Resolve the board. Call `get_harness` (`board`; the defaults
+   are fine) and save the answer to a temporary file. A board "already has a harness" when
+   any entry in it is active.
+2. **Which repos.** The pack covers the board, not just this repo. Ask once: "This board
+   may span other repos. Are any of them checked out here? Give me their paths, or the
+   `owner/name` of any that aren't." Pass each checkout with `--with <path>` and each
+   other repo with `--linked <owner/name>`. With no answer, run with this repo alone. The
+   script sorts repos by name, so the pack is the same whichever repo you run it from.
+3. **Plan.** Run `init … --harness <file> --board <slug> --board-name <name> --json`. It reads each repo's README, package
+   manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, …) and
+   CLAUDE.md / AGENTS.md, and returns:
+   - `decision`: `write` or `ask`;
+   - `creates`: the entries to write now (empty when the decision is `ask`);
+   - `proposed` and `skipped`: what it would add, and the titles the board already has;
+   - `report`: a markdown table of entries, stages and blanks.
+
+   The pack: `product.md`, `architecture.md` and `design.md` (docs), one always-on core
+   rule, two starter rules per default stage, and a skill stub (a playbook) per stage.
+4. **Ask when the board has a harness.** With `decision: "ask"`, show the report and ask:
+   "This board's harness already has N entries. Add the M starter entries it doesn't
+   have, or stop?" Write nothing until they answer. Yes → run again with `--confirmed`
+   and use that `creates`. No → stop; nothing was written.
+5. **Show, then write.** Show the report. Then create each entry in `creates`, in order,
+   with `create_harness_entry`: pass `kind`, `title`, `body`, `stages`, `core`, `note`,
+   and `tier` for rules only. Do not change a body on the way. If a call is refused, stop
+   there and report what was created and what was not.
+6. **Report.** List the created entries by number and title, the blanks still to fill
+   (count per entry), and where to fill them. If the report found a CLAUDE.md or
+   AGENTS.md, offer `/logbook:harness import` next.
+
+## `/logbook:harness import`
+
+### Plan and report
+
+1. **Board and harness.** Resolve the board. Call `get_harness` with
+   `include_bodies: true`, and save the answer: duplicates and contradictions are found
+   against the bodies.
+2. **Plan.** Run `import … --harness <file> --board <slug> --board-name <name> --json`. With no `--file`, it reads CLAUDE.md,
+   AGENTS.md and `.claude/CLAUDE.md` where present, each once (a CLAUDE.md that links to
+   AGENTS.md is read as AGENTS.md). The plan splits each file into sections (at its
+   headings; a lone `#` title is the title) and puts **every section in exactly one
+   bucket**:
+   - **stage rule**: instructions, filed under the stages it is about; a short rule that
+     is about no stage in particular joins the always-on core while the core has room;
+   - **guiding doc**: description (architecture, stack, commands, domain), filed under
+     its stages;
+   - **kept in the file**: the title, sections that are only `@file` include lines,
+     sections about the repo rather than agents (license, contact), sections marked
+     `<!-- logbook:keep -->`, and anything over 50,000 characters.
+
+   An `@file` include line inside a section that moves never goes into its entry (nothing
+   on the server expands it). The report says so, and the trim keeps the line in the file.
+
+   A section that **duplicates** a harness entry (or an earlier section), or
+   **contradicts** one (opposite instructions about the same thing), is **held**: listed,
+   not created.
+3. **Show the report**: the `report` field, word for word. It names every section once,
+   with where it lands and why, then lists what needs a decision.
+4. **Settle every held section with the person; resolve none yourself.** Ask in rounds of
+   at most four, each naming both texts. The choices:
+   - *Create it anyway*: create its entry from `held_entries` (match on `source`).
+   - *Skip it: the harness already says this*: create nothing.
+   - *Replace harness #n with it*: `update_harness_entry` on #n with the `body` of the
+     section's `held_entries` entry (include lines already taken out; never the raw
+     section), `expected_version` from `get_harness_entry`, and a `note` naming the file.
+   - *Keep it in the file*: create nothing; it stays in the file.
+
+   A contradiction is the team's call. Never pick a side because one text is newer or
+   longer.
+5. **Write.** Once they approve the plan, create every entry in `creates`, then the held
+   ones they chose, with `create_harness_entry` (same fields as init). Stop at the first
+   refusal and report what was and wasn't created.
+6. **Keep the list of what moved.** A section has **moved** only when the harness now
+   holds it: its entry was created, it replaced harness #n, or the person skipped it
+   because the harness already says it. A skip counts only when its twin really is in the
+   harness: a duplicate of harness #n, or of an earlier section whose entry was created.
+   A skipped duplicate of a section that was not created has not moved. Write the moved
+   section ids (`source`, e.g. `CLAUDE.md#3`) down as you go. A section whose create was
+   refused, never ran, or that the person declined, kept in the file or left undecided,
+   has not moved. Keep `file_hashes` from the plan too: the trim needs them.
+7. **Report** the entries created (number, title, stages or core), the sections kept in
+   the file, and the held sections with what was decided for each.
+
+### The trim: one pull request, only if accepted
+
+The trim shrinks each imported file to its title, a short pointer to the board's harness,
+its include lines, and every section that has not moved. Only the sections you pass with
+`--moved` leave the file, so a rule that never reached the harness can't be deleted. With
+nothing moved (every write refused or declined), don't offer the trim. Nothing in the repo
+changes unless the person says yes.
+
+1. **Before offering, check that sessions load the harness.** The plugin's session-start
+   loader is a hook under `<skill dir>/../../hooks/`. If this plugin has no harness hook
+   there, trimming would take these rules out of every session: say so plainly and
+   recommend declining for now. Offer it either way; it is the person's call.
+2. **Offer it once.** Show `trim_preview` (characters before and after, sections moved and
+   kept; it assumes every entry in `creates` was written, so name any that wasn't) and
+   ask: "Open one pull request that trims CLAUDE.md to a pointer to the harness?
+   You can decline; nothing in the repo changes then." Declined → stop. No branch, no file.
+3. **Accepted.** Find the base branch the way `/logbook:map` does
+   (`git symbolic-ref --short refs/remotes/origin/HEAD`, else
+   `git ls-remote --symref origin HEAD`, else the plugin's `baseBranch`), then run:
+
+   ```bash
+   node <skill dir>/scripts/harness-scan.mjs trim --board <slug> --base <base> \
+     --file CLAUDE.md [--file AGENTS.md] --moved <id> [--moved <id>]... \
+     --expect CLAUDE.md=<sha256> [--expect AGENTS.md=<sha256>] --message "<message>" --json
+   ```
+
+   - `--moved` each section id on your moved list (step 6), and nothing else. Every other
+     section stays in the file. An id that names no imported section stops the trim.
+   - The message follows the repo's commit convention (read `git log -20 --format=%s`):
+     `docs(harness): …` in a conventional-commits repo; the default is `harness: …`.
+   - `--expect` each file with its hash from the plan's `file_hashes`. The section ids
+     are positions in the text that was imported, so the script refuses a file that
+     changed since: then run import again and settle its sections before trimming.
+   - The script fetches `origin/<base>` and refuses if a file there differs from the one
+     you imported: then the person must commit and merge (or discard) their change first.
+   - It cuts `harness/trim-<yyyy-mm-dd>` (with `-2`, `-3`, … if taken) with `--no-track`
+     into a new sibling worktree, writes only the trimmed files, and commits only them
+     (`git commit -- <files>`). It never touches the person's checkout, and never
+     reuses, resets or removes an existing branch or worktree. Its answer names the
+     folder (`worktree`), next to the repo as `<repo>-harness-trim-<date>`.
+4. **Push and open the pull request** from the new worktree, with an explicit refspec:
+
+   ```bash
+   git -C <worktree> push -u origin refs/heads/<branch>:refs/heads/<branch>
+   gh pr create --repo <owner/name> --base <base> --head <branch> --title "<title>" --body "<body>"
+   ```
+
+   The body says the file's rules now live in the `<slug>` board's harness, lists the
+   entries created (number and title) and the sections kept, and that declining or
+   closing the pull request changes nothing. Never merge it.
+5. **Tell the person where the worktree is**, and that once the pull request is open it
+   can go with `git worktree remove <worktree>` (the branch stays on the remote). Don't
+   remove it yourself unless they ask.
+
+## What this skill never does
+
+- Edits or retires an existing harness entry, except the *Replace harness #n* choice the
+  person made.
+- Writes a harness entry before the person has seen the plan, or adds to a harness that
+  already has entries without a yes.
+- Changes the repo outside the accepted trim, uses `git add -f`, or touches
+  `.logbook/logbook.json`.
+- Fills a blank with a guess, or settles a duplicate or a contradiction itself.
