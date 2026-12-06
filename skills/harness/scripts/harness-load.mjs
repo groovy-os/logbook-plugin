@@ -13,11 +13,15 @@
 // happens here.
 //
 // Inputs:
-//   LOGBOOK_API_KEY      the key to send; otherwise the bearer header of the
+//   LOGBOOK_API_KEY      the key to send, to LOGBOOK_URL, else the server of
+//                        the person's own `logbook` MCP entry, else the
+//                        hosted Logbook; otherwise the bearer header of the
 //                        `logbook` MCP server, read from Claude Code's config
 //                        files by this script (local scope in
 //                        $CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json,
-//                        then the project's .mcp.json, then user scope)
+//                        then the repo's .mcp.json only if approved there,
+//                        then user scope)
+//   LOGBOOK_URL          the Logbook server for LOGBOOK_API_KEY
 //   LOGBOOK_BOARD        and .logbook/logbook.json, through the shared board
 //                        resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
@@ -26,8 +30,10 @@
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
 // and their ETags, never the key. The key is never written to stdout or
-// stderr: no message here carries it, nor any error text that could. This file only does the I/O; every decision
-// is in harness-rules.mjs.
+// stderr: no message here carries it, nor any error text that could. A key
+// goes only to a server the person chose, never one a repo file names (see
+// resolveServer). This file only does the I/O; every decision is in
+// harness-rules.mjs.
 
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -40,14 +46,14 @@ import {
   TOTAL_BUDGET_MS,
   cachePath,
   conditionalHeader,
-  originOf as originOfUrl,
   decide,
   harnessUrl,
   parseBoardSh,
   parseCache,
   mcpFromConfig,
   parseTarget,
-  resolveTarget,
+  resolveBoard,
+  resolveServer,
   sameLogbookHost,
 } from "./harness-rules.mjs";
 
@@ -86,6 +92,7 @@ const readText = (file) => {
  */
 function readMcpConfig(dir) {
   const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
+  const settingsDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   const dirs = [dir];
   try {
     const real = realpathSync(dir);
@@ -94,6 +101,7 @@ function readMcpConfig(dir) {
   return mcpFromConfig({
     claudeJson: readText(join(configDir, ".claude.json")),
     mcpJson: readText(join(dir, ".mcp.json")),
+    userSettings: readText(join(settingsDir, "settings.json")),
     projectDirs: dirs,
     env: process.env,
   });
@@ -163,12 +171,18 @@ async function main(argv) {
   // Where, with which key. Reading the config is a file read: no command
   // runs, so nothing can print the key.
   const mcp = readMcpConfig(dir);
-  const bs = await readBoard(dir, mcp.url && originOfUrl(mcp.url));
-  const where = resolveTarget({ envKey, mcp, bs });
-  if (where.skip) {
-    say(`nothing to load (${where.skip})`);
+  const server = resolveServer({ envKey, envUrl: process.env.LOGBOOK_URL || "", mcp });
+  if (server.skip) {
+    say(`nothing to load (${server.skip})`);
     return;
   }
+  // board.sh checks a repo file's server against the one the key goes to.
+  const board = resolveBoard({ bs: await readBoard(dir, server.origin), boardUrl: server.boardUrl });
+  if (!board) {
+    say("nothing to load (no-board)");
+    return;
+  }
+  const where = { ...server, board };
 
   const file = join(homedir(), ...cachePath(where.origin, where.board, target));
   const cache = readCache(file);

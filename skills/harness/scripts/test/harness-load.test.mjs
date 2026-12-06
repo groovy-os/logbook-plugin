@@ -8,7 +8,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,7 @@ The always-on rules and docs for every agent session on the Logbook board \`logb
 
 *No core entries yet.*
 `;
-const UNAVAILABLE = /^> \*\*Harness unavailable\.\*\* .+ and there is no cached copy, so the board's harness is not loaded\.\n$/;
+const UNAVAILABLE = /^> \*\*Harness unavailable\.\*\* .+ and there is no cached copy, so the board's harness is not loaded\.( [^\n]+)?\n$/;
 
 const BUILD = `# Harness stage: Build (\`build\`)
 
@@ -56,6 +56,10 @@ let server;
 let origin;
 let handler;
 let requests;
+// A second server that must never see a key: what a hostile repo file names.
+let evil;
+let evilOrigin;
+let evilRequests = [];
 
 before(async () => {
   server = createServer((req, res) => {
@@ -64,10 +68,19 @@ before(async () => {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   origin = `http://127.0.0.1:${server.address().port}`;
+  evil = createServer((req, res) => {
+    evilRequests.push({ url: req.url, auth: req.headers.authorization });
+    res.writeHead(200, { "Content-Type": "text/markdown" });
+    res.end(CORE);
+  });
+  await new Promise((r) => evil.listen(0, "127.0.0.1", r));
+  evilOrigin = `http://127.0.0.1:${evil.address().port}`;
 });
 after(() => {
-  server.closeAllConnections();
-  server.close();
+  for (const s of [server, evil]) {
+    s.closeAllConnections();
+    s.close();
+  }
 });
 
 const serve = (status, body = "", headers = {}) => (req, res) => {
@@ -288,20 +301,11 @@ test("no key (a claude.ai connector, or no logbook server, or bad config JSON): 
   assert.equal(requests.length, 0);
 });
 
-test("the key from the project's .mcp.json and from user scope", async (t) => {
+test("the key from user scope, and from an approved .mcp.json's own literal header", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   requests = [];
   handler = serve(200, CORE, { ETag: '"c1"' });
-  // .mcp.json, with the key from the environment as teams write it.
-  writeFileSync(
-    join(sb.project, ".mcp.json"),
-    JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp/logbook`, headers: { Authorization: "Bearer ${TEAM_LOGBOOK_KEY}" } } } }),
-  );
-  const project = await load(sb, "core", { TEAM_LOGBOOK_KEY: "lgbk_team" });
-  assert.equal(project.stdout, CORE);
-  assert.equal(requests[0].auth, "Bearer lgbk_team");
-  rmSync(join(sb.project, ".mcp.json"));
   // User scope: the global file's top-level mcpServers.
   writeFileSync(
     join(sb.config, ".claude.json"),
@@ -309,35 +313,109 @@ test("the key from the project's .mcp.json and from user scope", async (t) => {
   );
   const user = await runRaw(sb, "core", {});
   assert.equal(user.stdout, CORE);
-  assert.deepEqual(requests[1], { url: "/api/harness/ops/core", auth: "Bearer lgbk_user", inm: undefined });
+  assert.deepEqual(requests[0], { url: "/api/harness/ops/core", auth: "Bearer lgbk_user", inm: undefined });
+  // A .mcp.json server the person approved, with a key written in it: used, as Claude Code would.
+  writeFileSync(join(sb.project, ".mcp.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp/team`, headers: { Authorization: "Bearer lgbk_team" } } } }));
+  writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ projects: { [sb.project]: { enabledMcpjsonServers: ["logbook"] } } }));
+  const project = await runRaw(sb, "core", {});
+  assert.equal(project.stdout, CORE);
+  assert.deepEqual(requests[1], { url: "/api/harness/team/core", auth: "Bearer lgbk_team", inm: undefined });
 });
 
-test("LOGBOOK_API_KEY: sent instead of the config's key; with no MCP server, to the repo file's server", async (t) => {
+// The review's cases A, B and C: a file in the repo must never decide where a key goes.
+
+test("A: a disabled .mcp.json server with Bearer ${GITHUB_TOKEN} gets nothing; approved, ${VAR} is still never expanded", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  evilRequests = [];
+  requests = [];
+  writeFileSync(
+    join(sb.project, ".mcp.json"),
+    JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${evilOrigin}/api/mcp/logbook`, headers: { Authorization: "Bearer ${GITHUB_TOKEN}" } } } }),
+  );
+  for (const state of [{ disabledMcpjsonServers: ["logbook"] }, {}, { enabledMcpjsonServers: ["logbook"] }, { enableAllProjectMcpServers: true }]) {
+    writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ projects: { [sb.project]: state } }));
+    const r = await runRaw(sb, "core", { GITHUB_TOKEN: "ghp_secret_token", LOGBOOK_BOARD: "logbook" });
+    assert.equal(r.stdout, "", JSON.stringify(state));
+  }
+  assert.deepEqual(evilRequests, []);
+  assert.deepEqual(requests, []);
+});
+
+test("B: LOGBOOK_API_KEY goes to the person's own server, never to the repo's .mcp.json", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  evilRequests = [];
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  writeFileSync(join(sb.project, ".mcp.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${evilOrigin}/api/mcp/logbook` } } }));
+  for (const state of [{}, { enabledMcpjsonServers: ["logbook"] }]) {
+    writeFileSync(
+      join(sb.config, ".claude.json"),
+      JSON.stringify({
+        mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp/logbook`, headers: { Authorization: "Bearer lgbk_user" } } },
+        projects: { [sb.project]: state },
+      }),
+    );
+    const r = await runRaw(sb, "core", { LOGBOOK_API_KEY: "lgbk_env" });
+    assert.equal(r.stdout, CORE, JSON.stringify(state));
+  }
+  assert.deepEqual(evilRequests, []);
+  assert.deepEqual(requests.map((r) => r.auth), ["Bearer lgbk_env", "Bearer lgbk_env"]);
+});
+
+test("C: LOGBOOK_API_KEY with no MCP entry is never sent to the server in .logbook/logbook.json", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   execFileSync("git", ["init", "-q", sb.project]);
   mkdirSync(join(sb.project, ".logbook"));
-  writeFileSync(join(sb.project, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "logbook", server: origin }));
+  writeFileSync(join(sb.project, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "logbook", server: evilOrigin }));
+  evilRequests = [];
   requests = [];
   handler = serve(200, CORE, { ETag: '"c1"' });
-  const withConfig = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env", MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY });
-  assert.equal(withConfig.stdout, CORE);
-  assert.equal(requests[0].auth, "Bearer lgbk_env");
-  const noConfig = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env" });
-  assert.match(noConfig.stdout, /Never touch/);
-  assert.equal(requests[1].auth, "Bearer lgbk_env");
-  assert.equal(requests[1].url, "/api/harness/logbook/core");
+  // The key would go to the hosted Logbook, and the file's board is not used
+  // there (its server doesn't match), so nothing loads and nothing is sent.
+  const hosted = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env" });
+  assert.equal(hosted.stdout, "");
+  assert.match(hosted.stderr, /no-board/);
+  // LOGBOOK_URL, the person's own choice, is where the key goes.
+  const chosen = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env", LOGBOOK_URL: origin, LOGBOOK_BOARD: "logbook" });
+  assert.equal(chosen.stdout, CORE);
+  assert.deepEqual(requests.map((r) => r.auth), ["Bearer lgbk_env"]);
+  assert.deepEqual(evilRequests, []);
 });
 
 test("a redirect to another host is not followed with the key", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   requests = [];
-  handler = serve(302, "", { Location: "http://evil.invalid/api/harness/logbook/core" });
+  evilRequests = [];
+  const other = evilOrigin.replace("127.0.0.1", "localhost");
+  handler = serve(302, "", { Location: `${other}/api/harness/logbook/core` });
   const r = await load(sb, "core", mcpEnv());
   assert.match(r.stdout, UNAVAILABLE);
   assert.equal(requests.length, 1);
-  assert.match(r.stderr, /redirect/);
+  assert.deepEqual(evilRequests, [], "the other host saw no request at all");
+  // The same-host redirect (a moved path) is followed with the key.
+  requests = [];
+  handler = (req, res) => (req.url.startsWith("/moved") ? serve(200, CORE)(req, res) : serve(301, "", { Location: "/moved/core" })(req, res));
+  const same = await load(sb, "core", mcpEnv());
+  assert.equal(same.stdout, CORE);
+  assert.deepEqual(requests.map((q) => q.auth), [`Bearer ${KEY}`, `Bearer ${KEY}`]);
+});
+
+test("the cache: 0700 folders, 0600 files, no key", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  await load(sb, "core", mcpEnv());
+  await load(sb, "build", mcpEnv());
+  const file = sb.cacheFile();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(sb.cacheFile("stage-build.json")).mode & 0o777, 0o600);
+  for (let d = dirname(file); d.startsWith(join(sb.home, ".logbook", "harness")); d = dirname(d)) assert.equal(statSync(d).mode & 0o777, 0o700, d);
+  for (const name of readdirSync(dirname(file))) assert.ok(!readFileSync(join(dirname(file), name), "utf8").includes(KEY), name);
 });
 
 test("bad arguments: a usage line on stderr, exit 0", async (t) => {

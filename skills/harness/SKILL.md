@@ -245,16 +245,21 @@ exits `0`:
 | 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
 | no board, or no key | nothing, without a request |
 
-- **The key**: `LOGBOOK_API_KEY` if set, else the `Authorization: Bearer` header of the
-  `logbook` MCP server, which the script reads from Claude Code's config files itself, in
-  Claude Code's order: the project's local scope, then the project's `.mcp.json`
-  (`${VAR}` expanded), then user scope. It runs no command and never writes the key to
-  stdout, stderr, the cache or an error message; you never read those config files yourself.
-  A claude.ai connector has no key there, so it loads nothing. A key from the MCP config
-  goes only to that server's origin, and a redirect is followed only to the same host.
-- **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json`, through
-  `../_shared/scripts/board.sh`, then the board in a board-bound MCP URL
-  (`/api/mcp/<slug>`). With none, nothing loads; it never guesses `personal`.
+- **The key, and where it may go.** A file in the repo never decides where a key goes.
+  - `LOGBOOK_API_KEY`, if set, goes to `LOGBOOK_URL`, else the server of your own
+    `logbook` MCP entry (local or user scope), else `https://www.logbk.dev`. It is never sent
+    to a server named in the repo's `.mcp.json` or `.logbook/logbook.json`.
+  - Otherwise the `Authorization: Bearer` header of the `logbook` MCP server, which the
+    script reads from Claude Code's config files itself, in Claude Code's order: local
+    scope, then the repo's `.mcp.json` only if you approved that server in Claude Code (and
+    never with `${VAR}` expanded), then user scope. That key goes only to its own server.
+  - It runs no command and never writes the key to stdout, stderr, the cache or an error
+    message; you never read those config files yourself. A claude.ai connector has no key
+    there, so it loads nothing. A redirect is followed only to the same host.
+- **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json` (only when its `server` is
+  the one the key goes to), through `../_shared/scripts/board.sh`, then the board in a
+  board-bound MCP URL (`/api/mcp/<slug>`). With none, nothing loads; it never guesses
+  `personal`.
 - **The cache**: `~/.logbook/harness/<server host>/<board>/`, so a local server and
   production never share one. It holds the files and their ETags, never the key. There is
   no TTL: every load revalidates, and the cache is used only when that fails.
