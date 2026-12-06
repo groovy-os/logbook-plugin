@@ -53,7 +53,7 @@ as [Which board](#which-board) explains.
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
 | `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
-| `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
+| `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it, `export` writes a snapshot of it into the repo as one pull request. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
@@ -193,6 +193,14 @@ retired as easily as added. `/logbook:harness` starts one:
   8,000 characters. It then offers **one optional pull request** that trims the file to a
   pointer to the harness (branch `harness/trim-<date>`, in its own worktree). Decline it
   and nothing in the repo changes.
+- `/logbook:harness export` writes a **snapshot** of the board's harness into the repo as
+  one pull request (branch `harness/export-<date>`, in its own worktree), so the harness
+  is never locked in: the core replaces CLAUDE.md and AGENTS.md, stages and guiding docs go
+  under `.logbook/harness/`, and skills under `.claude/skills/<name>/SKILL.md`. Every file
+  opens with a notice that it is a snapshot and will not update itself. It only reads the
+  board (GETs, with the same key and server rules as the session loader), flags a core
+  over 8,000 characters, and writes nothing for a board with no harness
+  (`skills/harness/scripts/harness-export.mjs`).
 
 The harness is read and written through the Logbook MCP harness tools. The repo-reading
 script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`).

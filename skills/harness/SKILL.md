@@ -1,7 +1,7 @@
 ---
 name: harness
-description: Starts a board's harness — the rules, guiding docs (product, architecture, design) and skills every agent session on that board works by, grouped into the stages plan, build, design and review and kept on Logbook, not in the repo. `init` writes a lean starter pack filled from the repo (README, package manifests, CLAUDE.md / AGENTS.md) with every unknown left as a marked blank carrying a prompt; `import` sorts an existing CLAUDE.md or AGENTS.md into harness entries, lists duplicates and contradictions for the person to settle, then offers one optional pull request that trims the file to a pointer. Use when the user runs /logbook:harness, says "start a harness", "build a custom harness", "set up the harness", "starter pack", "import my CLAUDE.md", "import AGENTS.md into logbook", "move our agent rules into the harness", or "trim CLAUDE.md". It never writes to a harness that already has entries without asking, and changes nothing in the repo unless the person accepts the trim.
-argument-hint: "init [--with <checkout>]... | import [CLAUDE.md|AGENTS.md]..."
+description: Starts and exports a board's harness — the rules, guiding docs and skills every agent session on that board works by, kept on Logbook in the stages plan, build, design and review. `init` writes a lean starter pack filled from the repo, with every unknown left as a marked blank; `import` sorts an existing CLAUDE.md or AGENTS.md into harness entries, lists duplicates and contradictions for the person to settle, then offers one optional pull request trimming the file to a pointer; `export` writes a read-only snapshot of the harness into the repo as one pull request. Use when the user runs /logbook:harness, says "start a harness", "build a custom harness", "starter pack", "import my CLAUDE.md", "move our agent rules into the harness", "trim CLAUDE.md", or "export the harness". It never writes to a harness that already has entries without asking, and changes the repo only through a pull request the person accepts.
+argument-hint: "init [--with <checkout>]... | import [CLAUDE.md|AGENTS.md]... | export"
 ---
 
 # The harness
@@ -15,7 +15,8 @@ gets the same harness, and it can shrink as well as grow: retiring an entry is a
 as adding one.
 
 This skill starts one. It never edits a harness entry that already exists, and it writes
-nothing into the repo except the trim pull request the person accepts.
+nothing into the repo except the trim pull request the person accepts and the export pull
+request the person asks for.
 
 ## Before you start
 
@@ -60,6 +61,7 @@ nothing into the repo except the trim pull request the person accepts.
 |---|---|---|
 | `/logbook:harness init` | Builds a starter pack for the board, filled from the repo, with marked blanks. | Harness entries, after the person sees the plan (and agrees, if the board has a harness already) |
 | `/logbook:harness import [file]...` | Sorts CLAUDE.md / AGENTS.md into harness entries and reports where every section went. Then offers the trim. | Harness entries the person approves; the trim branch and pull request only if accepted |
+| `/logbook:harness export` | Writes a snapshot of the board's harness into the repo: the core as CLAUDE.md and AGENTS.md (replacing them), stages and docs under `.logbook/harness/`, skills under `.claude/skills/`. See [Export](#logbookharness-export). | One branch, one commit, one pull request. Never the board |
 | `node <skill dir>/scripts/harness-load.mjs core\|<stage>` | Loads the board's harness into a session: the core (the SessionStart hook runs this) or one stage's file (the `harness-<stage>` skills run this). See [Loading the harness](#loading-the-harness-into-sessions). | Only its cache, `~/.logbook/harness/` |
 | `/logbook:harness` | Reads `get_harness`: with no active entry, explains the harness and offers `init` (and `import`, when the repo has a CLAUDE.md or AGENTS.md); with entries, lists the stages and counts. Never runs a sub-command unasked. | Nothing |
 
@@ -215,6 +217,78 @@ changes unless the person says yes.
    can go with `git worktree remove <worktree>` (the branch stays on the remote). Don't
    remove it yourself unless they ask.
 
+## `/logbook:harness export`
+
+Writes a **snapshot** of the board's harness into the repo as one pull request, so a team
+can keep a copy, share it with people and tools not on Logbook, or leave. The harness on
+Logbook stays the source of truth: the export never updates itself and is never read back.
+It only reads the board: it calls no harness tool and every request is a GET.
+
+**What it writes.** When a board's harness is active, it replaces the repo's CLAUDE.md
+and AGENTS.md (the owner's decision, 2026-12-06): the export writes the harness version
+in their place. It does not merge into them or append to them.
+
+| File | Holds |
+|---|---|
+| `CLAUDE.md`, `AGENTS.md` | The always-on core as the server serves it, then where the stages, docs and skills are. The two files are the same; a CLAUDE.md that links to AGENTS.md stays the link |
+| `.logbook/harness/README.md` | What the export is, and its files |
+| `.logbook/harness/stages/<key>.md` | Each default stage with entries, its attached custom stages inside it |
+| `.logbook/harness/docs/<name>.md` | Each guiding doc |
+| `.claude/skills/<name>/SKILL.md` | Each skill, with the `name` / `description` frontmatter Claude Code needs |
+
+Every file opens with a notice that it is a snapshot and will not update itself (a
+SKILL.md opens with its frontmatter, then the notice). No file holds a key or a server
+URL: if an entry's text would put one in a file, nothing is written. A re-export removes
+what an earlier export wrote and this one doesn't (`.logbook/harness/**`, and skill files
+that open with the notice); a skill the team wrote by hand is never touched.
+
+**The script** reads the harness the way the session loader does: the key and server only
+from `LOGBOOK_API_KEY` or the `logbook` MCP server in your own Claude Code config, the
+board from `LOGBOOK_BOARD`, then `.logbook/logbook.json` (its board only), then the MCP
+URL. Never read those config files yourself or pass a key on the command line.
+
+```bash
+LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-export.mjs [repo] [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--dry-run] [--json]
+```
+
+Exit `0` done, `3` could not run (no key, no board, a read refused, a path git ignores, a
+link on the way; the message says why). A failed read stops it: an export is never built
+from a cached copy.
+
+1. **Board.** Resolve it as `../_shared/board.md` says and pass it as `LOGBOOK_BOARD`.
+2. **Plan.** Run it with `--dry-run --json`. With `"empty": true` the board has no
+   harness: say so and stop; nothing was written. Otherwise show the `report` (each file,
+   its size, and anything under **Needs attention**).
+3. **Flags.** A core over 8,000 characters is flagged: the server leaves the entries that
+   don't fit out of the core file, so CLAUDE.md doesn't hold them, and one that is in no
+   stage is in no file at all (`not_exported`). Say so plainly and suggest moving them to
+   a stage or shortening them, then exporting again. The person may export anyway.
+4. **Confirm once**: "This replaces CLAUDE.md and AGENTS.md with the `<board>` harness
+   version and adds N files, in one pull request. Go ahead?" No → stop.
+5. **Export.** Run it again without `--dry-run`, with the base branch found the way
+   `/logbook:map` does and a message in the repo's commit convention (`docs(harness): …`
+   in a conventional-commits repo; the default is `harness: …`). It cuts
+   `harness/export-<yyyy-mm-dd>` (`-2`, `-3`, … if taken) with `--no-track` into a new
+   sibling worktree, `<repo>-harness-export-<date>`, writes only its own files and
+   commits only them (`git commit -- <paths>`). It never touches your checkout, never uses
+   `git add -f`, and never touches `.logbook/logbook.json`. With `"up_to_date": true` the
+   repo already holds this snapshot: no branch was made.
+6. **Push and open the pull request** from the new worktree, as the trim does:
+
+   ```bash
+   git -C <worktree> push -u origin refs/heads/<branch>:refs/heads/<branch>
+   gh pr create --repo <owner/name> --base <base> --head <branch> --title "<title>" --body "<body>"
+   ```
+
+   The body says it is a snapshot of the `<board>` board's harness that will not update
+   itself, that it replaces CLAUDE.md and AGENTS.md, lists the files, and repeats any
+   flag. Never merge it.
+7. **Tell the person where the worktree is**, and that it can go with
+   `git worktree remove <worktree>` once the pull request is open.
+
+The rules are in `scripts/harness-export-rules.mjs` (pure) and the I/O in
+`scripts/harness-export.mjs`.
+
 ## Loading the harness into sessions
 
 The harness reaches a session over HTTP, as plain markdown, not through MCP:
@@ -273,7 +347,8 @@ exits `0`:
 - `LOGBOOK_HARNESS_DEBUG=1` says on stderr why nothing was printed.
 
 The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
-`scripts/harness-load.mjs`.
+`scripts/harness-load.mjs`, with the key, the board and the fetch in
+`scripts/harness-io.mjs` (shared with the export).
 
 ## What this skill never does
 
@@ -281,6 +356,7 @@ The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
   person made.
 - Writes a harness entry before the person has seen the plan, or adds to a harness that
   already has entries without a yes.
-- Changes the repo outside the accepted trim, uses `git add -f`, or touches
-  `.logbook/logbook.json`.
+- Changes the repo outside the accepted trim and the export the person asked for, uses
+  `git add -f`, or touches `.logbook/logbook.json`.
+- Writes to the board during an export.
 - Fills a blank with a guess, or settles a duplicate or a contradiction itself.
