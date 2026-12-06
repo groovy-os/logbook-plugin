@@ -1,0 +1,441 @@
+// `/logbook:harness import`: sorting CLAUDE.md / AGENTS.md into the harness,
+// listing duplicates and contradictions (never resolving them), and the trim.
+// Pure-function cases first, then the command line against throwaway git
+// repos in a temp directory. Nothing here talks to a Logbook server.
+
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  splitSections,
+  classifySection,
+  planImport,
+  renderImportReport,
+  trimFile,
+  contradictionsBetween,
+  duplicateOf,
+  CORE_MAX,
+  DEFAULT_STAGE_KEYS,
+} from "../harness-import-rules.mjs";
+import { entryProblem } from "../harness-init-rules.mjs";
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-scan.mjs");
+const DATE = "2026-12-06";
+
+// A CLAUDE.md the way they grow: a title, an include, rules, docs, a license.
+const CLAUDE_MD = `# Pantry — agent notes
+
+@AGENTS.md
+
+## Architecture
+
+The web app lives in \`web/\` and talks to the API in \`api/\`. The API owns the
+database; the web app never reads it directly. Background jobs run in \`jobs/\`.
+
+## Testing rules
+
+- Run \`npm test\` before every push.
+- Never mock the database in integration tests; use the test container.
+- Keep each test file next to the code it tests.
+
+## Design conventions
+
+- Use the components in \`web/ui/\`; do not add a new button style.
+- Every screen needs an empty state with real copy.
+
+## Commit hygiene
+
+Always squash commits before merging.
+
+## Be kind in reviews
+
+Explain why when you ask for a change.
+
+## License
+
+MIT, see LICENSE.
+
+## Old notes
+<!-- logbook:keep -->
+These stay in the file on purpose.
+`;
+
+// AGENTS.md repeats one section of CLAUDE.md word for word.
+const AGENTS_MD = `## Testing rules
+
+- Run \`npm test\` before every push.
+- Never mock the database in integration tests; use the test container.
+- Keep each test file next to the code it tests.
+`;
+
+// The board's harness already holds two entries the import collides with.
+const HARNESS = {
+  stages: DEFAULT_STAGE_KEYS.map((key) => ({ key })),
+  entries: [
+    {
+      number: 3,
+      kind: "rule",
+      title: "Keep history",
+      body: "Never squash commits; keep the history of every branch.",
+      stages: ["review"],
+      core: false,
+      status: "active",
+      chars: 56,
+    },
+    {
+      number: 5,
+      kind: "doc",
+      title: "Architecture",
+      body: "Old notes about the architecture.",
+      stages: ["build"],
+      core: false,
+      status: "active",
+      chars: 33,
+    },
+    {
+      number: 9,
+      kind: "rule",
+      title: "Commit hygiene",
+      body: "A retired rule.",
+      stages: ["build"],
+      core: false,
+      status: "retired",
+      chars: 15,
+    },
+  ],
+};
+
+describe("splitSections", () => {
+  test("a lone H1 is the title; sections start at H2; deeper headings stay inside", () => {
+    const s = splitSections("# Title\n\nIntro.\n\n## A\n\none\n\n### A.1\n\ndeep\n\n## B\n\ntwo\n");
+    assert.deepEqual(
+      s.map((x) => [x.index, x.heading, x.title]),
+      [
+        [1, null, "Title"],
+        [2, "A", null],
+        [3, "B", null],
+      ],
+    );
+    assert.equal(s[0].body, "Intro.");
+    assert.match(s[1].body, /### A\.1\n\ndeep/);
+  });
+
+  test("several H1s are the sections", () => {
+    const s = splitSections("# One\nx\n# Two\ny\n");
+    assert.deepEqual(s.map((x) => x.heading), ["One", "Two"]);
+  });
+
+  test("headings inside fenced code are not headings", () => {
+    const s = splitSections("## Commands\n\n```sh\n# not a heading\nnpm test\n```\n\n## Next\n\nz\n");
+    assert.deepEqual(s.map((x) => x.heading), ["Commands", "Next"]);
+    assert.match(s[0].body, /# not a heading/);
+  });
+
+  test("a file with no headings is one section; an empty file is none", () => {
+    assert.equal(splitSections("- Always run tests.\n").length, 1);
+    assert.equal(splitSections("\n\n").length, 0);
+  });
+
+  test("CRLF line endings split the same", () => {
+    const a = splitSections("## A\n\nx\n\n## B\n\ny\n");
+    const b = splitSections("## A\r\n\r\nx\r\n\r\n## B\r\n\r\ny\r\n");
+    assert.deepEqual(b.map((x) => [x.heading, x.body]), a.map((x) => [x.heading, x.body]));
+  });
+});
+
+describe("classifySection", () => {
+  const sec = (heading, body) => ({ heading, body, raw: `## ${heading}\n\n${body}`, title: null });
+
+  test("rules, docs and kept", () => {
+    assert.equal(classifySection(sec("Testing rules", "- Run tests.")).bucket, "rule");
+    assert.equal(classifySection(sec("Architecture", "The API owns the database.")).bucket, "doc");
+    assert.equal(classifySection(sec("License", "MIT")).bucket, "kept");
+    assert.equal(classifySection(sec("Notes", "")).bucket, "kept");
+    assert.equal(classifySection({ heading: null, title: null, body: "@AGENTS.md", raw: "@AGENTS.md" }).bucket, "kept");
+    assert.equal(classifySection(sec("Anything", "<!-- logbook:keep -->\nStays.")).bucket, "kept");
+  });
+
+  test("with no telling heading, mostly instructions is a rule and mostly prose a doc", () => {
+    assert.equal(classifySection(sec("Pull requests", "- Never force-push.\n- Always link the log.")).bucket, "rule");
+    assert.equal(classifySection(sec("Payments", "Stripe handles payments. Webhooks land in api/stripe.")).bucket, "doc");
+  });
+
+  test("hard-wrapped prose is read as whole sentences", () => {
+    const body = "Every migration must be backward-compatible with the\ncode that is deployed, because migrations run during\nthe build and the old code keeps serving.";
+    assert.equal(classifySection(sec("Deploys", body)).bucket, "rule");
+  });
+});
+
+describe("planImport", () => {
+  const files = [
+    { path: "CLAUDE.md", text: CLAUDE_MD },
+    { path: "AGENTS.md", text: AGENTS_MD },
+  ];
+
+  test("every section lands in exactly one bucket, and the report accounts for each once", () => {
+    const plan = planImport({ files, harness: HARNESS, date: DATE });
+    const expected = files.reduce((n, f) => n + splitSections(f.text).length, 0);
+    assert.equal(plan.sections.length, expected);
+    const ids = plan.sections.map((s) => s.id);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const s of plan.sections) assert.ok(["rule", "doc", "kept"].includes(s.bucket), s.id);
+    assert.equal(plan.counts.rule + plan.counts.doc + plan.counts.kept, plan.counts.sections);
+
+    // Each non-kept section is either created once or held, never both.
+    for (const s of plan.sections.filter((x) => x.bucket !== "kept")) {
+      const created = plan.creates.filter((c) => c.source === s.id).length;
+      assert.equal(created + (s.held ? 1 : 0), 1, s.id);
+    }
+    for (const id of plan.kept) assert.ok(!plan.creates.some((c) => c.source === id));
+
+    const table = renderImportReport(plan).split("\n\n")[0];
+    for (const id of ids) assert.equal(table.split(`\`${id}\``).length - 1, 1, `${id} once in the table`);
+  });
+
+  test("buckets and stages for the fixture", () => {
+    const plan = planImport({ files, harness: null, date: DATE });
+    const by = Object.fromEntries(plan.sections.map((s) => [s.heading, s]));
+    assert.equal(by["Pantry — agent notes (title)"].bucket, "kept");
+    assert.equal(by["Architecture"].bucket, "doc");
+    assert.equal(by["Testing rules"].bucket, "rule");
+    assert.ok(by["Testing rules"].stages.includes("build"));
+    assert.equal(by["Design conventions"].bucket, "rule");
+    assert.ok(by["Design conventions"].stages.includes("design"));
+    assert.equal(by["License"].bucket, "kept");
+    assert.equal(by["Old notes"].bucket, "kept");
+    // A short rule about nothing stage-specific goes to the always-on core.
+    assert.equal(by["Be kind in reviews"].core || by["Be kind in reviews"].stages.length > 0, true);
+  });
+
+  test("a duplicate and a contradiction are listed and held; none is resolved", () => {
+    const plan = planImport({ files, harness: HARNESS, date: DATE });
+    const by = Object.fromEntries(plan.sections.map((s) => [s.id, s]));
+
+    // "Architecture" has the same title as harness entry #5.
+    const arch = plan.sections.find((s) => s.heading === "Architecture");
+    assert.ok(arch.held);
+    assert.deepEqual(arch.duplicates.map((d) => d.entry), [5]);
+
+    // "Always squash commits" contradicts #3 "Never squash commits".
+    const squash = plan.sections.find((s) => s.heading === "Commit hygiene");
+    assert.ok(squash.held);
+    assert.equal(squash.contradictions[0].entry, 3);
+    assert.match(squash.contradictions[0].ours, /Always squash commits/);
+    assert.match(squash.contradictions[0].theirs, /Never squash commits/);
+    // The retired #9 with the same title is not a duplicate.
+    assert.ok(!squash.duplicates.some((d) => d.entry === 9));
+
+    // AGENTS.md repeats CLAUDE.md's testing rules: the later one is held.
+    const again = by["AGENTS.md#1"];
+    assert.ok(again.held);
+    assert.equal(again.duplicates[0].section, "CLAUDE.md#3");
+    assert.ok(!by["CLAUDE.md#3"].held);
+
+    // Held sections are not created, and nothing records a choice for them.
+    for (const id of plan.held) {
+      assert.ok(!plan.creates.some((c) => c.source === id));
+      assert.equal(by[id].resolution, undefined);
+      // What it would create is ready, should the person choose to.
+      const ready = plan.held_entries.filter((e) => e.source === id);
+      assert.equal(ready.length, 1);
+      assert.equal(entryProblem(ready[0]), null);
+    }
+    const report = renderImportReport(plan);
+    assert.match(report, /Needs your decision/);
+    assert.match(report, /duplicates harness #5 "Architecture"/);
+    assert.match(report, /contradicts harness #3 "Keep history"/);
+  });
+
+  test("every entry to create is one the server accepts", () => {
+    const plan = planImport({ files, harness: HARNESS, date: DATE });
+    assert.ok(plan.creates.length > 0);
+    for (const e of plan.creates) {
+      assert.equal(entryProblem(e), null, e.title);
+      assert.ok(e.kind === "rule" ? e.tier === "judgement" : e.tier === undefined);
+      assert.match(e.note, /Imported by \/logbook:harness import from (CLAUDE|AGENTS)\.md/);
+    }
+  });
+
+  test("long or overflowing general rules go to stages, not the core", () => {
+    const longRule = "## Ground rules\n\n" + "- Always explain the reason for a change in its message.\n".repeat(40);
+    const p1 = planImport({ files: [{ path: "CLAUDE.md", text: longRule }], date: DATE });
+    assert.equal(p1.sections[0].core, false);
+    assert.deepEqual(p1.sections[0].stages, ["build", "review"]);
+
+    const shortRule = "## Ground rules\n\n- Always explain why.\n";
+    const full = { entries: [{ number: 1, kind: "rule", title: "Big", core: true, status: "active", chars: CORE_MAX - 5 }] };
+    const p2 = planImport({ files: [{ path: "CLAUDE.md", text: shortRule }], harness: full, date: DATE });
+    assert.equal(p2.sections[0].core, false);
+    assert.match(p2.sections[0].reason, /core would pass/);
+
+    const p3 = planImport({ files: [{ path: "CLAUDE.md", text: shortRule }], date: DATE });
+    assert.equal(p3.sections[0].core, true);
+    assert.ok(p3.core.used + p3.core.added <= CORE_MAX);
+  });
+});
+
+describe("similarity", () => {
+  test("opposite directives on the same subject contradict; unrelated ones don't", () => {
+    assert.equal(contradictionsBetween("Always run the tests in CI.", "Never run the tests in CI.").length, 1);
+    assert.equal(contradictionsBetween("Always run the tests.", "Never edit a committed migration.").length, 0);
+    assert.equal(contradictionsBetween("Always run the tests.", "Always run the tests.").length, 0);
+  });
+
+  test("duplicates by title or by most of the words", () => {
+    assert.ok(duplicateOf({ title: "Testing", body: "x" }, { title: "testing", body: "y" }));
+    const body = "Run the unit tests and the lint before every push to the remote.";
+    assert.ok(duplicateOf({ title: "A", body }, { title: "B", body: body.replace("every", "each") }));
+    assert.equal(duplicateOf({ title: "A", body }, { title: "B", body: "Stripe handles payments for the shop." }), null);
+  });
+});
+
+describe("trimFile", () => {
+  test("shrinks the file to a pointer and keeps the kept sections word for word", () => {
+    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE });
+    assert.ok(t.changed);
+    assert.match(t.text, /^# Pantry — agent notes\n/);
+    assert.match(t.text, /Logbook harness of the\n> `pantry` board/);
+    assert.match(t.text, /@AGENTS\.md/);
+    assert.match(t.text, /## License\n\nMIT, see LICENSE\./);
+    assert.match(t.text, /## Old notes\n<!-- logbook:keep -->\nThese stay in the file on purpose\./);
+    assert.doesNotMatch(t.text, /Testing rules|squash|Architecture/);
+    assert.ok(t.text.length < CLAUDE_MD.length);
+    // The pointer itself is short.
+    const pointer = t.text.split("\n").filter((l) => l.startsWith(">")).join("\n");
+    assert.ok(pointer.length < 500, `pointer is ${pointer.length} characters`);
+  });
+
+  test("a held section the person keeps stays in the file", () => {
+    const t = trimFile({ path: "CLAUDE.md", text: CLAUDE_MD, board: "pantry", date: DATE, keep: ["CLAUDE.md#5"] });
+    assert.match(t.text, /## Commit hygiene\n\nAlways squash commits before merging\./);
+    assert.ok(t.kept.includes("CLAUDE.md#5"));
+  });
+
+  test("a file with nothing to import is left as it is", () => {
+    const text = "@AGENTS.md\n";
+    const t = trimFile({ path: "CLAUDE.md", text, board: "pantry", date: DATE });
+    assert.equal(t.changed, false);
+    assert.equal(t.text, text);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The command line, on throwaway repos with a local bare "origin".
+
+let scratch;
+before(() => {
+  scratch = mkdtempSync(join(tmpdir(), "harness-import-test-"));
+});
+after(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+let counter = 0;
+// A clone of a bare origin whose main holds CLAUDE.md and AGENTS.md.
+function newRepo() {
+  const n = ++counter;
+  const origin = join(scratch, `origin-${n}.git`);
+  const repo = join(scratch, `repo-${n}`);
+  git(scratch, "init", "-q", "--bare", "-b", "main", origin);
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "CLAUDE.md"), CLAUDE_MD);
+  writeFileSync(join(repo, "AGENTS.md"), AGENTS_MD);
+  writeFileSync(join(repo, "app.js"), "console.log(1);\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "push", "-q", "-u", "origin", "main");
+  return repo;
+}
+
+function run(args, cwd = scratch) {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", env: GIT_ENV });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const state = (repo) => ({
+  status: git(repo, "status", "--porcelain", "--untracked-files=all"),
+  branches: git(repo, "branch", "--list", "--format=%(refname:short)"),
+  worktrees: git(repo, "worktree", "list", "--porcelain"),
+});
+
+describe("harness-scan import / trim", () => {
+  test("import reads both files and writes nothing (declining the trim changes nothing)", () => {
+    const repo = newRepo();
+    const harnessFile = join(scratch, "harness.json");
+    writeFileSync(harnessFile, JSON.stringify(HARNESS));
+    const before = state(repo);
+    const r = run(["import", repo, "--harness", harnessFile, "--date", DATE, "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    const plan = JSON.parse(r.stdout);
+    assert.deepEqual(plan.files, ["CLAUDE.md", "AGENTS.md"]);
+    assert.ok(plan.held.includes("AGENTS.md#1"));
+    assert.ok(plan.trim_preview.find((t) => t.path === "CLAUDE.md").changed);
+    assert.deepEqual(state(repo), before);
+  });
+
+  test("accepting the trim makes one branch with one commit holding only the trimmed file", () => {
+    const repo = newRepo();
+    const before = state(repo);
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE, "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.branch, `harness/trim-${DATE}`);
+    assert.equal(out.base, "main");
+
+    // The person's checkout is untouched.
+    assert.equal(state(repo).status, before.status);
+    assert.equal(readFileSync(join(repo, "CLAUDE.md"), "utf8"), CLAUDE_MD);
+
+    // One commit on top of origin/main, touching CLAUDE.md alone.
+    assert.equal(git(repo, "rev-list", "--count", `origin/main..${out.branch}`), "1");
+    assert.equal(git(repo, "diff", "--name-only", `origin/main...${out.branch}`), "CLAUDE.md");
+    const trimmed = git(repo, "show", `${out.branch}:CLAUDE.md`);
+    assert.match(trimmed, /Logbook harness of the\n> `pantry` board/);
+    assert.ok(trimmed.length < CLAUDE_MD.length);
+    assert.doesNotMatch(trimmed, /Testing rules|Design conventions/);
+    // Its worktree is clean and the branch does not track main.
+    assert.equal(git(out.worktree, "status", "--porcelain"), "");
+    assert.equal(spawnSync("git", ["rev-parse", "--abbrev-ref", `${out.branch}@{upstream}`], { cwd: repo }).status === 0, false);
+    // Nothing was pushed.
+    assert.equal(git(repo, "ls-remote", "--heads", "origin", out.branch), "");
+
+    // A second trim the same day gets its own branch and folder.
+    const again = JSON.parse(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE, "--json"]).stdout);
+    assert.equal(again.branch, `harness/trim-${DATE}-2`);
+    assert.ok(existsSync(again.worktree));
+  });
+
+  test("trim refuses when the working copy differs from the base", () => {
+    const repo = newRepo();
+    writeFileSync(join(repo, "CLAUDE.md"), CLAUDE_MD + "\n## New\n\n- Always lint.\n");
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE]);
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /differs from origin\/main/);
+    assert.equal(git(repo, "branch", "--list", "harness/*"), "");
+  });
+
+  test("bad input cannot run", () => {
+    const repo = newRepo();
+    assert.equal(run(["trim", repo]).code, 3); // no --board
+    assert.equal(run(["import", repo, "--file", "../outside.md"]).code, 3);
+    assert.equal(run(["import", repo, "--harness", join(scratch, "nope.json")]).code, 3);
+    assert.equal(run(["nonsense"]).code, 3);
+  });
+});
