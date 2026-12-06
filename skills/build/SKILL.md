@@ -18,6 +18,7 @@ The orchestrator normally hands these to you. If you're running standalone, reso
 - **Format / lint / type commands** — same detection order. These are the cheap checks that otherwise fail CI in the first ten seconds.
 - **Board** — the orchestrator hands it to you; standalone, resolve it as `../_shared/board.md` (from this skill's directory) says. Pass it as `board` wherever a tool takes one. If it isn't the connection's board, that file's hard rule applies: never call a tool that takes no `board` with its refs (nor use refs from `briefing` / `backlog_stats` on it), never retry a refused `board` call without `board`, and list each write you couldn't make under **Writes not made**. Here that means: claim with `pull_item(board, ref, claim: true)`; the branch and PR links, `complete_task`, `add_task`, `status=stuck` and the completion note go in the PR body under **Writes not made**; and a surface item whose `ux-spec.md` can't be read with `get_document` is not built.
 - **Project gates** — read the repo's contributor guide (`CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md`) and honor the gates it defines. Those house rules outrank anything generic below.
+- **The board's harness: the build stage** — run `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" build` (`<skill dir>` is this skill's base directory; leave off `LOGBOOK_BOARD=<board>` when the board is the connection's default). **If it prints nothing (the board has no harness) or only a "Harness unavailable" line (it can't be loaded and there is no cached copy): skip this bullet and every harness line below, and build exactly as this skill says.** If it prints the build stage's rules (a custom stage attached to `build` is in the same file), they are gates alongside the house rules. Keep the number of every harness rule you apply as you go (`#12`). A file that opens with "cached copy … (stale)" is the last copy fetched: follow it, and say once in the PR body that it may be out of date. If a harness rule contradicts the house rules, name both in the PR body; don't settle it silently.
 
 If you can't detect a test command and none is configured, say so and ask rather than inventing one.
 
@@ -62,6 +63,8 @@ If you can't detect a test command and none is configured, say so and ask rather
 
 7. **Push & PR.** Push with an explicit refspec — `git push -u origin refs/heads/<branch>:refs/heads/<branch>` — so a worktree that tracks the base branch can't push *to* the base branch. Open the PR **targeting the resolved base branch**.
 
+   **Cite the harness rules.** Only when the build stage printed rules (Step 0): the PR body has a **Harness rules** line naming, by number, each rule you applied (`Applied: #3, #12`) and any you could not meet, with why (`Not met: #9 — …`). No harness, no line.
+
 8. **Wire the PR back.** `update_item add_links [{kind:"pr", value:"<pr-url>"}]`.
 
    **Do not decide the item's final status yourself.** If a merge webhook is wired, it crosses the item off and writes the resolution stub when the PR merges — marking done now turns that into a no-op and loses the stub. If no webhook is wired, the orchestrator closes the item after merge. Either way your job ends at *attach the PR*; report the PR back and let `logbook:loop` finalize.
@@ -82,6 +85,8 @@ If you can't detect a test command and none is configured, say so and ask rather
    **Spawned items:** <refs of any logbook items you filed mid-build for out-of-scope
      gaps you discovered (via logbook:add) — e.g. "LOG-431, LOG-432"; or "none". The
      logbook:loop completion card surfaces this so discovered work isn't lost.>
+   **Harness rules:** <only when the build stage printed rules: the rule numbers
+     applied, and any not met with why; else omit>
    **Risks / follow-ups:** <anything a human or the reviewer should scrutinize;
      any out-of-scope gaps discovered — file these as new items (above), don't bury them.>
    ```

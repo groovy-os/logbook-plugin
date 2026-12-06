@@ -290,6 +290,18 @@ Read before you ask anything.
    none; `logbook:loop` requires a UX spec only on logs carrying that label.
 4. **The repo's rules.** `CLAUDE.md` / `AGENTS.md` and contributor docs: migration rules,
    UX gates, docs to update. These are facts the logs must meet, never questions.
+5. **The board's harness: the plan stage.** Run
+   `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" plan`
+   (leave off `LOGBOOK_BOARD=<board>` when the board is the connection's default). **If it
+   prints nothing (the board has no harness) or only a "Harness unavailable" line (it
+   can't be loaded and there is no cached copy): skip this item and carry on exactly as
+   below.** If it prints the plan stage (its rules and guiding docs,
+   `product.md` among them, plus any custom stage attached to `plan`), treat it like the
+   repo's rules: facts the logs must meet, never questions. A product decision a doc
+   already makes is settled: mark that checklist item `code`, with the entry's number as
+   its evidence (`harness #4`). When a log must meet a harness rule, its brief names the
+   rule by number. A file that opens with "cached copy … (stale)" is the last copy fetched:
+   use it, and say once that it may be out of date.
 
 **Larger repos.** When the idea touches more than about three areas or another repo, fan the
 reading out: you are the single writer of the draft and the only one who talks to the person.

@@ -1,0 +1,34 @@
+---
+name: harness-review
+description: Loads the review stage of this board's harness — the rules, guiding docs and playbooks the team set for reviewing a pull request — from Logbook, so they apply to the work about to start. Use when you start reviewing a pull request, when the user says "load the review rules" or "/logbook:harness-review", or before logbook:review runs without having loaded it. Prints nothing when the board has no harness; then carry on as usual.
+---
+
+# The review stage of the harness
+
+Run the loader for this stage (`<skill dir>` is the base directory shown when this skill
+loads):
+
+```bash
+LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" review
+```
+
+When you know the board (named by the person or your brief, or resolved as
+`../_shared/board.md` says), prefix `LOGBOOK_BOARD=<board>` as shown; otherwise leave it off
+and the loader resolves the board itself. It never guesses one.
+
+- **It prints nothing**: the board has no harness for this stage (or there is no board or
+  no key to load it with). Carry on exactly as you would have; don't mention it.
+- **It prints only a "Harness unavailable" line**: Logbook couldn't be reached and there is
+  no cached copy. Carry on exactly as you would have, and say once that the harness
+  couldn't be loaded.
+- **It prints the stage file**: read it and follow it for the work at hand, alongside the
+  repo's own `CLAUDE.md` / `AGENTS.md`. It already holds any custom stage the team
+  attached to `review`. When you follow a rule or find one broken, cite it by its number
+  (`#12`). If a rule contradicts the repo's own rules, name both; don't settle it silently.
+- **It opens with "cached copy … (stale)"**: Logbook couldn't be reached, so this is the
+  last copy fetched, from the date shown. Follow it, and say once that it may be out of
+  date.
+
+The loader reads the board the way `../_shared/board.md` says and sends the person's
+Logbook key only to the Logbook server. Never print the key.
+Never run `claude mcp get` yourself: it prints the key.
