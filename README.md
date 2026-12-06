@@ -197,6 +197,33 @@ retired as easily as added. `/logbook:harness` starts one:
 The harness is read and written through the Logbook MCP harness tools. The repo-reading
 script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`).
 
+**Sessions load it over HTTP, not MCP.** The plugin ships a SessionStart hook
+(`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
+on resume, after `/clear` and after compaction, so the board's always-on core (at most
+8,000 characters) is in context from the first message. Each stage loads when its work
+starts:
+
+| Stage | Loaded by |
+|---|---|
+| `plan` (with `product.md` and the other plan docs) | `/logbook:ideate`, `/logbook:plan`, `/logbook:add`, and the `harness-plan` skill |
+| `build` | `logbook:build` and the `harness-build` skill |
+| `design` | `/logbook:ux` and the `harness-design` skill |
+| `review` | `logbook:review` and the `harness-review` skill |
+
+A custom stage loads with every default stage it is attached to. `logbook:build` and
+`logbook:review` cite the rules they applied or found broken by number in the pull
+request.
+
+The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
+Logbook key: `LOGBOOK_API_KEY` if set (the fastest start), otherwise the bearer header of
+your `logbook` MCP server, read inside the script. The board comes from `LOGBOOK_BOARD`,
+`.logbook/logbook.json`, or a board-bound MCP URL. It keeps a copy in
+`~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
+on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
+copy marked stale with its date. **A board with no harness, no board, no key (a claude.ai
+connector), or no answer and no cached copy prints nothing, and every skill works exactly
+as it did before.** The session never waits more than a few seconds and never fails to start.
+
 ---
 
 ## Which board

@@ -57,6 +57,7 @@ nothing into the repo except the trim pull request the person accepts.
 |---|---|---|
 | `/logbook:harness init` | Builds a starter pack for the board, filled from the repo, with marked blanks. | Harness entries, after the person sees the plan (and agrees, if the board has a harness already) |
 | `/logbook:harness import [file]...` | Sorts CLAUDE.md / AGENTS.md into harness entries and reports where every section went. Then offers the trim. | Harness entries the person approves; the trim branch and pull request only if accepted |
+| `node <skill dir>/scripts/harness-load.mjs core\|<stage>` | Loads the board's harness into a session: the core (the SessionStart hook runs this) or one stage's file (the `harness-<stage>` skills run this). See [Loading the harness](#loading-the-harness-into-sessions). | Only its cache, `~/.logbook/harness/` |
 | `/logbook:harness` | Reads `get_harness`: with no active entry, explains the harness and offers `init` (and `import`, when the repo has a CLAUDE.md or AGENTS.md); with entries, lists the stages and counts. Never runs a sub-command unasked. | Nothing |
 
 ## Blanks
@@ -202,6 +203,54 @@ changes unless the person says yes.
 5. **Tell the person where the worktree is**, and that once the pull request is open it
    can go with `git worktree remove <worktree>` (the branch stays on the remote). Don't
    remove it yourself unless they ask.
+
+## Loading the harness into sessions
+
+The harness reaches a session over HTTP, as plain markdown, not through MCP:
+
+- **The core, at every session start.** The plugin's `hooks/hooks.json` runs
+  `node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs" core` on
+  SessionStart (`startup`, `resume`, `clear`, `compact`), so the core is in context from
+  the first message, after `/clear`, and again after compaction. The command string never
+  changes.
+- **A stage, when its work starts.** Four small skills each run the loader for one stage:
+  `harness-plan`, `harness-build`, `harness-design` and `harness-review`. The work skills
+  load their own stage the same way: `build` loads `build`; `review` loads `review`; `ux`
+  loads `design`; `ideate`, `add` and `plan` load `plan`. A default stage's file already
+  holds any custom stage attached to it, so there is no stage list to read.
+
+```bash
+LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-load.mjs core | plan | build | design | review | <custom stage key>
+```
+
+It prints the file, or nothing, and always exits `0`:
+
+| What happens | Prints |
+|---|---|
+| `GET {server}/api/harness/{board}/core` (or `/stages/{key}`) answers 200 with entries | the file, cached with its ETag |
+| 200 with `*No core entries yet.*` / `*No entries in this stage yet.*` | nothing (no harness); the cached copy is dropped |
+| 304 to `If-None-Match` | the cached copy |
+| 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, nothing |
+| no board, or no key | nothing, without a request |
+
+- **The key**: `LOGBOOK_API_KEY` if set, else the bearer header of the `logbook` server in
+  `claude mcp get logbook`, read inside the script (that command prints the key: never
+  run it yourself). A claude.ai connector has no key, so it loads nothing. A key from the
+  MCP config goes only to that server's origin, and a redirect is followed only to the
+  same host.
+- **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json`, through
+  `../_shared/scripts/board.sh`, then the board in a board-bound MCP URL
+  (`/api/mcp/<slug>`). With none, nothing loads; it never guesses `personal`.
+- **The cache**: `~/.logbook/harness/<server host>/<board>/`, so a local server and
+  production never share one. It holds the files and their ETags, never the key. There is
+  no TTL: every load revalidates, and the cache is used only when that fails.
+- **Budget**: the core is printed within 8,000 characters (the server holds it there; a
+  stale note can't push it over). The fetch has 2 seconds, reading the key from the MCP
+  config 4, and the whole run 8; the hook's own timeout is 15.
+- `LOGBOOK_HARNESS_DEBUG=1` says on stderr why nothing was printed.
+
+The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
+`scripts/harness-load.mjs`.
 
 ## What this skill never does
 

@@ -1,0 +1,267 @@
+// The loader's pure rules: what to fetch, from where, with which key; what
+// the cache holds; what an empty harness looks like; and what gets printed.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  CORE_BUDGET,
+  DEFAULT_ORIGIN,
+  DEFAULT_STAGE_KEYS,
+  STAGE_SKILLS,
+  boardFromMcpUrl,
+  cachePath,
+  clamp,
+  conditionalHeader,
+  decide,
+  formatDate,
+  harnessUrl,
+  hostDir,
+  isEmptyHarness,
+  originOf,
+  parseBoardSh,
+  parseCache,
+  parseMcpGet,
+  parseTarget,
+  resolveTarget,
+  sameLogbookHost,
+  serializeCache,
+  staleNote,
+} from "../harness-rules.mjs";
+
+// What the server serves (logbook lib/harness/delivery.ts).
+const CORE = `# Harness core: Logbook
+
+The always-on rules and docs for every agent session on the Logbook board \`logbook\`. Cite a rule by its number when you follow it. Each stage's own rules are in its stage file.
+
+## Never touch .logbook/logbook.json
+
+*rule #3 · v1 · tier: must*
+
+Flight Deck writes it.
+`;
+const EMPTY_CORE = `# Harness core: Logbook
+
+The always-on rules and docs for every agent session on the Logbook board \`logbook\`. Cite a rule by its number when you follow it. Each stage's own rules are in its stage file.
+
+*No core entries yet.*
+`;
+const EMPTY_STAGE = `# Harness stage: Build (\`build\`)
+
+The build stage on the Logbook board \`logbook\` (skills: build). Cite a rule by its number when you follow it.
+
+*No entries in this stage yet.*
+`;
+// A default stage with nothing of its own, but an attached custom stage's entry.
+const STAGE_WITH_CUSTOM = `${EMPTY_STAGE}
+# Custom stage: Security (\`security\`)
+
+## Validate input at the service layer
+
+*rule #9 · v2 · tier: must*
+
+Not only at the route.
+`;
+
+const core = { kind: "core" };
+const build = { kind: "stage", key: "build" };
+const NOW = "2026-12-06T12:00:00.000Z";
+
+test("targets: core and stage keys, never anything else", () => {
+  assert.deepEqual(parseTarget("core"), core);
+  assert.deepEqual(parseTarget("Build"), build);
+  assert.deepEqual(parseTarget("security"), { kind: "stage", key: "security" });
+  for (const bad of [undefined, "", " ", "../core", "a/b", "-x", "core?x"]) assert.equal(parseTarget(bad), null, String(bad));
+  assert.deepEqual(DEFAULT_STAGE_KEYS, ["plan", "build", "design", "review"]);
+  assert.ok(!DEFAULT_STAGE_KEYS.includes("design-ux"));
+  assert.deepEqual(STAGE_SKILLS.plan, ["ideate", "plan", "add"]);
+  assert.deepEqual(STAGE_SKILLS.design, ["ux"]);
+});
+
+test("URLs: the delivery routes", () => {
+  assert.equal(harnessUrl("https://www.logbk.dev", "logbook", core), "https://www.logbk.dev/api/harness/logbook/core");
+  assert.equal(harnessUrl("http://localhost:3000", "personal", build), "http://localhost:3000/api/harness/personal/stages/build");
+});
+
+test("origins: plain http(s) only, www kept", () => {
+  assert.equal(originOf("https://www.logbk.dev/api/mcp/logbook"), "https://www.logbk.dev");
+  assert.equal(originOf("http://localhost:3000/api/mcp"), "http://localhost:3000");
+  assert.equal(originOf("http://[::1]:3000/api/mcp"), "http://[::1]:3000");
+  for (const bad of [null, "", "ftp://x", "https://u:p@logbk.dev/", "not a url"]) assert.equal(originOf(bad), null, String(bad));
+});
+
+test("redirects: the key follows only to the same host", () => {
+  assert.ok(sameLogbookHost("https://logbk.dev/api/harness/x/core", "https://www.logbk.dev/api/harness/x/core"));
+  assert.ok(sameLogbookHost("https://www.logbk.dev/a", "/b"));
+  assert.ok(!sameLogbookHost("https://logbk.dev/a", "http://www.logbk.dev/a"), "never down to http");
+  assert.ok(!sameLogbookHost("https://logbk.dev/a", "https://evil.dev/a"));
+  assert.ok(!sameLogbookHost("https://logbk.dev/a", "https://logbk.dev.evil.dev/a"));
+  assert.ok(!sameLogbookHost("http://localhost:3000/a", "http://localhost:4000/a"));
+  assert.ok(!sameLogbookHost("https://logbk.dev/a", "https://u:p@logbk.dev/a"));
+});
+
+test("the board in an MCP URL", () => {
+  assert.equal(boardFromMcpUrl("https://www.logbk.dev/api/mcp/logbook"), "logbook");
+  assert.equal(boardFromMcpUrl("https://www.logbk.dev/api/mcp/Ops-2/"), "ops-2");
+  assert.equal(boardFromMcpUrl("https://www.logbk.dev/api/mcp"), null, "the bare URL names no board");
+  assert.equal(boardFromMcpUrl("https://www.logbk.dev/api/mcp/a/b"), null);
+  assert.equal(boardFromMcpUrl("nope"), null);
+});
+
+test("claude mcp get: the URL and the bearer key", () => {
+  const text = `logbook:
+  Scope: Local config (private to you in this project)
+  Status: ✔ Connected
+  Type: http
+  URL: https://www.logbk.dev/api/mcp/logbook
+  Headers:
+    Authorization: Bearer lgbk_abc123
+
+To remove this server, run: claude mcp remove logbook -s local
+`;
+  assert.deepEqual(parseMcpGet(text), { url: "https://www.logbk.dev/api/mcp/logbook", key: "lgbk_abc123" });
+  // A claude.ai connector or a stdio server: no header, no key.
+  assert.deepEqual(parseMcpGet("logbook:\n  Type: stdio\n  Command: npx x\n"), { url: null, key: null });
+  assert.deepEqual(parseMcpGet(null), { url: null, key: null });
+});
+
+test("board.sh output", () => {
+  assert.deepEqual(
+    parseBoardSh("board=logbook\nsource=file\nwarning=a\nfile_server=https://logbk.dev\nboard=other\n"),
+    { board: "logbook", source: "file", file_server: "https://logbk.dev" },
+  );
+  assert.deepEqual(parseBoardSh(""), {});
+});
+
+test("resolveTarget: a key from the MCP config goes only to its server", () => {
+  const mcp = { url: "https://www.logbk.dev/api/mcp", key: "lgbk_m" };
+  assert.deepEqual(resolveTarget({ mcp, bs: { board: "logbook", source: "file" } }), {
+    key: "lgbk_m",
+    origin: "https://www.logbk.dev",
+    board: "logbook",
+  });
+  // The board in the MCP URL when the resolver has none.
+  assert.deepEqual(resolveTarget({ mcp: { ...mcp, url: "https://www.logbk.dev/api/mcp/ops" }, bs: { board: "", source: "default" } }), {
+    key: "lgbk_m",
+    origin: "https://www.logbk.dev",
+    board: "ops",
+  });
+  // The bare URL and no board anywhere: nothing, never `personal`.
+  assert.deepEqual(resolveTarget({ mcp, bs: { board: "", source: "default" } }), { skip: "no-board" });
+  // A key but no URL: nowhere to send it.
+  assert.deepEqual(resolveTarget({ mcp: { url: null, key: "lgbk_m" }, bs: { board: "x" } }), { skip: "no-server" });
+  // No key at all (a claude.ai connector): nothing.
+  assert.deepEqual(resolveTarget({ mcp: { url: null, key: null }, bs: { board: "x" } }), { skip: "no-key" });
+  assert.deepEqual(resolveTarget({ bs: { board: "x" } }), { needMcp: true });
+});
+
+test("resolveTarget: LOGBOOK_API_KEY", () => {
+  // The repo's file settles board and server: no need to read the MCP config.
+  assert.deepEqual(resolveTarget({ envKey: " lgbk_e ", bs: { board: "logbook", file_server: "http://localhost:3000" } }), {
+    key: "lgbk_e",
+    origin: "http://localhost:3000",
+    board: "logbook",
+  });
+  // A board from LOGBOOK_BOARD but no server: read the MCP config's URL first.
+  assert.deepEqual(resolveTarget({ envKey: "lgbk_e", bs: { board: "logbook", source: "env" } }), { needMcp: true });
+  assert.deepEqual(
+    resolveTarget({ envKey: "lgbk_e", mcp: { url: "http://localhost:3000/api/mcp", key: "lgbk_m" }, bs: { board: "logbook" } }),
+    { key: "lgbk_e", origin: "http://localhost:3000", board: "logbook" },
+  );
+  // Nothing names a server at all: the hosted one.
+  assert.deepEqual(resolveTarget({ envKey: "lgbk_e", mcp: { url: null, key: null }, bs: { board: "logbook" } }), {
+    key: "lgbk_e",
+    origin: DEFAULT_ORIGIN,
+    board: "logbook",
+  });
+  assert.deepEqual(resolveTarget({ envKey: "lgbk_e", mcp: { url: null, key: null }, bs: {} }), { skip: "no-board" });
+  // A malformed board never reaches a URL.
+  assert.deepEqual(resolveTarget({ envKey: "lgbk_e", mcp: { url: null, key: null }, bs: { board: "../x" } }), { skip: "no-board" });
+});
+
+test("cache: per server host and board, never the key", () => {
+  assert.equal(hostDir("http://localhost:3000"), "localhost_3000");
+  assert.equal(hostDir("https://www.logbk.dev"), "www.logbk.dev");
+  assert.equal(hostDir("http://[::1]:3000"), "___1__3000");
+  assert.deepEqual(cachePath("http://localhost:3000", "logbook", core), [".logbook", "harness", "localhost_3000", "logbook", "core.json"]);
+  assert.deepEqual(cachePath("https://www.logbk.dev", "logbook", build), [".logbook", "harness", "www.logbk.dev", "logbook", "stage-build.json"]);
+
+  const text = serializeCache({ etag: '"e1"', markdown: CORE, fetchedAt: NOW });
+  assert.ok(!/lgbk_|Bearer|Authorization/.test(text));
+  assert.deepEqual(parseCache(text), { etag: '"e1"', fetched_at: NOW, markdown: CORE });
+  assert.equal(conditionalHeader(parseCache(text)), '"e1"');
+  assert.equal(conditionalHeader(null), null);
+  for (const bad of [null, "", "{", "[]", '{"version":2,"markdown":"x","fetched_at":"y"}', '{"version":1,"markdown":3,"fetched_at":"y"}'])
+    assert.equal(parseCache(bad), null, String(bad));
+});
+
+test("an empty harness is the server's empty file, and nothing else", () => {
+  assert.ok(isEmptyHarness(EMPTY_CORE));
+  assert.ok(isEmptyHarness(EMPTY_STAGE));
+  assert.ok(isEmptyHarness(""));
+  assert.ok(!isEmptyHarness(CORE));
+  assert.ok(!isEmptyHarness(STAGE_WITH_CUSTOM), "an attached custom stage's entries count");
+  // An over-budget core that had to leave every entry out still says so.
+  assert.ok(!isEmptyHarness("# Harness core: X\n\n> **Over budget.** Left out of this file: #1 \"Huge\".\n"));
+});
+
+test("clamp: the core never passes 8,000 characters", () => {
+  assert.equal(clamp("short"), "short");
+  const long = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n");
+  const c = clamp(long);
+  assert.ok(c.length <= CORE_BUDGET, String(c.length));
+  assert.match(c, /Cut at 8,000 characters/);
+  assert.ok(long.startsWith(c.split("\n> **Cut")[0].trimEnd()));
+  const oneLine = "y".repeat(9_000);
+  assert.ok(clamp(oneLine).length <= CORE_BUDGET);
+});
+
+test("decide: 200 prints and caches; an empty 200 prints nothing and drops the cache", () => {
+  const ok = decide({ target: core, cache: null, response: { status: 200, etag: '"e1"', body: CORE }, now: NOW });
+  assert.equal(ok.print, CORE);
+  assert.deepEqual(parseCache(ok.write), { etag: '"e1"', fetched_at: NOW, markdown: CORE });
+  assert.equal(ok.remove, false);
+
+  const cached = { etag: '"e0"', fetched_at: "2026-12-01T09:30:00.000Z", markdown: CORE };
+  const empty = decide({ target: core, cache: cached, response: { status: 200, etag: '"e2"', body: EMPTY_CORE }, now: NOW });
+  assert.deepEqual(empty, { print: "", write: null, remove: true });
+  assert.deepEqual(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: EMPTY_STAGE }, now: NOW }), {
+    print: "",
+    write: null,
+    remove: false,
+  });
+  // A stage with only an attached custom stage's entries is printed.
+  assert.equal(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: STAGE_WITH_CUSTOM }, now: NOW }).print, STAGE_WITH_CUSTOM);
+});
+
+test("decide: 304 prints the cached copy and moves its date on", () => {
+  const cached = { etag: '"e1"', fetched_at: "2026-12-01T09:30:00.000Z", markdown: CORE };
+  const out = decide({ target: core, cache: cached, response: { status: 304, etag: '"e1"', body: null }, now: NOW });
+  assert.equal(out.print, CORE);
+  assert.equal(parseCache(out.write).fetched_at, NOW);
+  assert.deepEqual(decide({ target: core, cache: null, response: { status: 304 }, now: NOW }), { print: "", write: null, remove: false });
+});
+
+test("decide: on any failure, the cached copy marked stale with its date, else nothing", () => {
+  const cached = { etag: '"e1"', fetched_at: "2026-12-01T09:30:00.000Z", markdown: CORE };
+  for (const response of [{ status: 401 }, { status: 402 }, { status: 404 }, { status: 503 }, { failure: { kind: "timeout" } }, { failure: { kind: "network" } }]) {
+    const out = decide({ target: core, cache: cached, response, now: NOW });
+    assert.ok(out.print.startsWith("> **Harness: cached copy from 2026-12-01 09:30 UTC (stale).**"), JSON.stringify(response));
+    assert.ok(out.print.endsWith(CORE));
+    assert.equal(out.write, null);
+    assert.equal(out.remove, false);
+    assert.deepEqual(decide({ target: core, cache: null, response, now: NOW }), { print: "", write: null, remove: false });
+  }
+  assert.match(staleNote(NOW, { status: 402 }), /HTTP 402/);
+  assert.match(staleNote(NOW, { kind: "timeout" }), /did not answer in time/);
+  assert.equal(formatDate("nonsense"), "nonsense");
+});
+
+test("decide: the core is clamped, a stage file is not", () => {
+  const big = `${CORE}\n${"z".repeat(9_000)}\n`;
+  assert.ok(decide({ target: core, cache: null, response: { status: 200, etag: '"e"', body: big }, now: NOW }).print.length <= CORE_BUDGET);
+  // A stale core near the budget, plus the stale note, still fits.
+  const near = { etag: '"e"', fetched_at: NOW, markdown: `${CORE}${"w\n".repeat(3_900)}` };
+  assert.ok(decide({ target: core, cache: near, response: { status: 500 }, now: NOW }).print.length <= CORE_BUDGET);
+  const stage = `${STAGE_WITH_CUSTOM}${"s".repeat(12_000)}\n`;
+  assert.equal(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: stage }, now: NOW }).print, stage);
+});

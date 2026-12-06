@@ -14,6 +14,7 @@ This is the reviewer role in the gauntlet. It MUST run with **fresh context** �
 - The logbook ref(s), the board, and the PR number. `pull_item("LOG-NNN", board)` for the spec (no board in your brief? resolve it as `../_shared/board.md`, from this skill's directory, says). On a board that isn't the connection's, read only with `pull_item(board, ref)`: never `pull_items` or `get_document`, and never retry a refused `board` call without `board`; the build completion note is then in the PR body under **Writes not made**, not on the item — especially **Acceptance criteria**, any **security / data-isolation considerations**, **Test plan**, and **Docs to update**. You review against the brief, not against your own idea of what the item should be. If you were handed a fused cluster, pull each ref: the diff must satisfy *all* of them. An item may also carry an `overview` — the short read a person sees in front of the brief. It is derived from the description and is not the spec: review against the description's criteria. If the overview is marked `overview_stale: true`, or its criteria are not the description's word for word, note that under "Should consider" so the orchestrator can refresh it — the person approving this PR is reading that list.
 - The PR diff: `gh pr view <num> --json title,body,files,baseRefName` and `gh pr diff <num>`.
 - The repo's own rules: `CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md`. These are gates, and they're the ones a generic reviewer can't know.
+- The board's harness, review stage: run `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" review` (`<skill dir>` is this skill's base directory; leave off `LOGBOOK_BOARD=<board>` when the board is the connection's default). **If it prints nothing, the board has no harness (or it can't be loaded): skip every harness line below and review exactly as this skill says.** If it prints the review stage's rules (a custom stage attached to `review` is in the same file), they are gates alongside the house rules. A file that opens with "cached copy … (stale)" is the last copy fetched: use it, and say so under "Should consider".
 
 ## Process
 
@@ -24,6 +25,7 @@ This is the reviewer role in the gauntlet. It MUST run with **fresh context** �
    - [ ] **Every acceptance criterion** in the spec is satisfied by the diff (cite the file/line that satisfies each, or flag it missing).
    - [ ] **The build completion note** (an `add_note` on the item) exists and answers *"what problem were we solving?"* — and the diff actually delivers that. If the note is missing, or its stated problem doesn't match what the code does, that's a must-fix: the change may have drifted from the spec.
    - [ ] **The repo's house rules** (`CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md`) are honored — architecture boundaries, layering, naming, error handling, whatever it mandates.
+   - [ ] **The harness's review rules** — only when the review stage printed rules: each one is honored. A broken rule is a Must fix that names it by number (`#9`); list the numbers you checked and found honored under Verified ✓.
    - [ ] **Authorization / data isolation**, where the project has such a model: cross-row foreign keys from request input are validated at the *service* layer (not just the route), returning **404 rather than 403** on a mismatch so existence doesn't leak; tenant/owner identifiers are derived from the authenticated principal, not accepted in request bodies or echoed in responses; new routes sit behind the project's authorization dependency rather than a raw current-user fetch; any new pre-auth path is justified and allowlisted.
    - [ ] **Tests:** scoped tests exist for the change and actually assert the behaviour (not just that nothing threw). If the project keeps integration/scenario tests, the high-value ones are present and follow the repo's existing naming and header conventions. Pay extra attention to modules whose *only* coverage is end-to-end — money paths and state machines must be covered there or nowhere.
    - [ ] **Docs in the same PR:** architecture/design doc + module README updated if the structure or surface changed; generated or frozen docs not hand-edited.
@@ -49,7 +51,12 @@ Post exactly one comment per review round (`gh pr comment <num> --body ...`). Le
 
 ### Verified ✓
 - <acceptance criteria / gates that pass — gives the builder and a human confidence>
+
+### Harness rules
+- Checked: #3, #12 · Broken: #9 (`path/to/file:42`)
 ```
+
+The **Harness rules** section appears only when the review stage printed rules; with no harness, leave it out and the comment is exactly as before. Name every rule by its number, applied or broken, so the team can see which rules pull their weight.
 
 Return the same verdict line to whoever dispatched you; the orchestrator routes on it.
 

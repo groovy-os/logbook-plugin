@@ -1,0 +1,32 @@
+---
+name: harness-build
+description: Loads the build stage of this board's harness — the rules, guiding docs and playbooks the team set for building or fixing code — from Logbook, so they apply to the work about to start. Use when you start building or fixing code, when the user says "load the build rules" or "/logbook:harness-build", or before logbook:build runs without having loaded it. Prints nothing when the board has no harness; then carry on as usual.
+---
+
+# The build stage of the harness
+
+Run the loader for this stage (`<skill dir>` is the base directory shown when this skill
+loads):
+
+```bash
+LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" build
+```
+
+When you know the board (named by the person or your brief, or resolved as
+`../_shared/board.md` says), prefix `LOGBOOK_BOARD=<board>` as shown; otherwise leave it off
+and the loader resolves the board itself. It never guesses one.
+
+- **It prints nothing**: the board has no harness for this stage, or none can be loaded
+  (no board, no key, Logbook unreachable with no cached copy). Carry on exactly as you
+  would have; don't mention it.
+- **It prints the stage file**: read it and follow it for the work at hand, alongside the
+  repo's own `CLAUDE.md` / `AGENTS.md`. It already holds any custom stage the team
+  attached to `build`. When you follow a rule or find one broken, cite it by its number
+  (`#12`). If a rule contradicts the repo's own rules, name both; don't settle it silently.
+- **It opens with "cached copy … (stale)"**: Logbook couldn't be reached, so this is the
+  last copy fetched, from the date shown. Follow it, and say once that it may be out of
+  date.
+
+The loader reads the board the way `../_shared/board.md` says and sends the person's
+Logbook key only to the Logbook server. Never print the key.
+Never run `claude mcp get` yourself: it prints the key.

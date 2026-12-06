@@ -1,0 +1,17 @@
+{
+  "description": "Loads the board's harness core into every session: at startup, on resume, after /clear and after compaction. Prints nothing when the board has no harness.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs\" core",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
