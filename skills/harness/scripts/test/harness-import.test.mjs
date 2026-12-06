@@ -18,10 +18,15 @@ import {
   trimFile,
   contradictionsBetween,
   duplicateOf,
+  coreHeader,
+  renderEntry,
+  coreUsed,
   CORE_MAX,
   DEFAULT_STAGE_KEYS,
 } from "../harness-import-rules.mjs";
 import { entryProblem } from "../harness-init-rules.mjs";
+import { createHash } from "node:crypto";
+
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-scan.mjs");
 const DATE = "2026-12-06";
@@ -109,6 +114,10 @@ const HARNESS = {
   ],
 };
 
+const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+// The --expect pair for the fixture CLAUDE.md as committed and imported.
+const EXPECT = ["--expect", `CLAUDE.md=${sha(CLAUDE_MD)}`];
+
 describe("splitSections", () => {
   test("a lone H1 is the title; sections start at H2; deeper headings stay inside", () => {
     const s = splitSections("# Title\n\nIntro.\n\n## A\n\none\n\n### A.1\n\ndeep\n\n## B\n\ntwo\n");
@@ -122,6 +131,16 @@ describe("splitSections", () => {
     );
     assert.equal(s[0].body, "Intro.");
     assert.match(s[1].body, /### A\.1\n\ndeep/);
+  });
+
+  test("comment lines right above a heading belong to that section", () => {
+    const text = "<!-- BEGIN:vendor-rules -->\n# Vendor rules\n\nRead the docs first.\n<!-- END:vendor-rules -->\n\n# Ours\n\nx\n";
+    const s = splitSections(text);
+    assert.deepEqual(s.map((x) => x.heading), ["Vendor rules", "Ours"]);
+    assert.match(s[0].raw, /^<!-- BEGIN:vendor-rules -->\n# Vendor rules[\s\S]*<!-- END:vendor-rules -->$/);
+    // The trim takes the whole block or none of it.
+    const t = trimFile({ path: "AGENTS.md", text, board: "b", date: DATE, moved: ["AGENTS.md#1"] });
+    assert.doesNotMatch(t.text, /BEGIN|END/);
   });
 
   test("several H1s are the sections", () => {
@@ -278,6 +297,58 @@ describe("planImport", () => {
   });
 });
 
+describe("the core budget, as the server renders core.md", () => {
+  const board = { name: "Pantry", slug: "pantry" };
+
+  test("header and entry blocks match delivery.ts word for word", () => {
+    assert.equal(
+      coreHeader(board),
+      "# Harness core: Pantry\n\nThe always-on rules and docs for every agent session on the Logbook board `pantry`. " +
+        "Cite a rule by its number when you follow it. Each stage's own rules are in its stage file.\n",
+    );
+    assert.equal(
+      renderEntry({ kind: "rule", number: 3, version: 2, tier: "judgement", title: "Keep history", body: " Never squash.\n\n" }),
+      "## Keep history\n\n*rule #3 · v2 · tier: judgement*\n\nNever squash.\n",
+    );
+    assert.equal(renderEntry({ kind: "doc", number: 4, version: 1, tier: null, title: "Map", body: "x" }), "## Map\n\n*doc #4 · v1*\n\nx\n");
+  });
+
+  // assembleCore's no-overflow path: header and blocks joined by newlines.
+  const serverCore = (entries) => [coreHeader(board), ...entries.map((e) => renderEntry(e))].join("\n");
+  const existing = [1, 2, 3, 4, 5].map((n) => ({
+    number: n, kind: "rule", title: `House rule ${n}`, tier: "judgement", version: 1, core: true, status: "active",
+    stages: [], body: `- Always keep rule ${n} in mind. `.repeat(46).trim(), // ~1,380 characters each
+  }));
+
+  test("a section that fits by body length but not as rendered goes to stages", () => {
+    const bodies = existing.reduce((n, e) => n + e.body.length, 0);
+    const section = "- Always explain why a change is needed in its message. ".repeat(16).trim(); // ~880
+    assert.ok(bodies + section.length <= CORE_MAX, "fits if only bodies counted");
+    const asNew = { number: 6, kind: "rule", title: "Ground rules", tier: "judgement", version: 1, body: section };
+    assert.ok(serverCore([...existing, asNew]).length > CORE_MAX, "does not fit as rendered");
+
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text: `## Ground rules\n\n${section}\n` }], harness: { entries: existing }, date: DATE, board });
+    assert.equal(plan.sections[0].core, false);
+    assert.match(plan.sections[0].reason, /core would pass/);
+    assert.equal(plan.core.used, serverCore(existing).length);
+  });
+
+  test("what the plan admits to the core, the server serves in full", () => {
+    const small = "- Always say which rule you followed.";
+    const plan = planImport({ files: [{ path: "CLAUDE.md", text: `## Citations\n\n${small}\n` }], harness: { entries: existing }, date: DATE, board });
+    assert.equal(plan.sections[0].core, true);
+    const rendered = serverCore([...existing, { number: 6, version: 1, ...plan.creates[0] }]).length;
+    assert.ok(rendered <= CORE_MAX);
+    // The plan's count is never below the server's.
+    assert.ok(plan.core.used + plan.core.added >= rendered);
+  });
+
+  test("without the board's name, a long header is reserved", () => {
+    assert.ok(coreUsed(null) > coreUsed(null, board));
+    assert.ok(coreUsed(null) >= coreHeader({ name: "n".repeat(80), slug: "s".repeat(64) }).length);
+  });
+});
+
 describe("similarity", () => {
   test("opposite directives on the same subject contradict; unrelated ones don't", () => {
     assert.equal(contradictionsBetween("Always run the tests in CI.", "Never run the tests in CI.").length, 1);
@@ -426,7 +497,7 @@ describe("harness-scan import / trim", () => {
     const repo = newRepo();
     const before = state(repo);
     const moved = ALL_MOVED.flatMap((id) => ["--moved", id]);
-    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, "--date", DATE, "--json"]);
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, ...EXPECT, "--date", DATE, "--json"]);
     assert.equal(r.code, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.branch, `harness/trim-${DATE}`);
@@ -450,17 +521,44 @@ describe("harness-scan import / trim", () => {
     assert.equal(git(repo, "ls-remote", "--heads", "origin", out.branch), "");
 
     // A second trim the same day gets its own branch and folder.
-    const again = JSON.parse(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, "--date", DATE, "--json"]).stdout);
+    const again = JSON.parse(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", ...moved, ...EXPECT, "--date", DATE, "--json"]).stdout);
     assert.equal(again.branch, `harness/trim-${DATE}-2`);
     assert.ok(existsSync(again.worktree));
   });
 
   test("trim refuses when the working copy differs from the base", () => {
     const repo = newRepo();
-    writeFileSync(join(repo, "CLAUDE.md"), CLAUDE_MD + "\n## New\n\n- Always lint.\n");
-    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--date", DATE]);
+    const edited = CLAUDE_MD + "\n## New\n\n- Always lint.\n";
+    writeFileSync(join(repo, "CLAUDE.md"), edited);
+    // Even imported as edited, the trim is cut from the base, which differs.
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--expect", `CLAUDE.md=${sha(edited)}`, "--date", DATE]);
     assert.equal(r.code, 3);
     assert.match(r.stderr, /differs from origin\/main/);
+    assert.equal(git(repo, "branch", "--list", "harness/*"), "");
+  });
+
+  test("trim refuses a file that changed since import, and needs its hash", () => {
+    const repo = newRepo();
+    const empty = join(scratch, "empty-harness.json");
+    writeFileSync(empty, JSON.stringify({ stages: [], entries: [] }));
+    const plan = JSON.parse(run(["import", repo, "--harness", empty, "--date", DATE, "--json"]).stdout);
+    assert.equal(plan.file_hashes["CLAUDE.md"], sha(CLAUDE_MD));
+    assert.equal(plan.trim_preview.find((t) => t.path === "CLAUDE.md").sha256, sha(CLAUDE_MD));
+
+    // Someone adds a section above "Testing rules" and it reaches main: every
+    // id after it shifts, so CLAUDE.md#3 would now name a section never imported.
+    const changed = CLAUDE_MD.replace("## Testing rules", "## Secrets\n\n- Never commit secrets.\n\n## Testing rules");
+    writeFileSync(join(repo, "CLAUDE.md"), changed);
+    git(repo, "commit", "-q", "-am", "add secrets rule");
+    git(repo, "push", "-q", "origin", "main");
+    const r = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--expect", `CLAUDE.md=${plan.file_hashes["CLAUDE.md"]}`, "--date", DATE]);
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /CLAUDE\.md changed since it was imported/);
+
+    const missing = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--date", DATE]);
+    assert.equal(missing.code, 3);
+    assert.match(missing.stderr, /trim needs --expect CLAUDE\.md=<sha256>/);
+    assert.equal(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#3", "--expect", "CLAUDE.md=nothex", "--date", DATE]).code, 3);
     assert.equal(git(repo, "branch", "--list", "harness/*"), "");
   });
 
@@ -476,11 +574,11 @@ describe("harness-scan import / trim", () => {
     const none = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--date", DATE]);
     assert.equal(none.code, 3);
     assert.match(none.stderr, /trim needs --moved/);
-    const typo = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#99", "--date", DATE]);
+    const typo = run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#99", ...EXPECT, "--date", DATE]);
     assert.equal(typo.code, 3);
     assert.match(typo.stderr, /CLAUDE\.md#99: no such imported section/);
     // A kept section can't be moved either.
-    assert.equal(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#7", "--date", DATE]).code, 3);
+    assert.equal(run(["trim", repo, "--board", "pantry", "--file", "CLAUDE.md", "--moved", "CLAUDE.md#7", ...EXPECT, "--date", DATE]).code, 3);
     assert.equal(git(repo, "branch", "--list", "harness/*"), "");
   });
 

@@ -36,9 +36,9 @@ nothing into the repo except the trim pull request the person accepts.
   a saved `get_harness` answer.
 
   ```bash
-  node <skill dir>/scripts/harness-scan.mjs init   [repo] --harness <file> [--with <checkout>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] --json
-  node <skill dir>/scripts/harness-scan.mjs import [repo] --harness <file> [--file <path>]... [--date <YYYY-MM-DD>] --json
-  node <skill dir>/scripts/harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] --json
+  node <skill dir>/scripts/harness-scan.mjs init   [repo] --harness <file> --board <slug> --board-name <name> [--with <checkout>]... [--linked <owner/name>]... [--confirmed] [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs import [repo] --harness <file> --board <slug> --board-name <name> [--file <path>]... [--date <YYYY-MM-DD>] --json
+  node <skill dir>/scripts/harness-scan.mjs trim   [repo] --board <slug> --moved <section id>... --expect <path>=<sha256>... [--file <path>]... [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] --json
   ```
 
   Exit `0` done, `3` could not run (the message says why). `init` and `import` only read.
@@ -48,8 +48,11 @@ nothing into the repo except the trim pull request the person accepts.
 - **Save `get_harness` answers outside the repo**, in a fresh temporary folder
   (`mktemp -d`), exactly as the tool returned them. Never write scratch files into the repo.
 - **The core is capped at 8,000 characters** (a session's start-of-session context is
-  10,000). The script keeps imported and starter entries inside it; anything long goes to a
-  stage.
+  10,000). The cap is on the whole core file the server serves: a header naming the board,
+  then each core entry with its title and a cite line. The script counts it that way and
+  keeps imported and starter entries inside it; anything that won't fit goes to a stage.
+  Pass `--board <slug> --board-name <name>` (the name as `list_boards` gives it) so the
+  header is counted exactly; without them a long header is reserved.
 
 ## Which sub-command
 
@@ -83,7 +86,7 @@ read. Never replace a blank with an invented answer.
    `owner/name` of any that aren't." Pass each checkout with `--with <path>` and each
    other repo with `--linked <owner/name>`. With no answer, run with this repo alone. The
    script sorts repos by name, so the pack is the same whichever repo you run it from.
-3. **Plan.** Run `init … --harness <file> --json`. It reads each repo's README, package
+3. **Plan.** Run `init … --harness <file> --board <slug> --board-name <name> --json`. It reads each repo's README, package
    manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, …) and
    CLAUDE.md / AGENTS.md, and returns:
    - `decision`: `write` or `ask`;
@@ -112,7 +115,7 @@ read. Never replace a blank with an invented answer.
 1. **Board and harness.** Resolve the board. Call `get_harness` with
    `include_bodies: true`, and save the answer: duplicates and contradictions are found
    against the bodies.
-2. **Plan.** Run `import … --harness <file> --json`. With no `--file`, it reads CLAUDE.md,
+2. **Plan.** Run `import … --harness <file> --board <slug> --board-name <name> --json`. With no `--file`, it reads CLAUDE.md,
    AGENTS.md and `.claude/CLAUDE.md` where present, each once (a CLAUDE.md that links to
    AGENTS.md is read as AGENTS.md). The plan splits each file into sections (at its
    headings; a lone `#` title is the title) and puts **every section in exactly one
@@ -137,8 +140,9 @@ read. Never replace a blank with an invented answer.
    at most four, each naming both texts. The choices:
    - *Create it anyway*: create its entry from `held_entries` (match on `source`).
    - *Skip it: the harness already says this*: create nothing.
-   - *Replace harness #n with it*: `update_harness_entry` on #n with the section's text,
-     `expected_version` from `get_harness_entry`, and a `note` naming the file.
+   - *Replace harness #n with it*: `update_harness_entry` on #n with the `body` of the
+     section's `held_entries` entry (include lines already taken out; never the raw
+     section), `expected_version` from `get_harness_entry`, and a `note` naming the file.
    - *Keep it in the file*: create nothing; it stays in the file.
 
    A contradiction is the team's call. Never pick a side because one text is newer or
@@ -148,9 +152,12 @@ read. Never replace a blank with an invented answer.
    refusal and report what was and wasn't created.
 6. **Keep the list of what moved.** A section has **moved** only when the harness now
    holds it: its entry was created, it replaced harness #n, or the person skipped it
-   because the harness already says it. Write the moved section ids (`source`, e.g.
-   `CLAUDE.md#3`) down as you go. A section whose create was refused, never ran, or that
-   the person declined, kept in the file or left undecided, has not moved.
+   because the harness already says it. A skip counts only when its twin really is in the
+   harness: a duplicate of harness #n, or of an earlier section whose entry was created.
+   A skipped duplicate of a section that was not created has not moved. Write the moved
+   section ids (`source`, e.g. `CLAUDE.md#3`) down as you go. A section whose create was
+   refused, never ran, or that the person declined, kept in the file or left undecided,
+   has not moved. Keep `file_hashes` from the plan too: the trim needs them.
 7. **Report** the entries created (number, title, stages or core), the sections kept in
    the file, and the held sections with what was decided for each.
 
@@ -176,13 +183,17 @@ changes unless the person says yes.
 
    ```bash
    node <skill dir>/scripts/harness-scan.mjs trim --board <slug> --base <base> \
-     --file CLAUDE.md [--file AGENTS.md] --moved <id> [--moved <id>]... --message "<message>" --json
+     --file CLAUDE.md [--file AGENTS.md] --moved <id> [--moved <id>]... \
+     --expect CLAUDE.md=<sha256> [--expect AGENTS.md=<sha256>] --message "<message>" --json
    ```
 
    - `--moved` each section id on your moved list (step 6), and nothing else. Every other
      section stays in the file. An id that names no imported section stops the trim.
    - The message follows the repo's commit convention (read `git log -20 --format=%s`):
      `docs(harness): …` in a conventional-commits repo; the default is `harness: …`.
+   - `--expect` each file with its hash from the plan's `file_hashes`. The section ids
+     are positions in the text that was imported, so the script refuses a file that
+     changed since: then run import again and settle its sections before trimming.
    - The script fetches `origin/<base>` and refuses if a file there differs from the one
      you imported: then the person must commit and merge (or discard) their change first.
    - It cuts `harness/trim-<yyyy-mm-dd>` (with `-2`, `-3`, … if taken) with `--no-track`

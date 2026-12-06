@@ -11,7 +11,7 @@
 //
 // harness-scan.mjs reads the files and the templates; the decisions are here.
 
-import { splitSections, CORE_MAX, BODY_MAX, TITLE_MAX, DEFAULT_STAGE_KEYS } from "./harness-import-rules.mjs";
+import { splitSections, CORE_MAX, BODY_MAX, TITLE_MAX, DEFAULT_STAGE_KEYS, coreCost, coreUsed } from "./harness-import-rules.mjs";
 
 // The server's DEFAULT_STAGES (logbook lib/harness/rules.ts): key and name.
 export const DEFAULT_STAGES = [
@@ -401,13 +401,15 @@ const normTitle = (t) => (t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").tri
  * whole pack. A board that already has one gets nothing until the person
  * says yes (confirmed): then only entries whose title it doesn't already
  * have. Returns { decision: "write"|"ask", reason, existing, creates,
- * proposed, skipped, core: { used, added, max } }.
+ * proposed, skipped, core: { used, added, max, moved_to_stages } }. `board`
+ * ({ name, slug }) counts core.md's header exactly; without it, it is reserved.
  */
-export function planInit({ pack, harness = null, confirmed = false }) {
+export function planInit({ pack, harness = null, confirmed = false, board = null }) {
   const active = ((harness && harness.entries) || []).filter((e) => e && e.status !== "retired");
   const have = new Set(active.map((e) => normTitle(e.title)));
   const skipped = pack.filter((e) => have.has(normTitle(e.title))).map((e) => e.title);
-  const used = active.filter((e) => e.core).reduce((n, e) => n + (e.chars ?? (e.body ?? "").length), 0);
+  // Counted as the server renders core.md: header plus each entry's block.
+  const used = coreUsed(harness, board);
   // A starter core rule that would push the core past its cap is filed under
   // every default stage instead: it still loads wherever a stage runs.
   let added = 0;
@@ -416,8 +418,9 @@ export function planInit({ pack, harness = null, confirmed = false }) {
     .filter((e) => !have.has(normTitle(e.title)))
     .map((e) => {
       if (!e.core) return e;
-      if (used + added + e.body.length <= CORE_MAX) {
-        added += e.body.length;
+      const cost = coreCost(e);
+      if (used + added + cost <= CORE_MAX) {
+        added += cost;
         return e;
       }
       moved.push(e.title);
@@ -425,7 +428,7 @@ export function planInit({ pack, harness = null, confirmed = false }) {
     });
   const core = { used, added, max: CORE_MAX, moved_to_stages: moved };
   if (active.length === 0)
-    return { decision: "write", reason: "This board has no harness yet.", existing: 0, creates: pack, proposed: pack, skipped: [], core };
+    return { decision: "write", reason: "This board has no harness yet.", existing: 0, creates: proposed, proposed, skipped: [], core };
   const reason = `This board's harness already has ${active.length} active entr${active.length === 1 ? "y" : "ies"}.`;
   if (!confirmed) return { decision: "ask", reason, existing: active.length, creates: [], proposed, skipped, core };
   return { decision: "write", reason, existing: active.length, creates: proposed, proposed, skipped, core };
@@ -438,7 +441,7 @@ export function renderInitReport(plan, facts) {
   if (plan.decision === "ask")
     out.push(
       "",
-      `**Nothing has been written.** Add the ${plan.proposed.length} starter entries it doesn't already have` +
+      `**Nothing has been written.** Add the ${plan.proposed.length} starter ${plan.proposed.length === 1 ? "entry" : "entries"} it doesn't already have` +
         (plan.skipped.length ? ` (skipping ${plan.skipped.map((t) => `"${t}"`).join(", ")})` : "") +
         "? Re-run with `--confirmed` once the person says yes.",
     );
@@ -446,11 +449,12 @@ export function renderInitReport(plan, facts) {
   for (const e of plan.proposed)
     out.push(`| ${e.title} | ${e.kind} | ${e.core ? "core" : e.stages.join(", ")} | ${e.blanks.length} |`);
   const blanks = plan.proposed.reduce((n, e) => n + e.blanks.length, 0);
-  out.push("", `${plan.proposed.length} entries, ${blanks} blanks marked \`[[blank: …]]\`, each with its prompt.`);
+  const n = (k, one, many = one + "s") => `${k} ${k === 1 ? one : many}`;
+  out.push("", `${n(plan.proposed.length, "entry", "entries")}, ${n(blanks, "blank")} marked \`[[blank: …]]\`, each with its prompt.`);
   if (plan.core.moved_to_stages.length)
     out.push(
       "",
-      `The board's core already holds ${plan.core.used.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters, ` +
+      `The board's core file already takes ${plan.core.used.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters, ` +
         `so ${plan.core.moved_to_stages.map((t) => `"${t}"`).join(", ")} is filed under every stage instead of the core.`,
     );
   const agentFiles = facts.flatMap((f) => f.agentFiles.map((a) => `\`${a.path}\` in ${f.repo}`));

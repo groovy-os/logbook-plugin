@@ -35,6 +35,9 @@ const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const HEADING_RE = /^\s{0,3}(#{1,6})[ \t]+(.*?)[ \t]*(?:[ \t]#+[ \t]*)?$/;
 const INCLUDE_RE = /^\s*@[^\s]+\s*$/; // `@AGENTS.md`: Claude Code pulls that file in
 const COMMENT_RE = /<!--[\s\S]*?-->/g;
+const COMMENT_LINE_RE = /^\s*<!--.*-->\s*$/;
+// A comment that closes a block (`<!-- END:x -->`, `<!-- /x -->`) ends the section above it.
+const CLOSING_COMMENT_RE = /^\s*<!--\s*(?:\/|end\b)/i;
 // Text with its HTML comments gone, for reading only (never for output). Any
 // stray angle bracket left behind goes too, so no partial comment survives.
 const withoutComments = (text) => text.replace(COMMENT_RE, " ").replace(/[<>]/g, " ");
@@ -95,8 +98,22 @@ export function splitSections(text) {
   const level = Math.min(...candidates.map((h) => h.level));
   const starts = candidates.filter((h) => h.level <= level);
 
+  // Full-line comments right above a section's heading belong to it, so a
+  // paired `<!-- BEGIN:x -->` … `<!-- END:x -->` block isn't split across two
+  // sections (and a trim never leaves half of one behind).
+  const from = starts.map((h, k) => {
+    const floor = k > 0 ? starts[k - 1].line : titleHead ? titleHead.line : -1;
+    let a = h.line;
+    for (let i = h.line - 1; i > floor; i--) {
+      if (CLOSING_COMMENT_RE.test(lines[i])) break;
+      if (COMMENT_LINE_RE.test(lines[i])) a = i;
+      else if (lines[i].trim() !== "") break;
+    }
+    return a;
+  });
+
   const sections = [];
-  const firstStart = starts.length ? starts[0].line : lines.length;
+  const firstStart = starts.length ? from[0] : lines.length;
   const preLines = lines.slice(0, firstStart);
   const preRaw = trimBlankLines(preLines).join("\n");
   if (preRaw) {
@@ -110,14 +127,13 @@ export function splitSections(text) {
     });
   }
   starts.forEach((h, k) => {
-    const end = k + 1 < starts.length ? starts[k + 1].line : lines.length;
-    const chunk = lines.slice(h.line, end);
+    const end = k + 1 < starts.length ? from[k + 1] : lines.length;
     sections.push({
       heading: h.text,
       level: h.level,
       title: null,
-      body: trimBlankLines(chunk.slice(1)).join("\n"),
-      raw: trimBlankLines(chunk).join("\n"),
+      body: trimBlankLines(lines.slice(h.line + 1, end)).join("\n"),
+      raw: trimBlankLines(lines.slice(from[k], end)).join("\n"),
     });
   });
   return sections.map((s, i) => ({ index: i + 1, ...s }));
@@ -362,11 +378,50 @@ function entryTitle(path, section) {
 const activeEntries = (harness) =>
   ((harness && Array.isArray(harness.entries) && harness.entries) || []).filter((e) => e && e.status !== "retired");
 
-/** The characters the board's always-on core already holds. */
-export function coreUsed(harness) {
+// ---------------------------------------------------------------------------
+// The core budget, counted the way the server renders core.md
+//
+// The server (logbook lib/harness/delivery.ts, assembleCore) caps the whole
+// rendered core file at CORE_MAX characters: a header naming the board, then
+// each core entry as `renderEntry` writes it, joined by newlines, kept in
+// number order while they fit. Bodies alone undercount it. These mirror that
+// format exactly; keep them in step with delivery.ts.
+
+/** The core file's header, as delivery.ts `coreHeader` writes it. */
+export function coreHeader(board) {
+  return (
+    `# Harness core: ${board.name}\n\n` +
+    `The always-on rules and docs for every agent session on the Logbook board \`${board.slug}\`. ` +
+    `Cite a rule by its number when you follow it. Each stage's own rules are in its stage file.\n`
+  );
+}
+
+/** One entry as delivery.ts `renderEntry` writes it. */
+export function renderEntry(e) {
+  const meta = [`${e.kind} #${e.number}`, `v${e.version}`];
+  if (e.tier) meta.push(`tier: ${e.tier}`);
+  return `## ${e.title}\n\n*${meta.join(" · ")}*\n\n${e.body.trim()}\n`;
+}
+
+// When the board's name and slug aren't given, reserve the header for long
+// ones (create_board allows an 80-character name; a slug is at most 64).
+const RESERVED_BOARD = { name: "n".repeat(120), slug: "s".repeat(64) };
+// A new entry's number isn't known yet: count it as six digits.
+const NEW_NUMBER = 999_999;
+
+/** What one entry costs in core.md: its rendered block plus the joining newline. */
+export function coreCost(e) {
+  // An index row (get_harness without bodies) has `chars`, not `body`.
+  const body = typeof e.body === "string" ? e.body : "x".repeat(typeof e.chars === "number" ? e.chars : 0);
+  return renderEntry({ kind: e.kind, number: e.number ?? NEW_NUMBER, version: e.version ?? 1, tier: e.tier ?? null, title: e.title, body }).length + 1;
+}
+
+/** The characters the board's core.md already takes: the header plus every active core entry. */
+export function coreUsed(harness, board = null) {
+  const header = coreHeader(board && board.name && board.slug ? board : RESERVED_BOARD).length;
   return activeEntries(harness)
     .filter((e) => e.core)
-    .reduce((n, e) => n + (typeof e.chars === "number" ? e.chars : (e.body ?? "").length), 0);
+    .reduce((n, e) => n + coreCost(e), header);
 }
 
 /**
@@ -376,6 +431,7 @@ export function coreUsed(harness) {
  * files:   [{ path, text }] — repo-relative paths, in the order to import
  * harness: the get_harness answer (include_bodies: true for body checks), or null
  * date:    "YYYY-MM-DD", for each entry's note
+ * board:   { name, slug }, to count core.md's header exactly (else reserved)
  *
  * Returns { sections, creates, held, held_entries, kept, core: { used, added,
  * max }, counts }. held_entries holds what each held section would create.
@@ -383,9 +439,9 @@ export function coreUsed(harness) {
  * section is held: listed with what it collides with, never created and
  * never resolved here.
  */
-export function planImport({ files, harness = null, date }) {
+export function planImport({ files, harness = null, date, board = null }) {
   const existing = activeEntries(harness);
-  const used = coreUsed(harness);
+  const used = coreUsed(harness, board);
   let coreTotal = used;
   const sections = [];
   const creates = [];
@@ -438,7 +494,11 @@ export function planImport({ files, harness = null, date }) {
 
       if (c.stages.length) {
         row.stages = c.stages;
-      } else if (c.bucket === "rule" && body.length <= CORE_ENTRY_MAX && coreTotal + body.length <= CORE_MAX) {
+      } else if (
+        c.bucket === "rule" &&
+        body.length <= CORE_ENTRY_MAX &&
+        coreTotal + coreCost({ kind: "rule", tier: "judgement", title, body }) <= CORE_MAX
+      ) {
         row.core = true;
         row.reason += "; applies everywhere, so it joins the always-on core";
       } else if (c.bucket === "rule") {
@@ -454,7 +514,7 @@ export function planImport({ files, harness = null, date }) {
 
       // A held section's core share is reserved too, so creating it once the
       // person chooses to can't push the core over its budget.
-      if (row.core) coreTotal += body.length;
+      if (row.core) coreTotal += coreCost({ kind: "rule", tier: "judgement", title, body });
       const entry = {
         source: id,
         kind: c.bucket,
@@ -518,7 +578,7 @@ export function renderImportReport(plan) {
     "",
     `${n(c.sections, "section")}: ${n(c.rule, "rule")}, ${n(c.doc, "doc")}, ${c.kept} kept in the file. ` +
       `${n(c.creates, "entry", "entries")} ready to create; ${c.held} held. ` +
-      `Core: ${plan.core.used.toLocaleString("en-US")} + ${plan.core.added.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters.`,
+      `Core file: ${plan.core.used.toLocaleString("en-US")} + ${plan.core.added.toLocaleString("en-US")} of ${plan.core.max.toLocaleString("en-US")} characters, as the server renders it.`,
   );
   const heldRows = plan.sections.filter((r) => r.held);
   if (heldRows.length) {
