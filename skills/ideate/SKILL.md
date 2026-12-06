@@ -293,8 +293,9 @@ Read before you ask anything.
 5. **The board's harness: the plan stage.** Run
    `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-load.mjs" plan`
    (leave off `LOGBOOK_BOARD=<board>` when the board is the connection's default). **If it
-   prints nothing, the board has no harness (or it can't be loaded): skip this item and
-   carry on exactly as below.** If it prints the plan stage (its rules and guiding docs,
+   prints nothing (the board has no harness) or only a "Harness unavailable" line (it
+   can't be loaded and there is no cached copy): skip this item and carry on exactly as
+   below.** If it prints the plan stage (its rules and guiding docs,
    `product.md` among them, plus any custom stage attached to `plan`), treat it like the
    repo's rules: facts the logs must meet, never questions. A product decision a doc
    already makes is settled: mark that checklist item `code`, with the entry's number as

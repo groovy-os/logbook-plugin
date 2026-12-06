@@ -13,7 +13,11 @@
 //   304                   the cached copy is current: print it
 //   anything else         (401, 402, 404, 5xx, a network error, the timeout)
 //                         print the cached copy marked stale with its date,
-//                         or nothing when there is no cached copy
+//                         or, with no cached copy, one line saying the
+//                         harness is unavailable
+//
+// Nothing at all is printed when there is no harness to load: no key, no
+// board, or the server's empty-harness file.
 //
 // harness-load.mjs gathers the inputs (the key, the board, the cached copy,
 // the response) and does the I/O; every decision is here.
@@ -22,15 +26,13 @@
 export const CORE_BUDGET = 8_000;
 /** How long one fetch may take, body included, before the cached copy is used. */
 export const FETCH_TIMEOUT_MS = 2_000;
-/** How long reading the key and URL from `claude mcp get` may take. */
-export const MCP_TIMEOUT_MS = 4_000;
 /** The loader stops, silently, after this long whatever it is doing. */
 export const TOTAL_BUDGET_MS = 8_000;
 /** Redirects followed, and only to the same host (give or take a leading `www.`). */
 export const MAX_REDIRECTS = 2;
 /** Where a key from LOGBOOK_API_KEY goes when nothing names a server. */
 export const DEFAULT_ORIGIN = "https://www.logbk.dev";
-/** The Logbook MCP server's name in `claude mcp get`. */
+/** The Logbook MCP server's name in Claude Code's MCP config. */
 export const MCP_NAME = "logbook";
 
 /** The default stages (logbook lib/harness/rules.ts) and the skills that load each. */
@@ -136,19 +138,83 @@ export function boardFromMcpUrl(url) {
 }
 
 /**
- * The URL and key out of `claude mcp get <name>` text. Only an http server has
- * them: a stdio server, or a claude.ai connector (no header), gives no key.
+ * A key fit to send: printable ASCII, no spaces, of a sane length. Anything
+ * else is treated as no key, so a malformed one never reaches a header (where
+ * an error message could echo it).
  */
-export function parseMcpGet(text) {
-  const out = { url: null, key: null };
-  if (typeof text !== "string") return out;
-  for (const line of text.split(/\r?\n/)) {
-    const url = line.match(/^\s*URL:\s*(\S+)\s*$/);
-    if (url && !out.url) out.url = url[1];
-    const auth = line.match(/^\s*Authorization:\s*Bearer\s+(\S+)\s*$/i);
-    if (auth && !out.key) out.key = auth[1];
+export function validKey(key) {
+  if (typeof key !== "string") return null;
+  const k = key.trim();
+  return k && k.length <= 4096 && /^[\x21-\x7e]+$/.test(k) ? k : null;
+}
+
+/** `${VAR}` and `${VAR:-default}` expanded from env, as Claude Code expands .mcp.json. */
+export function expandEnv(text, env = {}) {
+  if (typeof text !== "string") return null;
+  return text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name, dflt) => {
+    const v = env[name];
+    return v !== undefined && v !== "" ? v : dflt !== undefined ? dflt : "";
+  });
+}
+
+function parseJsonObject(text) {
+  if (typeof text !== "string" || !text) return null;
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
   }
-  return out;
+}
+
+/** One MCP server entry's URL and bearer key, or null when it isn't an http server. */
+function serverEntry(entry, env) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  if (entry.type !== undefined && entry.type !== "http" && entry.type !== "sse") return null;
+  const url = expandEnv(entry.url, env);
+  if (!url) return null;
+  let key = null;
+  const headers = entry.headers && typeof entry.headers === "object" ? entry.headers : {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== "authorization") continue;
+    const m = (expandEnv(value, env) || "").match(/^\s*Bearer\s+(\S+)\s*$/i);
+    key = m ? validKey(m[1]) : null;
+  }
+  return { url, key };
+}
+
+/**
+ * The `logbook` MCP server's URL and bearer key from Claude Code's own config,
+ * in Claude Code's order: the local scope (`projects[<project dir>]` in the
+ * global config file), then the project's `.mcp.json`, then the user scope
+ * (the global config file's top-level `mcpServers`). The first scope that has
+ * a `logbook` entry wins, as in Claude Code. Inputs are the files' texts (or
+ * null); a file that isn't a JSON object counts as absent.
+ *
+ * Returns { url, key, scope }, url and key null when nothing applies (no
+ * entry, a stdio server, a claude.ai connector, which is not in these files).
+ */
+export function mcpFromConfig({ claudeJson = null, mcpJson = null, projectDirs = [], env = {}, name = MCP_NAME }) {
+  const global = parseJsonObject(claudeJson);
+  const project = parseJsonObject(mcpJson);
+  const servers = (o) => (o && o.mcpServers && typeof o.mcpServers === "object" ? o.mcpServers : null);
+  const scopes = [];
+  const projects = global && global.projects && typeof global.projects === "object" ? global.projects : {};
+  for (const dir of projectDirs) {
+    const s = servers(projects[dir]);
+    if (s && Object.hasOwn(s, name)) {
+      scopes.push(["local", s[name]]);
+      break;
+    }
+  }
+  const ps = servers(project);
+  if (ps && Object.hasOwn(ps, name)) scopes.push(["project", ps[name]]);
+  const us = servers(global);
+  if (us && Object.hasOwn(us, name)) scopes.push(["user", us[name]]);
+  if (!scopes.length) return { url: null, key: null, scope: null };
+  const [scope, entry] = scopes[0];
+  const found = serverEntry(entry, env);
+  return found ? { ...found, scope } : { url: null, key: null, scope };
 }
 
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */
@@ -168,20 +234,19 @@ export function parseBoardSh(text) {
 /**
  * Where to fetch from, with which key, for which board. Inputs:
  *   envKey  LOGBOOK_API_KEY, or ""
- *   mcp     parseMcpGet's answer, or null when `claude mcp get` wasn't run
+ *   mcp     mcpFromConfig's answer ({ url, key }, either null)
  *   bs      parseBoardSh's answer (board.sh run with `--server <mcp url>`
  *           when the MCP URL is known)
  *
- * Returns { key, origin, board } to fetch, { needMcp: true } when reading the
- * MCP config could still settle it, or { skip: <reason> }. The key goes only
- * to the server it belongs to: a key from the MCP config only to that
- * server's origin.
+ * Returns { key, origin, board } to fetch, or { skip: <reason> }. The key
+ * goes only to the server it belongs to: a key from the MCP config only to
+ * that server's origin.
  */
 export function resolveTarget({ envKey = "", mcp = null, bs = {} }) {
-  const env = typeof envKey === "string" ? envKey.trim() : "";
+  const env = validKey(envKey);
   const mcpOrigin = mcp && mcp.url ? originOf(mcp.url) : null;
-  const key = env || (mcp && mcp.key) || null;
-  if (!key) return mcp ? { skip: "no-key" } : { needMcp: true };
+  const key = env || (mcp && validKey(mcp.key)) || null;
+  if (!key) return { skip: "no-key" };
 
   let origin;
   if (!env) {
@@ -193,7 +258,6 @@ export function resolveTarget({ envKey = "", mcp = null, bs = {} }) {
   }
 
   const board = (SLUG_RE.test(bs.board || "") ? bs.board : null) || (mcp && mcp.url ? boardFromMcpUrl(mcp.url) : null);
-  if ((!board || !origin) && !mcp) return { needMcp: true };
   if (!board) return { skip: "no-board" };
   return { key, origin: origin || DEFAULT_ORIGIN, board };
 }
@@ -284,6 +348,11 @@ export function failureReason(failure) {
   return REASONS[failure.kind] || REASONS.network;
 }
 
+/** The one line printed when the fetch failed and there is no cached copy. */
+export function unavailableNote(failure) {
+  return `> **Harness unavailable.** ${failureReason(failure)} and there is no cached copy, so the board's harness is not loaded.\n`;
+}
+
 /** The line that opens a stale copy. */
 export function staleNote(fetchedAt, failure) {
   return (
@@ -338,8 +407,9 @@ export function decide({ target, cache, response, now }) {
     return out(cache.markdown, serializeCache({ etag: cache.etag, markdown: cache.markdown, fetchedAt: now }));
   }
 
-  // 401, 402, 404, 5xx, a network error, the timeout: the cached copy, stale.
-  if (!cache || isEmptyHarness(cache.markdown)) return out("");
+  // 401, 402, 404, 5xx, a network error, the timeout: the cached copy, stale;
+  // with none, one line saying the harness is unavailable.
   const failure = response && response.failure ? response.failure : { status };
+  if (!cache || isEmptyHarness(cache.markdown)) return out(unavailableNote(failure));
   return out(staleNote(cache.fetched_at, failure) + "\n" + cache.markdown);
 }

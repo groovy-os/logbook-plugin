@@ -215,14 +215,15 @@ A custom stage loads with every default stage it is attached to. `logbook:build`
 request.
 
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
-Logbook key: `LOGBOOK_API_KEY` if set (the fastest start), otherwise the bearer header of
-your `logbook` MCP server, read inside the script. The board comes from `LOGBOOK_BOARD`,
+Logbook key: `LOGBOOK_API_KEY` if set, otherwise the bearer header of your `logbook` MCP
+server, which the script reads from Claude Code's MCP config itself and never prints. The board comes from `LOGBOOK_BOARD`,
 `.logbook/logbook.json`, or a board-bound MCP URL. It keeps a copy in
 `~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
-copy marked stale with its date. **A board with no harness, no board, no key (a claude.ai
-connector), or no answer and no cached copy prints nothing, and every skill works exactly
-as it did before.** The session never waits more than a few seconds and never fails to start.
+copy marked stale with its date, and with no cached copy, one line saying the harness is
+unavailable. **A board with no harness, no board, or no key (a claude.ai connector) prints
+nothing, and every skill works exactly as it did before.** The session never waits more
+than a few seconds and never fails to start.
 
 ---
 

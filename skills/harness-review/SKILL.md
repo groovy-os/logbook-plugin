@@ -16,9 +16,11 @@ When you know the board (named by the person or your brief, or resolved as
 `../_shared/board.md` says), prefix `LOGBOOK_BOARD=<board>` as shown; otherwise leave it off
 and the loader resolves the board itself. It never guesses one.
 
-- **It prints nothing**: the board has no harness for this stage, or none can be loaded
-  (no board, no key, Logbook unreachable with no cached copy). Carry on exactly as you
-  would have; don't mention it.
+- **It prints nothing**: the board has no harness for this stage (or there is no board or
+  no key to load it with). Carry on exactly as you would have; don't mention it.
+- **It prints only a "Harness unavailable" line**: Logbook couldn't be reached and there is
+  no cached copy. Carry on exactly as you would have, and say once that the harness
+  couldn't be loaded.
 - **It prints the stage file**: read it and follow it for the work at hand, alongside the
   repo's own `CLAUDE.md` / `AGENTS.md`. It already holds any custom stage the team
   attached to `review`. When you follow a rule or find one broken, cite it by its number

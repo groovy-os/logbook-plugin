@@ -20,12 +20,15 @@ import {
   originOf,
   parseBoardSh,
   parseCache,
-  parseMcpGet,
+  mcpFromConfig,
+  expandEnv,
+  validKey,
   parseTarget,
   resolveTarget,
   sameLogbookHost,
   serializeCache,
   staleNote,
+  unavailableNote,
 } from "../harness-rules.mjs";
 
 // What the server serves (logbook lib/harness/delivery.ts).
@@ -107,21 +110,67 @@ test("the board in an MCP URL", () => {
   assert.equal(boardFromMcpUrl("nope"), null);
 });
 
-test("claude mcp get: the URL and the bearer key", () => {
-  const text = `logbook:
-  Scope: Local config (private to you in this project)
-  Status: ✔ Connected
-  Type: http
-  URL: https://www.logbk.dev/api/mcp/logbook
-  Headers:
-    Authorization: Bearer lgbk_abc123
+test("MCP config: the logbook server's URL and key, in Claude Code's scope order", () => {
+  const entry = (url, key) => ({ type: "http", url, headers: { Authorization: `Bearer ${key}` } });
+  const claudeJson = JSON.stringify({
+    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "lgbk_user") },
+    projects: {
+      "/work/app": { mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp/app", "lgbk_local") } },
+      "/work/other": { mcpServers: { github: { type: "http", url: "https://x" } } },
+    },
+  });
+  const mcpJson = JSON.stringify({ mcpServers: { logbook: entry("http://localhost:3000/api/mcp/dev", "${LOGBOOK_DEV_KEY}") } });
 
-To remove this server, run: claude mcp remove logbook -s local
-`;
-  assert.deepEqual(parseMcpGet(text), { url: "https://www.logbk.dev/api/mcp/logbook", key: "lgbk_abc123" });
-  // A claude.ai connector or a stdio server: no header, no key.
-  assert.deepEqual(parseMcpGet("logbook:\n  Type: stdio\n  Command: npx x\n"), { url: null, key: null });
-  assert.deepEqual(parseMcpGet(null), { url: null, key: null });
+  // Local scope wins.
+  assert.deepEqual(mcpFromConfig({ claudeJson, mcpJson, projectDirs: ["/work/app"] }), {
+    url: "https://www.logbk.dev/api/mcp/app",
+    key: "lgbk_local",
+    scope: "local",
+  });
+  // Then the project's .mcp.json, with ${VAR} expanded from the environment.
+  assert.deepEqual(mcpFromConfig({ claudeJson, mcpJson, projectDirs: ["/work/other"], env: { LOGBOOK_DEV_KEY: "lgbk_dev" } }), {
+    url: "http://localhost:3000/api/mcp/dev",
+    key: "lgbk_dev",
+    scope: "project",
+  });
+  // An unset variable leaves no key (never the literal "${...}").
+  assert.equal(mcpFromConfig({ claudeJson, mcpJson, projectDirs: ["/work/other"] }).key, null);
+  // Then user scope.
+  assert.deepEqual(mcpFromConfig({ claudeJson, projectDirs: ["/elsewhere"] }), {
+    url: "https://www.logbk.dev/api/mcp",
+    key: "lgbk_user",
+    scope: "user",
+  });
+  // The header name in any case.
+  const lower = JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://x.dev/api/mcp", headers: { authorization: "bearer lgbk_l" } } } });
+  assert.equal(mcpFromConfig({ claudeJson: lower }).key, "lgbk_l");
+});
+
+test("MCP config: nothing to use", () => {
+  const none = { url: null, key: null, scope: null };
+  assert.deepEqual(mcpFromConfig({}), none);
+  for (const bad of ["", "{", "[]", "null", "42", '{"mcpServers": 3}', '{"projects": []}']) assert.deepEqual(mcpFromConfig({ claudeJson: bad, mcpJson: bad }), none, bad);
+  // A stdio server, or one with no Authorization header (a key isn't there to send).
+  assert.deepEqual(mcpFromConfig({ claudeJson: JSON.stringify({ mcpServers: { logbook: { type: "stdio", command: "npx" } } }) }), { url: null, key: null, scope: "user" });
+  assert.deepEqual(mcpFromConfig({ claudeJson: JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://x.dev/api/mcp" } } }) }), { url: "https://x.dev/api/mcp", key: null, scope: "user" });
+  // A malformed key is no key.
+  const spaced = JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://x.dev/api/mcp", headers: { Authorization: "Bearer lgbk_a b" } } } });
+  assert.equal(mcpFromConfig({ claudeJson: spaced }).key, null);
+  // A local entry shadows the user one even when it has no key, as in Claude Code.
+  const shadow = JSON.stringify({
+    mcpServers: { logbook: { type: "http", url: "https://x.dev/api/mcp", headers: { Authorization: "Bearer lgbk_u" } } },
+    projects: { "/p": { mcpServers: { logbook: { type: "stdio", command: "x" } } } },
+  });
+  assert.deepEqual(mcpFromConfig({ claudeJson: shadow, projectDirs: ["/p"] }), { url: null, key: null, scope: "local" });
+});
+
+test("keys and env expansion", () => {
+  assert.equal(validKey(" lgbk_x "), "lgbk_x");
+  for (const bad of [null, "", "a b", "a\nb", "k\u00e9y", "x".repeat(5000)]) assert.equal(validKey(bad), null, JSON.stringify(bad));
+  assert.equal(expandEnv("Bearer ${K}", { K: "v" }), "Bearer v");
+  assert.equal(expandEnv("${MISSING:-d}", {}), "d");
+  assert.equal(expandEnv("${MISSING}", {}), "");
+  assert.equal(expandEnv(3, {}), null);
 });
 
 test("board.sh output", () => {
@@ -151,18 +200,22 @@ test("resolveTarget: a key from the MCP config goes only to its server", () => {
   assert.deepEqual(resolveTarget({ mcp: { url: null, key: "lgbk_m" }, bs: { board: "x" } }), { skip: "no-server" });
   // No key at all (a claude.ai connector): nothing.
   assert.deepEqual(resolveTarget({ mcp: { url: null, key: null }, bs: { board: "x" } }), { skip: "no-key" });
-  assert.deepEqual(resolveTarget({ bs: { board: "x" } }), { needMcp: true });
+  assert.deepEqual(resolveTarget({ bs: { board: "x" } }), { skip: "no-key" });
 });
 
 test("resolveTarget: LOGBOOK_API_KEY", () => {
-  // The repo's file settles board and server: no need to read the MCP config.
-  assert.deepEqual(resolveTarget({ envKey: " lgbk_e ", bs: { board: "logbook", file_server: "http://localhost:3000" } }), {
+  // No MCP server: the repo's file names the server.
+  assert.deepEqual(resolveTarget({ envKey: " lgbk_e ", mcp: { url: null, key: null }, bs: { board: "logbook", file_server: "http://localhost:3000" } }), {
     key: "lgbk_e",
     origin: "http://localhost:3000",
     board: "logbook",
   });
-  // A board from LOGBOOK_BOARD but no server: read the MCP config's URL first.
-  assert.deepEqual(resolveTarget({ envKey: "lgbk_e", bs: { board: "logbook", source: "env" } }), { needMcp: true });
+  // A malformed env key is no key; the config's is used.
+  assert.deepEqual(resolveTarget({ envKey: "a b", mcp: { url: "http://localhost:3000/api/mcp", key: "lgbk_m" }, bs: { board: "logbook" } }), {
+    key: "lgbk_m",
+    origin: "http://localhost:3000",
+    board: "logbook",
+  });
   assert.deepEqual(
     resolveTarget({ envKey: "lgbk_e", mcp: { url: "http://localhost:3000/api/mcp", key: "lgbk_m" }, bs: { board: "logbook" } }),
     { key: "lgbk_e", origin: "http://localhost:3000", board: "logbook" },
@@ -241,7 +294,7 @@ test("decide: 304 prints the cached copy and moves its date on", () => {
   assert.deepEqual(decide({ target: core, cache: null, response: { status: 304 }, now: NOW }), { print: "", write: null, remove: false });
 });
 
-test("decide: on any failure, the cached copy marked stale with its date, else nothing", () => {
+test("decide: on any failure, the cached copy marked stale with its date, else one unavailable line", () => {
   const cached = { etag: '"e1"', fetched_at: "2026-12-01T09:30:00.000Z", markdown: CORE };
   for (const response of [{ status: 401 }, { status: 402 }, { status: 404 }, { status: 503 }, { failure: { kind: "timeout" } }, { failure: { kind: "network" } }]) {
     const out = decide({ target: core, cache: cached, response, now: NOW });
@@ -249,8 +302,17 @@ test("decide: on any failure, the cached copy marked stale with its date, else n
     assert.ok(out.print.endsWith(CORE));
     assert.equal(out.write, null);
     assert.equal(out.remove, false);
-    assert.deepEqual(decide({ target: core, cache: null, response, now: NOW }), { print: "", write: null, remove: false });
+    const none = decide({ target: core, cache: null, response, now: NOW });
+    assert.equal(none.print, unavailableNote(response.failure || { status: response.status }));
+    assert.match(none.print, /^> \*\*Harness unavailable\.\*\* .+ and there is no cached copy, so the board's harness is not loaded\.\n$/);
+    assert.equal(none.print.split("\n").length, 2, "one line");
+    assert.equal(none.write, null);
+    assert.equal(none.remove, false);
+    // The same for a stage.
+    assert.match(decide({ target: build, cache: null, response, now: NOW }).print, /^> \*\*Harness unavailable\.\*\*/);
   }
+  assert.match(unavailableNote({ kind: "timeout" }), /Logbook did not answer in time and there is no cached copy/);
+  assert.match(unavailableNote({ status: 401 }), /Logbook answered HTTP 401 and/);
   assert.match(staleNote(NOW, { status: 402 }), /HTTP 402/);
   assert.match(staleNote(NOW, { kind: "timeout" }), /did not answer in time/);
   assert.equal(formatDate("nonsense"), "nonsense");

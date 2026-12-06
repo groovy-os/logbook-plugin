@@ -5,14 +5,19 @@
 //   node harness-load.mjs <stage key>     one stage: plan, build, design, review,
 //                                         or a custom stage's key
 //
-// Prints the file as markdown, or nothing: when the board has no harness, no
-// board or no key can be found, or Logbook can't be reached and there is no
-// cached copy. Always exits 0, and never takes longer than TOTAL_BUDGET_MS: a
-// session must start whatever happens here.
+// Prints the file as markdown; the cached copy marked stale when Logbook can't
+// be reached; one "Harness unavailable" line when it can't and there is no
+// cached copy; or nothing when there is no harness to load (the board's
+// harness is empty, or no board or no key can be found). Always exits 0, and
+// never takes longer than TOTAL_BUDGET_MS: a session must start whatever
+// happens here.
 //
 // Inputs:
 //   LOGBOOK_API_KEY      the key to send; otherwise the bearer header of the
-//                        `logbook` server from `claude mcp get logbook`
+//                        `logbook` MCP server, read from Claude Code's config
+//                        files by this script (local scope in
+//                        $CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json,
+//                        then the project's .mcp.json, then user scope)
 //   LOGBOOK_BOARD        and .logbook/logbook.json, through the shared board
 //                        resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
@@ -20,27 +25,27 @@
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
-// and their ETags, never the key. This file only does the I/O; every decision
+// and their ETags, never the key. The key is never written to stdout or
+// stderr: no message here carries it, nor any error text that could. This file only does the I/O; every decision
 // is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FETCH_TIMEOUT_MS,
   MAX_REDIRECTS,
-  MCP_NAME,
-  MCP_TIMEOUT_MS,
   TOTAL_BUDGET_MS,
   cachePath,
   conditionalHeader,
+  originOf as originOfUrl,
   decide,
   harnessUrl,
   parseBoardSh,
   parseCache,
-  parseMcpGet,
+  mcpFromConfig,
   parseTarget,
   resolveTarget,
   sameLogbookHost,
@@ -66,10 +71,32 @@ function run(cmd, args, ms, opts = {}) {
   });
 }
 
-/** `claude mcp get logbook`, parsed. It prints the key: the text never leaves this process. */
-async function readMcp() {
-  const text = await run("claude", ["mcp", "get", MCP_NAME], MCP_TIMEOUT_MS);
-  return parseMcpGet(text || "");
+const readText = (file) => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The `logbook` MCP server's URL and key from Claude Code's config files,
+ * read here and never echoed. CLAUDE_CONFIG_DIR moves the global file, as it
+ * does for Claude Code.
+ */
+function readMcpConfig(dir) {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
+  const dirs = [dir];
+  try {
+    const real = realpathSync(dir);
+    if (real !== dir) dirs.push(real);
+  } catch {}
+  return mcpFromConfig({
+    claudeJson: readText(join(configDir, ".claude.json")),
+    mcpJson: readText(join(dir, ".mcp.json")),
+    projectDirs: dirs,
+    env: process.env,
+  });
 }
 
 async function readBoard(dir, serverUrl) {
@@ -99,6 +126,7 @@ async function fetchFile(url, key, etag) {
       return { status: res.status, etag: res.headers.get("etag"), body };
     }
   } catch (err) {
+    // Only the error's name: a message could quote the request's headers.
     const timeout = err && (err.name === "TimeoutError" || err.name === "AbortError");
     return { failure: { kind: timeout ? "timeout" : "network" } };
   }
@@ -132,18 +160,13 @@ async function main(argv) {
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const envKey = process.env.LOGBOOK_API_KEY || "";
 
-  // Where, with which key. `claude mcp get` is slow (it checks the server), so
-  // it is read only when LOGBOOK_API_KEY and the repo can't settle it alone.
-  let mcp = envKey ? null : await readMcp();
-  let bs = await readBoard(dir, mcp && mcp.url);
-  let where = resolveTarget({ envKey, mcp, bs });
-  if (where.needMcp) {
-    mcp = await readMcp();
-    if (mcp.url) bs = await readBoard(dir, mcp.url);
-    where = resolveTarget({ envKey, mcp, bs });
-  }
-  if (where.skip || where.needMcp) {
-    say(`nothing to load (${where.skip || "no-key"})`);
+  // Where, with which key. Reading the config is a file read: no command
+  // runs, so nothing can print the key.
+  const mcp = readMcpConfig(dir);
+  const bs = await readBoard(dir, mcp.url && originOfUrl(mcp.url));
+  const where = resolveTarget({ envKey, mcp, bs });
+  if (where.skip) {
+    say(`nothing to load (${where.skip})`);
     return;
   }
 
@@ -166,7 +189,7 @@ setTimeout(() => {
 }, TOTAL_BUDGET_MS).unref();
 
 main(process.argv.slice(2))
-  .catch((err) => say(`failed: ${err && err.message}`))
+  .catch((err) => say(`failed (${(err && err.name) || "error"})`))
   // Let stdout drain first (a pipe is asynchronous on macOS), then stop:
   // an idle keep-alive socket must not hold the session up.
   .finally(() => process.stdout.write("", () => process.exit(0)));

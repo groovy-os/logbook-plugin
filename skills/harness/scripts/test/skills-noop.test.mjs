@@ -35,7 +35,7 @@ for (const [skill, stage] of Object.entries(SKILL_STAGE)) {
     // The guard sits with the loader step: nothing printed → skip, exactly as before.
     const at = text.search(LOAD_RE);
     const step = text.slice(at, at + 1200).replace(/\s+/g, " ");
-    assert.match(step, /If it prints nothing, the board has no harness \(or it can't be loaded\): skip/);
+    assert.match(step, /If it prints nothing \(the board has no harness\) or only a "Harness unavailable" line \(it can't be loaded and there is no cached copy\): skip/);
     assert.match(step, /exactly as/);
     // The stale copy is named, so a skill never mistakes it for a fresh one.
     assert.match(step, /cached copy … \(stale\)/);
@@ -66,6 +66,7 @@ test("four stage skills, one stage each, never design-ux", () => {
     assert.match(text, new RegExp(`^---\\nname: ${name}\\ndescription: `));
     assert.deepEqual(loads(text), [stage]);
     assert.match(text, /It prints nothing/);
+    assert.match(text, /"Harness unavailable"/);
   }
   assert.ok(!existsSync(join(SKILLS, "harness-design-ux")));
   for (const skill of [...Object.keys(SKILL_STAGE), ...DEFAULT_STAGE_KEYS.map((s) => `harness-${s}`)])

@@ -234,21 +234,24 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
 LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-load.mjs core | plan | build | design | review | <custom stage key>
 ```
 
-It prints the file, or nothing, and always exits `0`:
+It prints the file, a stale copy, one "Harness unavailable" line, or nothing, and always
+exits `0`:
 
 | What happens | Prints |
 |---|---|
 | `GET {server}/api/harness/{board}/core` (or `/stages/{key}`) answers 200 with entries | the file, cached with its ETag |
 | 200 with `*No core entries yet.*` / `*No entries in this stage yet.*` | nothing (no harness); the cached copy is dropped |
 | 304 to `If-None-Match` | the cached copy |
-| 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, nothing |
+| 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
 | no board, or no key | nothing, without a request |
 
-- **The key**: `LOGBOOK_API_KEY` if set, else the bearer header of the `logbook` server in
-  `claude mcp get logbook`, read inside the script (that command prints the key: never
-  run it yourself). A claude.ai connector has no key, so it loads nothing. A key from the
-  MCP config goes only to that server's origin, and a redirect is followed only to the
-  same host.
+- **The key**: `LOGBOOK_API_KEY` if set, else the `Authorization: Bearer` header of the
+  `logbook` MCP server, which the script reads from Claude Code's config files itself, in
+  Claude Code's order: the project's local scope, then the project's `.mcp.json`
+  (`${VAR}` expanded), then user scope. It runs no command and never writes the key to
+  stdout, stderr, the cache or an error message; you never read those config files yourself.
+  A claude.ai connector has no key there, so it loads nothing. A key from the MCP config
+  goes only to that server's origin, and a redirect is followed only to the same host.
 - **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json`, through
   `../_shared/scripts/board.sh`, then the board in a board-bound MCP URL
   (`/api/mcp/<slug>`). With none, nothing loads; it never guesses `personal`.
@@ -256,8 +259,8 @@ It prints the file, or nothing, and always exits `0`:
   production never share one. It holds the files and their ETags, never the key. There is
   no TTL: every load revalidates, and the cache is used only when that fails.
 - **Budget**: the core is printed within 8,000 characters (the server holds it there; a
-  stale note can't push it over). The fetch has 2 seconds, reading the key from the MCP
-  config 4, and the whole run 8; the hook's own timeout is 15.
+  stale note can't push it over). The fetch has 2 seconds and the whole run 8; the hook's
+  own timeout is 15.
 - `LOGBOOK_HARNESS_DEBUG=1` says on stderr why nothing was printed.
 
 The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in

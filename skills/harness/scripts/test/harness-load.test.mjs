@@ -1,6 +1,8 @@
-// The loader end to end, against a stub Logbook on 127.0.0.1 and a stand-in
-// `claude` on PATH that answers `claude mcp get logbook`. Each run gets its own
-// home folder (the cache) and project folder. Nothing touches the network.
+// The loader end to end, against a stub Logbook on 127.0.0.1. Each run gets
+// its own home folder (the cache), Claude config folder (CLAUDE_CONFIG_DIR,
+// where the `logbook` MCP server's URL and key are written) and project
+// folder. A `claude` on PATH is a tripwire: the loader must never run it.
+// Nothing touches the network.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -30,6 +32,8 @@ The always-on rules and docs for every agent session on the Logbook board \`logb
 
 *No core entries yet.*
 `;
+const UNAVAILABLE = /^> \*\*Harness unavailable\.\*\* .+ and there is no cached copy, so the board's harness is not loaded\.\n$/;
+
 const BUILD = `# Harness stage: Build (\`build\`)
 
 The build stage on the Logbook board \`logbook\` (skills: build). Cite a rule by its number when you follow it.
@@ -72,48 +76,62 @@ const serve = (status, body = "", headers = {}) => (req, res) => {
 };
 
 // ---------------------------------------------------------------------------
-// One sandbox per test: a home, a project folder, and the stand-in `claude`.
+// One sandbox per test: a home, a Claude config folder, a project folder, and
+// the tripwire `claude`.
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "harness-load-"));
   const home = join(root, "home");
+  const config = join(root, "claude-config");
   const project = join(root, "project");
   const bin = join(root, "bin");
-  for (const d of [home, project, bin]) mkdirSync(d);
-  // Prints what `claude mcp get logbook` prints for an http server, from
-  // FAKE_MCP_URL and FAKE_MCP_KEY; records each call in FAKE_MCP_LOG.
-  writeFileSync(
-    join(bin, "claude"),
-    `#!/bin/sh
-[ -n "$FAKE_MCP_LOG" ] && echo "$*" >> "$FAKE_MCP_LOG"
-[ -n "$FAKE_MCP_URL" ] || { echo "No MCP server found with name: logbook" >&2; exit 1; }
-echo "logbook:"
-echo "  Scope: Local config (private to you in this project)"
-echo "  Status: ✔ Connected"
-echo "  Type: http"
-echo "  URL: $FAKE_MCP_URL"
-if [ -n "$FAKE_MCP_KEY" ]; then
-  echo "  Headers:"
-  echo "    Authorization: Bearer $FAKE_MCP_KEY"
-fi
-`,
-  );
+  for (const d of [home, config, project, bin]) mkdirSync(d);
+  const log = join(root, "claude-ran.log");
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho "$*" >> "${log}"\nexit 1\n`);
   chmodSync(join(bin, "claude"), 0o755);
   const cacheFile = (what = "core.json", board = "logbook", o = origin) =>
     join(home, ".logbook", "harness", new URL(o).host.replace(/[^a-z0-9.-]/g, "_"), board, what);
-  return { root, home, project, bin, log: join(root, "mcp.log"), cacheFile, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, home, config, project, bin, log, cacheFile, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-/** Run the loader; resolves { code, stdout, stderr, ms }. */
+/**
+ * Write Claude Code's global config with a `logbook` http server in the local
+ * scope of the project (what `claude mcp add` writes), or remove it.
+ */
+function writeConfig(sb, url, key) {
+  const file = join(sb.config, ".claude.json");
+  if (!url) return rmSync(file, { force: true });
+  const server = { type: "http", url, ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}) };
+  writeFileSync(file, JSON.stringify({ numStartups: 3, projects: { [sb.project]: { mcpServers: { logbook: server } } } }));
+}
+
+/**
+ * Run the loader; resolves { code, stdout, stderr, ms }. MCP_URL and MCP_KEY
+ * in `env` say what the config holds (no MCP_URL: no config file); the rest
+ * is the loader's environment.
+ */
 function load(sb, arg, env = {}) {
+  const { MCP_URL, MCP_KEY, ...rest } = env;
+  writeConfig(sb, MCP_URL, MCP_KEY);
   const base = {
     PATH: `${sb.bin}:${process.env.PATH}`,
     HOME: sb.home,
+    CLAUDE_CONFIG_DIR: sb.config,
     CLAUDE_PROJECT_DIR: sb.project,
-    FAKE_MCP_LOG: sb.log,
     LOGBOOK_HARNESS_DEBUG: "1",
   };
   const t0 = Date.now();
+  return new Promise((resolve) => {
+    execFile(process.execPath, [LOADER, arg], { env: { ...base, ...rest }, timeout: 20_000 }, (err, stdout, stderr) => {
+      resolve({ code: err ? err.code : 0, stdout, stderr, ms: Date.now() - t0 });
+    });
+  });
+}
+
+/** Run the loader with the config folder exactly as the test left it. */
+function runRaw(sb, arg, env = {}) {
+  const t0 = Date.now();
+  const base = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_PROJECT_DIR: sb.project, LOGBOOK_HARNESS_DEBUG: "1" };
   return new Promise((resolve) => {
     execFile(process.execPath, [LOADER, arg], { env: { ...base, ...env }, timeout: 20_000 }, (err, stdout, stderr) => {
       resolve({ code: err ? err.code : 0, stdout, stderr, ms: Date.now() - t0 });
@@ -121,7 +139,7 @@ function load(sb, arg, env = {}) {
   });
 }
 
-const mcpEnv = (path = "/api/mcp") => ({ FAKE_MCP_URL: `${origin}${path}`, FAKE_MCP_KEY: KEY, LOGBOOK_BOARD: "logbook" });
+const mcpEnv = (path = "/api/mcp") => ({ MCP_URL: `${origin}${path}`, MCP_KEY: KEY, LOGBOOK_BOARD: "logbook" });
 
 // ---------------------------------------------------------------------------
 
@@ -156,7 +174,7 @@ test("304: sends If-None-Match and prints the cached copy", async (t) => {
   assert.ok(!r.stdout.includes("stale"));
 });
 
-test("a failure prints the cached copy marked stale with its date; no cache prints nothing", async (t) => {
+test("a failure prints the cached copy marked stale with its date; no cache prints one unavailable line", async (t) => {
   for (const status of [401, 402, 404, 503]) {
     const sb = sandbox();
     t.after(sb.cleanup);
@@ -173,12 +191,13 @@ test("a failure prints the cached copy marked stale with its date; no cache prin
     t.after(fresh.cleanup);
     const none = await load(fresh, "core", mcpEnv());
     assert.equal(none.code, 0);
-    assert.equal(none.stdout, "", String(status));
+    assert.match(none.stdout, UNAVAILABLE, String(status));
+    assert.match(none.stdout, new RegExp(`HTTP ${status} and`));
     assert.ok(!existsSync(fresh.cacheFile()));
   }
 });
 
-test("timeout: gives up after about 2 seconds, then the cache or nothing", async (t) => {
+test("timeout: gives up after about 2 seconds, then the cache or the unavailable line", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   requests = [];
@@ -193,11 +212,12 @@ test("timeout: gives up after about 2 seconds, then the cache or nothing", async
   const fresh = sandbox();
   t.after(fresh.cleanup);
   const none = await load(fresh, "core", mcpEnv());
-  assert.equal(none.stdout, "");
+  assert.match(none.stdout, UNAVAILABLE);
+  assert.match(none.stdout, /did not answer in time/);
   assert.ok(none.ms < 6_000, `took ${none.ms} ms`);
 });
 
-test("no network and no cache: the session still starts, silently", async (t) => {
+test("no network and no cache: the session still starts, with a one-line note", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   // A port nothing listens on.
@@ -205,9 +225,10 @@ test("no network and no cache: the session still starts, silently", async (t) =>
   await new Promise((r) => closed.listen(0, "127.0.0.1", r));
   const port = closed.address().port;
   await new Promise((r) => closed.close(r));
-  const r = await load(sb, "core", { FAKE_MCP_URL: `http://127.0.0.1:${port}/api/mcp`, FAKE_MCP_KEY: KEY, LOGBOOK_BOARD: "logbook" });
+  const r = await load(sb, "core", { MCP_URL: `http://127.0.0.1:${port}/api/mcp`, MCP_KEY: KEY, LOGBOOK_BOARD: "logbook" });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, "");
+  assert.match(r.stdout, UNAVAILABLE);
+  assert.match(r.stdout, /could not be reached/);
 });
 
 test("an empty harness prints nothing and drops the cached copy", async (t) => {
@@ -240,30 +261,58 @@ test("the board: from the resolver, else the MCP URL; never guessed", async (t) 
   requests = [];
   handler = serve(200, CORE, { ETag: '"c1"' });
   // The bare /api/mcp URL and no LOGBOOK_BOARD or repo file: nothing, no request.
-  const none = await load(sb, "core", { FAKE_MCP_URL: `${origin}/api/mcp`, FAKE_MCP_KEY: KEY });
+  const none = await load(sb, "core", { MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY });
   assert.equal(none.stdout, "");
   assert.equal(requests.length, 0);
   assert.match(none.stderr, /no-board/);
   // The board-bound URL names it.
-  const bound = await load(sb, "core", { FAKE_MCP_URL: `${origin}/api/mcp/ops`, FAKE_MCP_KEY: KEY });
+  const bound = await load(sb, "core", { MCP_URL: `${origin}/api/mcp/ops`, MCP_KEY: KEY });
   assert.equal(bound.stdout, CORE);
   assert.equal(requests[0].url, "/api/harness/ops/core");
 });
 
-test("no key (a claude.ai connector, or no logbook server): nothing, no request", async (t) => {
+test("no key (a claude.ai connector, or no logbook server, or bad config JSON): nothing, no request", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   requests = [];
   handler = serve(200, CORE);
-  const noHeader = await load(sb, "core", { FAKE_MCP_URL: `${origin}/api/mcp/logbook` });
+  const noHeader = await load(sb, "core", { MCP_URL: `${origin}/api/mcp/logbook` });
   assert.equal(noHeader.stdout, "");
   const noServer = await load(sb, "core", { LOGBOOK_BOARD: "logbook" });
   assert.equal(noServer.stdout, "");
   assert.equal(noServer.code, 0);
+  writeFileSync(join(sb.config, ".claude.json"), `{"projects": {"${sb.project}": {"mcpServers": {"logbook": {"url": "${origin}/api/mcp", "headers": {"Authorization": "Bearer ${KEY}"}}}}`);
+  const bad = await runRaw(sb, "core", { LOGBOOK_BOARD: "logbook" });
+  assert.equal(bad.stdout, "");
+  assert.equal(bad.code, 0);
   assert.equal(requests.length, 0);
 });
 
-test("LOGBOOK_API_KEY with the repo's file: no `claude mcp get`, the env key sent to the file's server", async (t) => {
+test("the key from the project's .mcp.json and from user scope", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  // .mcp.json, with the key from the environment as teams write it.
+  writeFileSync(
+    join(sb.project, ".mcp.json"),
+    JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp/logbook`, headers: { Authorization: "Bearer ${TEAM_LOGBOOK_KEY}" } } } }),
+  );
+  const project = await load(sb, "core", { TEAM_LOGBOOK_KEY: "lgbk_team" });
+  assert.equal(project.stdout, CORE);
+  assert.equal(requests[0].auth, "Bearer lgbk_team");
+  rmSync(join(sb.project, ".mcp.json"));
+  // User scope: the global file's top-level mcpServers.
+  writeFileSync(
+    join(sb.config, ".claude.json"),
+    JSON.stringify({ mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp/ops`, headers: { Authorization: "Bearer lgbk_user" } } } }),
+  );
+  const user = await runRaw(sb, "core", {});
+  assert.equal(user.stdout, CORE);
+  assert.deepEqual(requests[1], { url: "/api/harness/ops/core", auth: "Bearer lgbk_user", inm: undefined });
+});
+
+test("LOGBOOK_API_KEY: sent instead of the config's key; with no MCP server, to the repo file's server", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   execFileSync("git", ["init", "-q", sb.project]);
@@ -271,10 +320,13 @@ test("LOGBOOK_API_KEY with the repo's file: no `claude mcp get`, the env key sen
   writeFileSync(join(sb.project, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "logbook", server: origin }));
   requests = [];
   handler = serve(200, CORE, { ETag: '"c1"' });
-  const r = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env", FAKE_MCP_URL: `${origin}/api/mcp`, FAKE_MCP_KEY: KEY });
-  assert.equal(r.stdout, CORE);
+  const withConfig = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env", MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY });
+  assert.equal(withConfig.stdout, CORE);
   assert.equal(requests[0].auth, "Bearer lgbk_env");
-  assert.ok(!existsSync(sb.log), "claude mcp get was not run");
+  const noConfig = await load(sb, "core", { LOGBOOK_API_KEY: "lgbk_env" });
+  assert.match(noConfig.stdout, /Never touch/);
+  assert.equal(requests[1].auth, "Bearer lgbk_env");
+  assert.equal(requests[1].url, "/api/harness/logbook/core");
 });
 
 test("a redirect to another host is not followed with the key", async (t) => {
@@ -283,7 +335,7 @@ test("a redirect to another host is not followed with the key", async (t) => {
   requests = [];
   handler = serve(302, "", { Location: "http://evil.invalid/api/harness/logbook/core" });
   const r = await load(sb, "core", mcpEnv());
-  assert.equal(r.stdout, "");
+  assert.match(r.stdout, UNAVAILABLE);
   assert.equal(requests.length, 1);
   assert.match(r.stderr, /redirect/);
 });
@@ -295,4 +347,69 @@ test("bad arguments: a usage line on stderr, exit 0", async (t) => {
   assert.equal(r.code, 0);
   assert.equal(r.stdout, "");
   assert.match(r.stderr, /usage/);
+});
+
+test("the loader never runs `claude`", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  await load(sb, "core", mcpEnv());
+  await load(sb, "core", { LOGBOOK_BOARD: "logbook" });
+  await load(sb, "build", { LOGBOOK_API_KEY: "lgbk_env", MCP_URL: `${origin}/api/mcp`, LOGBOOK_BOARD: "logbook" });
+  assert.ok(!existsSync(sb.log), "claude was run");
+});
+
+test("the key never reaches stdout or stderr, on any path", async (t) => {
+  const SENTINEL = "lgbk_SENTINEL_7c1e9a42d0";
+  const leaks = [];
+  const check = (label, r) => {
+    for (const [stream, text] of [["stdout", r.stdout], ["stderr", r.stderr]]) if (text.includes("SENTINEL")) leaks.push(`${label}: ${stream}`);
+  };
+  const closed = createServer();
+  await new Promise((r) => closed.listen(0, "127.0.0.1", r));
+  const deadPort = closed.address().port;
+  await new Promise((r) => closed.close(r));
+
+  for (const via of ["config", "env"]) {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    const env = (url = `${origin}/api/mcp`) =>
+      via === "config" ? { MCP_URL: url, MCP_KEY: SENTINEL, LOGBOOK_BOARD: "logbook" } : { LOGBOOK_API_KEY: SENTINEL, MCP_URL: url, LOGBOOK_BOARD: "logbook" };
+    requests = [];
+    const paths = [
+      ["unavailable 503", serve(503, `{"error":"x"}`), "core"],
+      ["200", serve(200, CORE, { ETag: '"c1"' }), "core"],
+      ["304", (req, res) => { res.writeHead(304, { ETag: '"c1"' }); res.end(); }, "core"],
+      ["401", serve(401, `{"error":"unauthorized"}`), "core"],
+      ["404", serve(404, `{"error":"not_found"}`), "core"],
+      ["timeout", () => {}, "core"],
+      ["redirect", serve(302, "", { Location: "http://evil.invalid/x" }), "core"],
+      ["empty", serve(200, EMPTY_CORE, { ETag: '"c2"' }), "core"],
+      ["stage 404", serve(404, `{"error":"not_found"}`), "design-ux"],
+      ["bad arg", serve(200, CORE), "../x"],
+    ];
+    for (const [label, h, arg] of paths) {
+      handler = h;
+      check(`${via} ${label}`, await load(sb, arg, env()));
+    }
+    check(`${via} no network`, await load(sb, "core", env(`http://127.0.0.1:${deadPort}/api/mcp`)));
+    // The key did reach the server, so the sentinel was in play.
+    assert.ok(requests.some((r) => r.auth === `Bearer ${SENTINEL}`), via);
+  }
+
+  // Bad config JSON, and keys that can't be sent (a header would refuse them,
+  // and its error would quote them): never echoed.
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE);
+  writeFileSync(join(sb.config, ".claude.json"), `{"projects": {"${sb.project}": {"mcpServers": {"logbook": {"url": "${origin}/api/mcp", "headers": {"Authorization": "Bearer ${SENTINEL}"}}}`);
+  check("bad config JSON", await runRaw(sb, "core", { LOGBOOK_BOARD: "logbook" }));
+  for (const bad of [`${SENTINEL} x`, `${SENTINEL}\u00e9`, `${SENTINEL}\r\nX-Injected: 1`]) {
+    check(`malformed config key`, await load(sb, "core", { MCP_URL: `${origin}/api/mcp`, MCP_KEY: bad, LOGBOOK_BOARD: "logbook" }));
+    check(`malformed env key`, await load(sb, "core", { LOGBOOK_API_KEY: bad, LOGBOOK_BOARD: "logbook", MCP_URL: `${origin}/api/mcp` }));
+  }
+  assert.equal(requests.length, 0, "a malformed key is never sent");
+  assert.deepEqual(leaks, []);
 });

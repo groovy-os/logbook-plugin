@@ -19,9 +19,11 @@ and the loader resolves the board itself. It never guesses one.
 The plan stage carries the board's guiding docs filed under it, `product.md` among them:
 what the product is, who it is for, and the decisions already made. Decide against them.
 
-- **It prints nothing**: the board has no harness for this stage, or none can be loaded
-  (no board, no key, Logbook unreachable with no cached copy). Carry on exactly as you
-  would have; don't mention it.
+- **It prints nothing**: the board has no harness for this stage (or there is no board or
+  no key to load it with). Carry on exactly as you would have; don't mention it.
+- **It prints only a "Harness unavailable" line**: Logbook couldn't be reached and there is
+  no cached copy. Carry on exactly as you would have, and say once that the harness
+  couldn't be loaded.
 - **It prints the stage file**: read it and follow it for the work at hand, alongside the
   repo's own `CLAUDE.md` / `AGENTS.md`. It already holds any custom stage the team
   attached to `plan`. When you follow a rule or find one broken, cite it by its number
