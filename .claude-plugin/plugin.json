@@ -1,6 +1,6 @@
 {
   "name": "logbook",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Run the agentic engineering loop against a logbook board: file build-ready logs, explore blast radius, spec UX, map the architecture, ideate features into epics, plan collision-aware batches, and drive build \u2192 review \u2192 fix \u2192 merge with an orchestrator and subagents.",
   "author": {
     "name": "groovy-os",

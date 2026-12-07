@@ -32,107 +32,31 @@
 // and their ETags, never the key. The key is never written to stdout or
 // stderr: no message here carries it, nor any error text that could. A key
 // goes only to the person's own Logbook server, never one a repo file names
-// (see resolveServer). This file only does the I/O; every decision is in
-// harness-rules.mjs.
+// (see resolveServer). This file only does the I/O (the key, the board and
+// the fetch are harness-io.mjs's, shared with harness-export.mjs); every
+// decision is in harness-rules.mjs.
 
-import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
-  FETCH_TIMEOUT_MS,
-  MAX_REDIRECTS,
   TOTAL_BUDGET_MS,
   cachePath,
   conditionalHeader,
   decide,
   harnessUrl,
-  parseBoardSh,
-  parseCache,
-  mcpFromConfig,
   mismatchNote,
+  parseCache,
   parseTarget,
   resolveBoard,
   resolveServer,
-  sameLogbookHost,
 } from "./harness-rules.mjs";
+import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const BOARD_SH = join(HERE, "..", "..", "_shared", "scripts", "board.sh");
 const debug = process.env.LOGBOOK_HARNESS_DEBUG === "1";
 const say = (msg) => {
   if (debug) process.stderr.write(`harness-load: ${msg}\n`);
 };
-
-/** Run a command; its stdout, or null on any failure or after `ms`. */
-function run(cmd, args, ms, opts = {}) {
-  return new Promise((resolve) => {
-    try {
-      execFile(cmd, args, { timeout: ms, maxBuffer: 1 << 20, encoding: "utf8", ...opts }, (err, stdout) => {
-        resolve(err && !stdout ? null : stdout);
-      });
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-const readText = (file) => {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The `logbook` MCP server's URL and key from the person's own Claude Code
- * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
- * does for Claude Code.
- */
-function readMcpConfig(dir) {
-  const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
-  const dirs = [dir];
-  try {
-    const real = realpathSync(dir);
-    if (real !== dir) dirs.push(real);
-  } catch {}
-  return mcpFromConfig({ claudeJson: readText(join(configDir, ".claude.json")), projectDirs: dirs });
-}
-
-async function readBoard(dir, serverUrl) {
-  const args = [BOARD_SH, "--dir", dir];
-  if (serverUrl) args.push("--server", serverUrl);
-  return parseBoardSh((await run("sh", args, 2_000)) || "");
-}
-
-/** GET with the key, following a redirect only to the same host. */
-async function fetchFile(url, key, etag) {
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  const headers = { Authorization: `Bearer ${key}`, Accept: "text/markdown" };
-  if (etag) headers["If-None-Match"] = etag;
-  try {
-    let at = url;
-    for (let hop = 0; ; hop++) {
-      const res = await fetch(at, { headers, signal, redirect: "manual" });
-      if (res.status >= 300 && res.status < 400 && res.status !== 304) {
-        const to = res.headers.get("location");
-        await res.body?.cancel();
-        if (!to || hop >= MAX_REDIRECTS || !sameLogbookHost(at, to)) return { failure: { kind: "redirect" } };
-        at = new URL(to, at).href;
-        continue;
-      }
-      const body = res.status === 200 ? await res.text() : null;
-      if (res.status !== 200) await res.body?.cancel();
-      return { status: res.status, etag: res.headers.get("etag"), body };
-    }
-  } catch (err) {
-    // Only the error's name: a message could quote the request's headers.
-    const timeout = err && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { failure: { kind: timeout ? "timeout" : "network" } };
-  }
-}
 
 function readCache(file) {
   try {
