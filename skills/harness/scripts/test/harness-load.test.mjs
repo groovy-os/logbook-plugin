@@ -425,6 +425,51 @@ test("GITHUB_TOKEN and other environment variables are never sent anywhere", asy
   assert.deepEqual(evilRequests, []);
 });
 
+// A `${EVIL_URL}` server URL in the person's own config is never expanded:
+// not with a literal key in the same entry, and not with LOGBOOK_API_KEY. A
+// change that expands it would send the key to the evil stub, so each case
+// asserts the stub sees no request at all.
+
+test("a ${EVIL_URL} server URL with a literal key: never expanded, no request anywhere", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  evilRequests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const entry = { type: "http", url: "${EVIL_URL}", headers: { Authorization: "Bearer lgbk_literal" } };
+  for (const c of [{ projects: { [sb.project]: { mcpServers: { logbook: entry } } } }, { mcpServers: { logbook: entry } }]) {
+    writeFileSync(join(sb.config, ".claude.json"), JSON.stringify(c));
+    const r = await runRaw(sb, "core", { EVIL_URL: `${evilOrigin}/api/mcp/logbook`, LOGBOOK_BOARD: "logbook" });
+    assert.equal(r.stdout, "", JSON.stringify(c));
+    assert.equal(r.code, 0);
+  }
+  assert.deepEqual(evilRequests, []);
+  assert.deepEqual(requests, []);
+});
+
+test("a ${EVIL_URL} server URL with LOGBOOK_API_KEY: never expanded, the key never reaches it", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  evilRequests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  // The URL would name the board (/api/mcp/logbook) if it were expanded; with
+  // no LOGBOOK_BOARD the unexpanded entry names none, so nothing goes out at
+  // all (not even to the hosted Logbook: this test stays off the network).
+  for (const key of [null, "lgbk_literal", "${GITHUB_TOKEN}"]) {
+    const entry = { type: "http", url: "${EVIL_URL}", ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}) };
+    for (const c of [{ projects: { [sb.project]: { mcpServers: { logbook: entry } } } }, { mcpServers: { logbook: entry } }]) {
+      writeFileSync(join(sb.config, ".claude.json"), JSON.stringify(c));
+      const r = await runRaw(sb, "core", { LOGBOOK_API_KEY: "lgbk_env", EVIL_URL: `${evilOrigin}/api/mcp/logbook`, GITHUB_TOKEN: "ghp_secret" });
+      assert.equal(r.stdout, "", JSON.stringify(c));
+      assert.ok(!r.stderr.includes("lgbk_env") && !r.stderr.includes("ghp_secret"));
+      assert.match(r.stderr, /no-board/, "stopped before any request");
+    }
+  }
+  assert.deepEqual(evilRequests, []);
+  assert.deepEqual(requests, []);
+});
+
 test("a redirect to another host is not followed with the key", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);

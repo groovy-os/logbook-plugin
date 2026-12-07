@@ -100,12 +100,14 @@ export function splitSections(text) {
 
   // Full-line comments right above a section's heading belong to it, so a
   // paired `<!-- BEGIN:x -->` … `<!-- END:x -->` block isn't split across two
-  // sections (and a trim never leaves half of one behind).
+  // sections (and a trim never leaves half of one behind). A keep marker is
+  // the exception: it marks the section it is written in, so one on the last
+  // line of a section stays with that section, never the next.
   const from = starts.map((h, k) => {
     const floor = k > 0 ? starts[k - 1].line : titleHead ? titleHead.line : -1;
     let a = h.line;
     for (let i = h.line - 1; i > floor; i--) {
-      if (CLOSING_COMMENT_RE.test(lines[i])) break;
+      if (CLOSING_COMMENT_RE.test(lines[i]) || lines[i].includes(KEEP_MARK)) break;
       if (COMMENT_LINE_RE.test(lines[i])) a = i;
       else if (lines[i].trim() !== "") break;
     }
@@ -434,7 +436,9 @@ export function coreUsed(harness, board = null) {
  * board:   { name, slug }, to count core.md's header exactly (else reserved)
  *
  * Returns { sections, creates, held, held_entries, kept, core: { used, added,
- * max }, counts }. held_entries holds what each held section would create.
+ * max }, counts }. held_entries holds what each held section would create,
+ * and its `replaces`: what replacing each harness entry it collides with
+ * would send (see planReplaces).
  * A section that duplicates or contradicts a harness entry or an earlier
  * section is held: listed with what it collides with, never created and
  * never resolved here.
@@ -532,6 +536,8 @@ export function planImport({ files, harness = null, date, board = null }) {
     }
   }
 
+  coreTotal = planReplaces({ sections, heldEntries, existing, coreTotal });
+
   const held = sections.filter((r) => r.held).map((r) => r.id);
   const kept = sections.filter((r) => r.bucket === "kept").map((r) => r.id);
   return {
@@ -550,6 +556,50 @@ export function planImport({ files, harness = null, date, board = null }) {
       creates: creates.length,
     },
   };
+}
+
+/**
+ * "Replace harness #n with it": what each held section's replace would send.
+ * Replacing a core entry with a longer body grows core.md, so each held entry
+ * gets `replaces: [{ entry, fits_core, update }]`, one per harness entry it
+ * collides with. `update` is exactly what update_harness_entry takes besides
+ * `number`, `expected_version` and `note`: the new body, and, when the core
+ * would pass CORE_MAX as the server renders it (the update bumps the version
+ * too), `core: false` with stages, so the entry leaves the core instead of
+ * overflowing it. Each held section reserves the larger of its create share
+ * and its largest fitting replace's growth (it can be one or the other), so
+ * any mix of choices stays inside the budget. Two sections that could both
+ * replace the same entry each reserve their own growth: safe, if generous.
+ *
+ * Returns the new core total.
+ */
+function planReplaces({ sections, heldEntries, existing, coreTotal }) {
+  const byNumber = new Map(existing.map((e) => [e.number, e]));
+  const rows = new Map(sections.map((r) => [r.id, r]));
+  let total = coreTotal;
+  for (const entry of heldEntries) {
+    const row = rows.get(entry.source);
+    const numbers = [...new Set([...row.duplicates, ...row.contradictions].filter((x) => x.entry !== undefined).map((x) => x.entry))];
+    // Creating the section and replacing with it are one choice or the other:
+    // a core section's create share is already in the total, so a replace is
+    // checked without it, and only what it needs beyond that share is added.
+    const own = entry.core ? coreCost(entry) : 0;
+    let reserve = 0;
+    entry.replaces = numbers.map((number) => {
+      const e = byNumber.get(number);
+      if (!e || !e.core) return { entry: number, fits_core: true, update: { body: entry.body } };
+      const growth = coreCost({ ...e, body: entry.body, version: (e.version ?? 1) + 1 }) - coreCost(e);
+      if (total - own + growth <= CORE_MAX) {
+        reserve = Math.max(reserve, growth);
+        return { entry: number, fits_core: true, update: { body: entry.body } };
+      }
+      const general = e.kind === "doc" ? GENERAL_DOC_STAGES : GENERAL_RULE_STAGES;
+      const stages = entry.stages.length ? entry.stages : general;
+      return { entry: number, fits_core: false, update: { body: entry.body, core: false, stages: [...stages] } };
+    });
+    total += Math.max(0, reserve - own);
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +637,13 @@ export function renderImportReport(plan) {
       for (const d of r.duplicates) out.push(`- \`${r.id}\` "${r.heading}" duplicates ${withName(d)} (${d.why}).`);
       for (const x of r.contradictions)
         out.push(`- \`${r.id}\` "${r.heading}" contradicts ${withName(x)}: "${x.ours}" vs "${x.theirs}".`);
+      const entry = (plan.held_entries ?? []).find((e) => e.source === r.id);
+      for (const x of (entry && entry.replaces) || [])
+        if (!x.fits_core)
+          out.push(
+            `  Replacing harness #${x.entry} with it would take the core past ${plan.core.max.toLocaleString("en-US")} characters, ` +
+              `so that choice also moves #${x.entry} out of the core, to ${x.update.stages.join(", ")}.`,
+          );
     }
   }
   return out.join("\n");
@@ -628,8 +685,9 @@ export function trimFile({ path, text, board, date, moved = [] }) {
   parts.push(
     [
       `> The rules and guiding docs for agents in this repo moved to the Logbook harness of the`,
-      `> \`${board}\` board. Read and change them there (Flight Deck's Harness tab, or the`,
-      `> harness tools), not here. (${n(removed.length, "section")} moved from this file on ${date}.)`,
+      `> \`${board}\` board: the logbook plugin loads them into each session. Read and change them`,
+      `> there (Flight Deck's Harness tab, or the harness tools), not here.`,
+      `> (${n(removed.length, "section")} moved from this file on ${date}.)`,
     ].join("\n"),
   );
   if (includes.length) parts.push(includes.join("\n"));

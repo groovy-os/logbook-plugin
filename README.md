@@ -190,7 +190,10 @@ retired as easily as added. `/logbook:harness` starts one:
   section, into stage rules, guiding docs, or kept-in-the-file, and reports where every
   section went. Duplicates of and contradictions with the harness are listed for you to
   settle; it settles none itself. Long material goes to stages, so the core stays under
-  8,000 characters. It then offers **one optional pull request** that trims the file to a
+  8,000 characters, even when you choose to replace a harness entry with a longer
+  section. Mark a section `<!-- logbook:keep -->` anywhere inside it to keep it in the
+  file (since 0.8.1, a marker on a section's last line keeps that section, not the one
+  below it). It then offers **one optional pull request** that trims the file to a
   pointer to the harness (branch `harness/trim-<date>`, in its own worktree). Decline it
   and nothing in the repo changes.
 
@@ -226,7 +229,8 @@ and one line says so), or a board-bound MCP URL. It keeps a copy in
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
 copy marked stale with its date, and with no cached copy, one line saying the harness is
 unavailable. **A board with no harness, no board, or no key (a claude.ai connector) prints
-nothing, and every skill works exactly as it did before.** The session never waits more
+nothing, and every skill works exactly as it did before.** The skills treat the
+"Harness unavailable" and "Harness not loaded" lines the same way. The session never waits more
 than a few seconds and never fails to start.
 
 ---

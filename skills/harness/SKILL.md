@@ -126,7 +126,9 @@ read. Never replace a blank with an invented answer.
      its stages;
    - **kept in the file**: the title, sections that are only `@file` include lines,
      sections about the repo rather than agents (license, contact), sections marked
-     `<!-- logbook:keep -->`, and anything over 50,000 characters.
+     `<!-- logbook:keep -->`, and anything over 50,000 characters. The marker keeps the
+     section it is written in, anywhere from just under its heading to its last line; it
+     never carries over to the heading below it.
 
    An `@file` include line inside a section that moves never goes into its entry (nothing
    on the server expands it). The report says so, and the trim keeps the line in the file.
@@ -140,9 +142,15 @@ read. Never replace a blank with an invented answer.
    at most four, each naming both texts. The choices:
    - *Create it anyway*: create its entry from `held_entries` (match on `source`).
    - *Skip it: the harness already says this*: create nothing.
-   - *Replace harness #n with it*: `update_harness_entry` on #n with the `body` of the
-     section's `held_entries` entry (include lines already taken out; never the raw
-     section), `expected_version` from `get_harness_entry`, and a `note` naming the file.
+   - *Replace harness #n with it*: `update_harness_entry` on #n with exactly the fields
+     in the `update` of the section's `held_entries` entry, from its `replaces` item for
+     #n (the body has its include lines already taken out; never send the raw section),
+     `expected_version` from `get_harness_entry`, and a `note` naming the file. If #n's
+     version is no longer the one in the saved `get_harness` answer, run the plan again
+     first: its core count used the old entry. When that item says `fits_core: false`,
+     the new body would take the core past 8,000 characters as the server renders it, so
+     its `update` also takes #n out of the core and files it under stages (the report
+     says which). Say so when you offer the choice, and never send only the body.
    - *Keep it in the file*: create nothing; it stays in the file.
 
    A contradiction is the team's call. Never pick a side because one text is newer or

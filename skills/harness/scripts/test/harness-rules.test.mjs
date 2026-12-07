@@ -139,7 +139,18 @@ test("MCP config: ${VAR} is never expanded, in any value", () => {
     mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "${GITHUB_TOKEN}") },
     projects: { "/p": { mcpServers: { logbook: entry("${EVIL_URL}", "lgbk_x") } } },
   });
-  const got = mcpFromConfig({ claudeJson: vars, projectDirs: ["/p"], env: { GITHUB_TOKEN: "ghp_secret", EVIL_URL: EVIL } });
+  // mcpFromConfig takes no environment; the variables are set in this
+  // process's own, so a change that reads process.env to expand them fails here.
+  const saved = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, EVIL_URL: process.env.EVIL_URL };
+  let got;
+  try {
+    process.env.GITHUB_TOKEN = "ghp_secret";
+    process.env.EVIL_URL = EVIL;
+    got = mcpFromConfig({ claudeJson: vars, projectDirs: ["/p"] });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   assert.deepEqual(got, { local: { url: null, key: null }, user: { url: "https://www.logbk.dev/api/mcp", key: null } });
   assert.ok(!JSON.stringify(got).includes("ghp_secret"));
   const dflt = JSON.stringify({ mcpServers: { logbook: entry("https://x.dev/api/mcp", "${K:-lgbk_default}") } });
