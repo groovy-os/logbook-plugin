@@ -108,6 +108,8 @@ test("a review round is a `review` step, keyed by the PR and the round", () => {
   assert.match(text, /A key names one event and is never used for another: a review round's key carries the PR number and the round number, so no two rounds can collide\./);
   // A second loop run on the same pull request starts its rounds again.
   assert.match(text, /A `duplicate` in the reply's `reported\.steps` on a step you had not sent before means an earlier loop run on this pull request used the key: send it again with the time added/);
+  // The rule covers both keys a second loop run can meet again: the round's and the stuck note's.
+  assert.match(text, /send it again with the time added \(`…:round<n>:<time>` for a `review` step, `…:stuck:<time>` for the stuck `note`\)\./);
 });
 
 test("CHANGES REQUESTED: the verdict, the round, the count of blocking findings; the run goes back to working", () => {
@@ -115,7 +117,7 @@ test("CHANGES REQUESTED: the verdict, the round, the count of blocking findings;
   assert.equal(r.text, "`Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>`");
   assert.equal(r.state, "`working`");
   const text = section(loop, RUN);
-  assert.match(text, /`<k>` is the count of Must fix items\./);
+  assert.match(text, /`<k>` is the count of Must fix items\. A count of one reads `1 blocking finding`, not `1 blocking findings`\./);
   assert.match(text, /CHANGES REQUESTED returns the run to `working`/);
   // The line fits the server's limit without losing what it is for.
   assert.match(text, /`text` is one line of at most 300 characters: cut the quoted finding to fit, never the verdict, the round or the count\./);
@@ -164,10 +166,19 @@ test("the loop names report_run where each thing happens", () => {
 
 test("a criterion the reviewer fails is not_met with its line; one it verifies is met", () => {
   const text = section(loop, RUN);
-  assert.match(text, /Each Must fix that names an acceptance criterion: `\{task: "<the criterion, as the reviewer returned it>", state: "not_met", evidence: "<the reviewer's line>"\}`/);
+  assert.match(text, /Each Must fix that names an acceptance criterion: `\{task: "<the criterion, as the reviewer returned it>", state: "not_met", evidence: "Review round <n>: <the reviewer's line>"\}`/);
   assert.match(text, /Each criterion the reviewer returns as verified: `\{task, state: "met", evidence: "Review round <n>: <the reviewer's line>"\}`, which is how a criterion an earlier round set to `not_met` goes back to `met`; the opening words say the evidence is the reviewer's, since it replaces the builder's/);
   assert.match(text, /`evidence` is at most 2,000 characters/);
   assert.match(text, /`matched: false` matched no task on the log: send that finding as a risk instead/);
+});
+
+test("a criterion returned with its log's ref in front goes on that log's ref, with the ref stripped", () => {
+  const text = section(loop, RUN);
+  // The form the reviewer returns in a fused cluster, as logbook:review gives it.
+  assert.match(flat(review), /in a fused cluster put its log's ref first \(`criterion: LOG-NNN "<…>"`\)/);
+  assert.match(text, /In a fused cluster the reviewer returns a criterion with its log's ref in front \(`criterion: LOG-NNN "<the criterion>"`\): sent with the ref in front it matches no task, so strip the ref, send the criterion alone as `task`, and send it on that log's `ref`\./);
+  // Both states open with the round, so the evidence reads as the reviewer's.
+  for (const state of ["not_met", "met"]) assert.ok(text.includes(`state: "${state}", evidence: "Review round <n>: <the reviewer's line>"`), state);
 });
 
 test("Should consider items, and Must fix items that name no criterion, go as risks, keeping the builder's", () => {
@@ -177,7 +188,10 @@ test("Should consider items, and Must fix items that name no criterion, go as ri
   assert.match(text, /`risks` replaces the stored list, and the builder's own risks are in it, so send the whole list/);
   // The stored list is read from the log's own run, just before the write.
   assert.match(text, /built from the log's own run just before the write: call `report_run` with that log's `ref` alone \(it reads the run and reports nothing\), take the `risks` in the reply, drop the entries that open `Review: ` \(an earlier round's\), then add this round's/);
-  assert.match(text, /In a fused cluster, read and send for each log on its own `ref`: one log's stored list is never sent to another\./);
+  // One list for the unit: a shared run is read and written once, a run for each log gets the whole list.
+  assert.match(text, /The round's risks are one list for the whole unit, never split by log: the reviewer returns them for the pull request, not for a log\./);
+  assert.match(text, /Where a fused cluster's logs share one run, read it once and send the list once, on the first log's `ref`: a second call carrying one log's share would replace the list and wipe the rest\./);
+  assert.match(text, /Where each log has its own run, read each run on its log's `ref` and send the round's whole list to each: one run's stored list is never sent to another\./);
   assert.match(text, /Never build on a list from an earlier reply/);
   assert.doesNotMatch(text, /the reply to this round's `subagent` step/);
   assert.match(text, /If the read did not land for a log, leave `risks` out of that log's call/);
@@ -185,8 +199,26 @@ test("Should consider items, and Must fix items that name no criterion, go as ri
   assert.match(text, /never send a list that would drop the builder's/);
 });
 
-test("a fused cluster: steps on the first log, the rest on each log's own ref", () => {
-  assert.match(section(loop, RUN), /In a fused cluster, send the steps on the first log's `ref` only, and everything else \(criteria, risks, state\) on each log's own `ref`\./);
+test("a failed read of the stored risks is named in the summary, not lost silently", () => {
+  assert.match(section(loop, RUN), /If the read did not land for a log, leave `risks` out of that log's call: never send a list that would drop the builder's\. The rest of the call still lands, so the round's Should consider items then reach no run: name the log and the round in the Step 4 summary, so they are not lost silently\./);
+  assert.match(section(loop, "Step 4 — Summary"), /→ report_run: name each report that did not land, and why\. Name too each log and round whose risks were left out because the read of the stored list failed\./);
+});
+
+test("a fused cluster: a shared run is written once; with a run for each log, every run gets the review step", () => {
+  const text = section(loop, RUN);
+  // The two cases, as logbook:build names them, and how to tell them apart.
+  assert.match(text, /A fused cluster's logs either share one run \(claimed in one `pull_items` call\) or have a run each \(claimed one `pull_item` at a time\)\./);
+  assert.match(text, /The `run\.id` in a `report_run` reply says which \(the read under \*\*Risks\*\* returns it\): the same id for every log is one shared run\./);
+  assert.match(text, /\*\*One shared run is written once:\*\* send the steps, the risks and the state on the first log's `ref` only, and on each other log's `ref` nothing but that log's criteria\./);
+  assert.match(text, /\*\*A run for each log:\*\* every log's run gets the round's `review` step, and at the cap the `note` step, each on that log's own `ref` with that log's ref in the key, in one call with that log's criteria, the risks and the state, so no run changes state with no step saying why\./);
+  assert.match(text, /The `subagent` step goes on the first log's `ref` only\./);
+  // The old rule left every run but the first with a new state and no step.
+  assert.doesNotMatch(text, /send the steps on the first log's `ref` only, and everything else/);
+});
+
+test("board.md names both skills that report into a run", () => {
+  const shared = flat(readFileSync(join(SKILLS, "_shared", "board.md"), "utf8"));
+  assert.match(shared, /`report_run` \(the run report `logbook:build` makes as it builds and `logbook:loop` makes after each review round, on servers that have it\) follows the same rule: pass `board` when `accepts_board` lists it\./);
 });
 
 test("on another board, report_run goes with board or under Writes not made", () => {
