@@ -145,7 +145,7 @@ test("build takes screenshots only for a UI log with a run id", () => {
   assert.match(text, /carries the board's front-end\/UI label, when the board has one, or whose `documents` list a `ux-spec\.md`/);
   assert.match(text, /A one-line `N\/A` spec says the log has no surface: it is not a UI log/);
   // Where the run id comes from.
-  assert.match(text, /The run id is `run\.id` from the claim's reply, or from a `report_run` reply when the claim carried no `run`/);
+  assert.match(text, /The run id is `run\.id`: from the claim's reply, or, when the claim carried no `run`, from a `report_run` reply/);
   // Otherwise: nothing, and not a word.
   assert.match(text, /skip this section and the \*\*Screenshots\*\* lines in step 6, and mention screenshots nowhere/);
   // The upload is not an MCP tool, so it does not hang on report_run.
@@ -200,6 +200,9 @@ test("an agent never handles the key", () => {
   assert.match(text, /sends it only to that server, and never prints it/);
   assert.match(text, /Never look for the key yourself: do not read a config file for it, run `claude mcp get` \(it prints the key\), put a key on a command line, or send the request by hand with `curl`/);
   assert.match(text, /add `--dir <the folder the session was started in>`/);
+  // No key even then is a picture that did not upload, never a key hunt.
+  assert.match(text, /If it still finds none, the session has no key it can use: that is a picture that did not upload \(below\), not something to go and fix/);
+  assert.match(text, /After a line saying no key was found, try once more with `--dir`, then stop uploading too/);
 });
 
 test("a screenshot that does not upload never fails the build, and is reported", () => {
@@ -210,8 +213,28 @@ test("a screenshot that does not upload never fails the build, and is reported",
   assert.match(text, /never set `status=stuck`, hold the pull request or stop for it/);
   // What could not be captured or uploaded reaches the run's risks, with why.
   assert.match(text, /Each state you could not capture, and each picture that did not upload, goes in the completion note's \*\*Risks \/ follow-ups\*\* with why/);
-  assert.match(text, /That line is what reaches the run's `risks` in step 9/);
-  assert.match(text, /one step `note` \(key `<ref>:note:screenshots-<time>`\) with the script's line or the reason/);
+  assert.match(text, /When this session lists `report_run`, that line is what reaches the run's `risks` in step 9; when it does not, the note is where it is said/);
+  assert.match(text, /one step `note` \(key `<ref>:note:screenshots-<time>`\) with the script's line or the reason, cut to fit a step's 300 characters/);
+});
+
+test("a picture taken again goes up under a new name, with its own step key", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*A picture taken again gets a new name\.\*\*/);
+  // What the server does: only the same name AND the same bytes are already stored.
+  assert.match(text, /already stored only when the name and the bytes are both the same/);
+  assert.match(text, /The same name with different bytes is stored as a second picture under that name, and its step, sent under a key already used, is dropped as a duplicate/);
+  assert.match(text, /`<ref>-<state>-<time>\.png` \(`LOG-42-empty-20261208T013308Z\.png`, the time from `date -u \+%Y%m%dT%H%M%SZ`\)/);
+  assert.match(text, /its step's key carries that same name/);
+  assert.match(text, /The older picture stays on the run, since nothing here can delete it, and still counts towards the 40: retake only the states your change touched/);
+  // The key rule no longer claims a run holds a filename once.
+  const run = section(RUN);
+  assert.doesNotMatch(run, /which a run holds once/);
+  assert.match(run, /every upload gets a filename of its own: the server does not keep names unique/);
+});
+
+test("a run id without report_run: the Screenshots line is the one place a run is named", () => {
+  assert.match(section(RUN), /mention runs nowhere \(not in the PR body, the completion note or your report; the one exception is the \*\*Screenshots\*\* line of a UI log that has a run id/);
+  assert.match(section(SHOTS), /with a run id this line is written whether or not the session lists `report_run`/);
 });
 
 test("any agent may run the script by hand; screenshots are one of the writes build owns", () => {

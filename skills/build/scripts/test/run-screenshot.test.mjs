@@ -187,6 +187,14 @@ test("the type is the bytes', whatever the file is called, and the name is made 
     assert.equal(new URL(requests[0].url, origin).searchParams.get("name"), "Board-empty-state-v2.png");
   }));
 
+test("a file whose name has nothing usable left is still sent under a name the server takes", () =>
+  each(async (sb) => {
+    handler = (req, res) => (NAME_RE.test(new URL(req.url, origin).searchParams.get("name") || "") ? reply(201, stored())(req, res) : refusal(422, "validation_failed", `"name" must be a plain filename.`)(req, res));
+    const r = await run(sb, [RUN, sb.file(`a${"-".repeat(200)}.`)]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(new URL(requests[0].url, origin).searchParams.get("name"), "screenshot.png");
+  }));
+
 test("--name names the stored file", () =>
   each(async (sb) => {
     handler = reply(201, stored());
@@ -285,7 +293,12 @@ test("no key: one clear line, and nothing is sent", () =>
     const r = await run(sb, [RUN, sb.file("empty-state.png")], { NO_CONFIG: "1" });
     assert.equal(r.code, 1);
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^run-screenshot: not uploaded: no Logbook key was found for this session\. Set LOGBOOK_API_KEY, or pass --dir <the folder the session was started in> [^\n]+\.\n$/);
+    assert.equal(
+      r.stderr,
+      "run-screenshot: not uploaded: no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on.\n",
+    );
+    // It never sends an agent after a key.
+    assert.doesNotMatch(r.stderr, /LOGBOOK_API_KEY|\.claude\.json|\bset\b/i);
     assert.equal(requests.length, 0);
     quiet(sb, r);
   }));
@@ -429,7 +442,11 @@ test("safeName always gives a name the server takes", () => {
   const long = safeName(`${"a".repeat(200)}.png`, "image/png");
   assert.equal(long.length, 120);
   assert.ok(long.endsWith(".png"));
-  for (const n of ["empty-state.png", "Écran d'accueil (vide).png", "画面.webp", "", "...", "-.-", `${"é".repeat(300)}.gif`]) assert.match(safeName(n, "image/gif"), NAME_RE, n);
+  // A long name whose kept end is all dashes and dots: never an empty name.
+  assert.equal(safeName(`a${"-".repeat(200)}.`, "image/png"), "screenshot.png");
+  assert.equal(safeName(`a${".".repeat(200)}`, "image/jpeg"), "screenshot.jpg");
+  const odd = ["empty-state.png", "Écran d'accueil (vide).png", "画面.webp", "", "...", "-.-", `${"é".repeat(300)}.gif`, `a${"-".repeat(200)}.`, `a${"-.".repeat(100)}`, `${"_".repeat(130)}`, `${"x".repeat(119)}-.`];
+  for (const n of odd) assert.match(safeName(n, "image/gif"), NAME_RE, n);
 });
 
 test("sizeRefusal: under 4.5 MB, and not empty", () => {
@@ -451,6 +468,11 @@ test("prepare trims the texts, drops blank ones and holds the server's limits", 
   assert.ok(prepare({ bytes: PNG, basename: "a.png", name: "a b.png" }).refusal);
   assert.ok(prepare({ bytes: PNG, basename: "a.png", name: "n".repeat(121) }).refusal);
   assert.equal(prepare({ bytes: WEBP, basename: "a.png", name: "state_1.webp" }).name, "state_1.webp");
+  // Whatever the file is called, what comes back is a name the server takes or a refusal.
+  for (const basename of [`a${"-".repeat(200)}.`, "", "...", `${"é".repeat(300)}`]) {
+    const p = prepare({ bytes: PNG, basename });
+    assert.ok(p.refusal || NAME_RE.test(p.name), basename);
+  }
 });
 
 test("parseArgs takes the options in any order, with a space or an equals sign", () => {

@@ -88,16 +88,18 @@ export function sniffType(bytes) {
  * A filename the server takes, made from the file's own name: characters
  * outside letters, digits, ".", "-" and "_" become "-", and a name over 120
  * characters keeps its end (the extension). `screenshot.<ext>` when nothing
- * is left.
+ * readable is left, so the answer always fits the server's shape.
  */
 export function safeName(basename, contentType) {
   let name = String(basename || "")
     .replace(/[^\w.-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  // Nothing readable before the extension (a name in another script, say).
+  if (name.length > 120) name = name.slice(-120).replace(/^[-.]+/, "");
+  // Nothing readable before the extension (a name in another script, or one
+  // whose kept end is all dashes and dots).
   const dot = name.lastIndexOf(".");
   if (!/[A-Za-z0-9]/.test(dot < 0 ? name : name.slice(0, dot))) name = `screenshot${EXTENSION[contentType] || ""}`;
-  return name.length > 120 ? name.slice(-120).replace(/^[-.]+/, "") : name;
+  return name;
 }
 
 const megabytes = (n) => `${(n / 1_000_000).toFixed(1)} MB`;
@@ -130,7 +132,10 @@ export function prepare({ bytes, basename, name = null, caption = null, criterio
   if (c.refusal) return c;
   const k = text(criterion, "criterion", CRITERION_MAX);
   if (k.refusal) return k;
-  return { name: name ?? safeName(basename, contentType), contentType, caption: c.value, criterion: k.value };
+  const stored = name ?? safeName(basename, contentType);
+  // Never send a name the server would refuse.
+  if (!NAME_RE.test(stored)) return { refusal: "the file's name cannot be made into a plain filename; give one with --name" };
+  return { name: stored, contentType, caption: c.value, criterion: k.value };
 }
 
 // ---------------------------------------------------------------------------
@@ -155,8 +160,9 @@ export function scrub(text, key) {
 }
 
 const WHY_NO_SERVER = {
+  // Says what to try, never to go and find a key: an agent must not.
   "no-key":
-    "no Logbook key was found for this session. Set LOGBOOK_API_KEY, or pass --dir <the folder the session was started in> (the one whose Claude Code config has the `logbook` MCP server)",
+    "no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on",
   "no-server": "the `logbook` MCP server in your Claude Code config has no http(s) URL to send to",
 };
 

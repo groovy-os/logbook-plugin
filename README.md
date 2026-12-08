@@ -71,10 +71,11 @@ whatever the session already has (a browser tool, the repo's end-to-end driver, 
 snapshot command), and attaches them to the log's run, so you can click through them in
 Flight Deck instead of running the branch. It installs nothing: states it cannot capture are
 named in the run's risks. Each picture is uploaded by a small script, which any agent can
-also run by hand with a run id (`run.id` from the claim's reply):
+also run by hand with a run id (`run.id` from the claim's reply). `<skill dir>` is the build
+skill's folder in the installed plugin:
 
 ```bash
-node skills/build/scripts/run-screenshot.mjs <run id> <image file> \
+node "<skill dir>/scripts/run-screenshot.mjs" <run id> <image file> \
   --caption "The board with no logs" --criterion "An empty board says how to file the first log"
 ```
 
@@ -82,7 +83,8 @@ It takes a PNG, JPEG, WebP or GIF under 4.5 MB and prints the stored screenshot'
 your own Logbook key (`LOGBOOK_API_KEY`, else the `logbook` MCP server in your own Claude Code
 config; `--dir <folder>` names the folder that config entry belongs to), sends it only to that
 server and never prints it. A screenshot that does not upload is reported with the server's
-message and never fails a build.
+message and never fails a build. A picture taken again on the same run goes up under a new
+name (the server keeps both).
 
 ---
 
