@@ -7,8 +7,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -295,7 +295,7 @@ test("no key: one clear line, and nothing is sent", () =>
     assert.equal(r.stdout, "");
     assert.equal(
       r.stderr,
-      "run-screenshot: not uploaded: no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on.\n",
+      "run-screenshot: not uploaded: no Logbook key was found from this folder, the folder the session was started in or the worktree's main checkout. This session has no key the script can use (--dir <folder> names another folder to look under), so report this line and carry on.\n",
     );
     // It never sends an agent after a key.
     assert.doesNotMatch(r.stderr, /LOGBOOK_API_KEY|\.claude\.json|\bset\b/i);
@@ -324,6 +324,112 @@ test("--dir names the folder whose config holds the server, for a worktree somew
     assert.equal(r.code, 0, r.stderr);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].auth, `Bearer ${KEY}`);
+  }));
+
+test("from a git worktree somewhere else, the key is found without --dir (LOG-321)", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const main = join(sb.root, "main-checkout");
+    const worktree = join(sb.root, "elsewhere", "wt");
+    mkdirSync(main);
+    mkdirSync(join(sb.root, "elsewhere"));
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: main, stdio: "pipe", env: { PATH: process.env.PATH, HOME: main, GIT_CONFIG_NOSYSTEM: "1" } });
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    git("worktree", "add", "-q", worktree, "-b", "work");
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, main);
+    const file = sb.file("empty-state.png");
+    // As an agent's shell runs it: from the worktree, with no CLAUDE_PROJECT_DIR.
+    const from = (cwd, env = {}) =>
+      new Promise((resolve) => {
+        const base = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config };
+        execFile(process.execPath, [SCRIPT, RUN, file], { env: { ...base, ...env }, cwd, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+    let r = await from(worktree);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].auth, `Bearer ${KEY}`);
+    quiet(sb, r);
+
+    // And from a folder that is no worktree of it, through the session's own folder.
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const other = join(sb.root, "other");
+    mkdirSync(other);
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 1, "no session started in a folder with an entry");
+    mkdirSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true });
+    const transcript = join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-"), `${session}.jsonl`);
+    // A transcript that does not say where the session started is not enough.
+    writeFileSync(transcript, "");
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 1);
+    writeFileSync(transcript, `${JSON.stringify({ type: "session-owner" })}\n${JSON.stringify({ type: "user", cwd: main })}\n`);
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(requests.length, 2);
+    assert.equal(evilRequests.length, 0);
+    quiet(sb, r);
+  }));
+
+for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2"]])
+  test(`a session started in a folder named like a configured one (\`${shape}\`) uploads nothing, from inside it or outside`, () =>
+    each(async (sb) => {
+      handler = reply(201, stored());
+      const mine = join(sb.root, "app-v2");
+      const twin = join(sb.root, twinName);
+      const outside = join(sb.root, "outside");
+      for (const d of [mine, twin, outside]) mkdirSync(d, { recursive: true });
+      writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, mine);
+      const session = "0a1b2c3d-1111-4222-8333-444455556666";
+      const name = mine.replace(/[^a-zA-Z0-9]/g, "-");
+      assert.equal(twin.replace(/[^a-zA-Z0-9]/g, "-"), name);
+      mkdirSync(join(sb.config, "projects", name), { recursive: true });
+      writeFileSync(join(sb.config, "projects", name, `${session}.jsonl`), `${JSON.stringify({ type: "session-owner" })}\n${JSON.stringify({ type: "user", cwd: realpathSync(twin) })}\n`);
+      const file = sb.file("empty-state.png");
+      const from = (cwd, args = []) =>
+        new Promise((resolve) => {
+          const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+          execFile(process.execPath, [SCRIPT, RUN, file, ...args], { env, cwd, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+        });
+      for (const r of [await from(twin), await from(outside), await from(outside, ["--dir", twin])]) {
+        assert.equal(r.code, 1);
+        assert.match(r.stderr, /no Logbook key was found/);
+        quiet(sb, r);
+      }
+      assert.equal(requests.length, 0, "nothing reached the person's server");
+      assert.equal(evilRequests.length, 0);
+    }));
+
+test("a session transcript that is a FIFO or a symlink is never opened: the script answers at once and uploads nothing", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const outside = join(sb.root, "outside");
+    mkdirSync(outside);
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY);
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const folder = join(sb.config, "projects", sb.project.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const transcript = join(folder, `${session}.jsonl`);
+    const good = join(sb.root, "real-transcript.jsonl");
+    writeFileSync(good, `${JSON.stringify({ type: "user", cwd: sb.project })}\n`);
+    const file = sb.file("empty-state.png");
+    const from = () =>
+      new Promise((resolve) => {
+        const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+        execFile(process.execPath, [SCRIPT, RUN, file], { env, cwd: outside, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+    for (const make of [() => symlinkSync(good, transcript), () => execFileSync("mkfifo", [transcript])]) {
+      make();
+      const t0 = Date.now();
+      const r = await from();
+      assert.ok(Date.now() - t0 < 5_000, "it came back at once");
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /no Logbook key was found/);
+      quiet(sb, r);
+      rmSync(transcript);
+    }
+    assert.equal(requests.length, 0);
   }));
 
 test("LOGBOOK_API_KEY is the key sent, to the config's server", () =>

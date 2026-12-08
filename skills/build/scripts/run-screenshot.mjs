@@ -14,8 +14,8 @@
 //   --criterion   the acceptance criterion it is evidence for, at most 500
 //   --dir         the folder whose Claude Code config holds the `logbook` MCP
 //                 server (default: $CLAUDE_PROJECT_DIR, else the current
-//                 directory). Give the folder the session was started in when
-//                 you work in a worktree somewhere else.
+//                 directory). Rarely needed: from a worktree somewhere else
+//                 the entry is found without it (see below).
 //
 // Prints key=value lines and exits 0 when the screenshot is stored:
 //
@@ -32,8 +32,10 @@
 // The key is the person's own, found exactly as the harness loader finds it
 // (harness-io.mjs and resolveServer in harness-rules.mjs): LOGBOOK_API_KEY,
 // else the bearer header of the `logbook` MCP server in their own Claude Code
-// config ($CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json: local scope, then
-// user scope). It goes only to that entry's server (the hosted Logbook when
+// config ($CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json: the local-scope
+// entry filed under the folder, else under the folder the session was started
+// in; then user scope; then the local-scope entry under the main checkout of
+// the git worktree the folder is in). It goes only to that entry's server (the hosted Logbook when
 // there is only LOGBOOK_API_KEY). No file in a repo is read for a key or a
 // server: not .mcp.json, not .logbook/logbook.json. The key is never written
 // to stdout, stderr or a file; no message here carries it, a server's message

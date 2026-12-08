@@ -20,12 +20,24 @@
 //                        Code config ($CLAUDE_CONFIG_DIR/.claude.json or
 //                        ~/.claude.json: local scope, then user scope). A
 //                        repo's .mcp.json is never read, and nothing is
-//                        ${VAR}-expanded.
+//                        ${VAR}-expanded. The local-scope entry is the one
+//                        filed under the project folder, else under the
+//                        folder this session was started in; then user
+//                        scope; then the local-scope entry under the main
+//                        checkout of the git worktree the project folder is
+//                        in. So it is found from a worktree somewhere else
+//                        (readMcpConfig in harness-io.mjs), and
+//                        LOGBOOK_API_KEY goes to that same entry's server.
 //   LOGBOOK_BOARD        and .logbook/logbook.json (its board only; its server
 //                        is only compared with the key's), through the shared
 //                        board resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
 //   CLAUDE_PROJECT_DIR   the repo (default: the current directory)
+//   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands it runs; it
+//                        names the session's transcript in the person's
+//                        config folder, whose first record says where the
+//                        session was started. A config entry is taken as the
+//                        session's only when it is filed under that folder.
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -90,6 +102,7 @@ async function main(argv) {
   // runs, so nothing can print the key.
   const mcp = readMcpConfig(dir);
   const server = resolveServer({ envKey, mcp });
+  if (mcp.via && mcp.via !== "folder") say(`the logbook entry is the one filed under ${mcp.via === "session" ? "the folder this session was started in" : "the worktree's main checkout"}`);
   if (server.skip) {
     say(`nothing to load (${server.skip})`);
     return;

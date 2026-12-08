@@ -162,7 +162,7 @@ export function scrub(text, key) {
 const WHY_NO_SERVER = {
   // Says what to try, never to go and find a key: an agent must not.
   "no-key":
-    "no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on",
+    "no Logbook key was found from this folder, the folder the session was started in or the worktree's main checkout. This session has no key the script can use (--dir <folder> names another folder to look under), so report this line and carry on",
   "no-server": "the `logbook` MCP server in your Claude Code config has no http(s) URL to send to",
 };
 
