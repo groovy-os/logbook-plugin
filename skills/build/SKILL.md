@@ -24,7 +24,7 @@ If you can't detect a test command and none is configured, say so and ask rather
 
 ## Reporting into the run
 
-**Only when this session lists `report_run`.** The tool counts when the session lists it among its tools, loaded or deferred by name: a deferred tool's schema is not loaded until you fetch it (with ToolSearch), so fetch it first, then use it. It is absent only when it is listed nowhere. Then the server has no runs yet: skip this section and every `→ report_run` line below, build exactly as this skill says, and mention runs nowhere (not in the PR body, the completion note or your report). Read the tool list; never test by calling it.
+**Only when this session lists `report_run`.** The tool counts when the session lists it among its tools, loaded or deferred by name: a deferred tool's schema is not loaded until you fetch it (with ToolSearch), so fetch it first, then use it. It is absent only when it is listed nowhere. Then the server has no runs yet: skip this section and every `→ report_run` line below, build exactly as this skill says, and mention runs nowhere (not in the PR body, the completion note or your report; the one exception is the **Screenshots** line of a UI log that has a run id, in "Screenshots for a UI log"). Read the tool list; never test by calling it.
 
 A run is the live record of the work on a claimed log: what a person reads in Flight Deck when they come back to a long session, instead of the scrollback. `report_run(ref, …)` writes into it as you go. Only `ref` is required, and each call sends just what is new.
 
@@ -37,11 +37,12 @@ A run is the live record of the work on a claimed log: what a person reads in Fl
   | The branch is cut and linked (step 2) | `branch` | `<ref>:branch:<branch>` | the branch and its base |
   | A task is ticked (step 3) | `task_done` | `<ref>:task_done:<the task's place in the checklist>` | the task, and what settled it |
   | A test run ends (steps 5 and 6) | `tests` | `<ref>:tests:<time>` | the command and its result, failures included |
-  | You launch a subagent | `subagent` | `<ref>:subagent:<time>` | the kind of agent and the job you gave it |
+  | You launch a subagent | `subagent` | `<ref>:subagent:<time>-<job>` | the kind of agent and the job you gave it |
+  | A screenshot is stored (step 6, a UI log only) | `screenshot` | `<ref>:screenshot:<filename>` | the state it shows |
   | The pull request opens (step 7) | `pr_opened` | `<ref>:pr_opened` | its number and title |
   | Anything else worth knowing | `note` | `<ref>:note:<short id>` | a deviation from the brief, a check left to CI, a follow-up log filed, what you are stuck on |
 
-  **Every step carries a `key`**, shaped `<ref>:<kind>:<short id>`, so a call sent twice is stored once. A key names one event and is never used for another: the server keeps the first step under a key and drops a later one, saying so only in the reply's `reported.steps.duplicate`. So `<time>` is the UTC time to the second (`1208T013308Z`), never a count, which starts again after a compaction or a second dispatch on the same run. A `duplicate` on a step you had not sent before means its key was already used: send it again under a new key. `text` is one line of at most 300 characters. A test run is a run of the scoped tests, the full suite or the pre-flight; running one failing test again while you fix it is not a new step. Several steps can go in one call (give each its own `at`, an ISO 8601 time with a zone) when a call per step would slow the work.
+  **Every step carries a `key`**, shaped `<ref>:<kind>:<short id>`, so a call sent twice is stored once. A key names one event and is never used for another: the server keeps the first step under a key and drops a later one, saying so only in the reply's `reported.steps.duplicate`. So `<time>` is the UTC time to the second, read from the clock with `date -u +%Y%m%dT%H%M%SZ` (`20261208T013308Z`), never a count, which starts again after a compaction or a second dispatch on the same run. Subagents launched in one message share a second, so a subagent's key also carries `<job>`: a short label of the job you gave it, in lowercase words joined by hyphens (`…:subagent:20261208T013308Z-review-auth`). Two launched in one message with the same job get a number after it (`-explore-1`, `-explore-2`). A screenshot's key carries the filename it was uploaded under, and every upload gets a filename of its own: the server does not keep names unique, so a picture taken again goes up under a new name ("Screenshots for a UI log" says how). A `duplicate` on a step you had not sent before means its key was already used: send it again under a new key. `text` is one line of at most 300 characters. A test run is a run of the scoped tests, the full suite or the pre-flight; running one failing test again while you fix it is not a new step. Several steps can go in one call (give each its own `at`, an ISO 8601 time with a zone) when a call per step would slow the work.
 - **When the pull request opens** (step 7), one call carries the `pr_opened` step, `pr` (the URL), `state: "ready_for_review"`, and:
   - `summary`: what was done, for someone coming back. Plain sentences, at most 280 characters.
   - `criteria`: one entry per task on the log, `{task: "<the task's title>", state, evidence}`. `met` with a line of evidence (the test, the file and line, the command's result); `not_met` with what is missing; `disputed` when the criterion itself is wrong or the brief lists it under "Tasks that no longer apply", with why. `evidence` is at most 2,000 characters.
@@ -49,6 +50,37 @@ A run is the live record of the work on a claimed log: what a person reads in Fl
 - **State.** `working` from the claim. `waiting_on_person` every time you stop for a person: a question only they can answer, a decision the brief or the UX spec leaves to them, `status=stuck`. Send it with a step `note` saying what you are waiting for. `working` again when you resume. `ready_for_review` once the pull request is open.
 - **On another board:** pass `board` when `list_boards`' `accepts_board` lists `report_run`. When it doesn't, make no run report; add one entry under **Writes not made** with the summary, each criterion's state and evidence, and the risks (not the steps).
 - **A failed `report_run` never fails the build.** A refusal (`no_open_run`, `in_another_run`, `validation_failed`, `not_found`, `conflict`) writes nothing. On `validation_failed`, fix what the message names and send it once more. On anything else (another refusal, an error, a timeout), try once more at most (the keys make that safe), then carry on with the build: never set `status=stuck`, hold the pull request or stop for it. Say once, in a last line of the completion note, which reports did not land and why (in a one-line note of its own if the completion note is already written).
+
+## Screenshots for a UI log
+
+**Only for a UI log, and only when you have its run id.** A UI log is one that carries the board's front-end/UI label, when the board has one, or whose `documents` list a `ux-spec.md`. A one-line `N/A` spec says the log has no surface: it is not a UI log. The run id is `run.id`: from the claim's reply, or, when the claim carried no `run`, from a `report_run` reply (it carries `run: {id, status, main_log}` too). Not a UI log, or no run id (the server has no runs yet): skip this section and the **Screenshots** lines in step 6, and mention screenshots nowhere. The upload does not need `report_run`: it is a script, not an MCP tool, and only the `→ report_run` lines here need the tool.
+
+A person reads the run in Flight Deck and clicks through the pictures instead of running the branch. Take them once the pre-flight passes (step 6), so they show what the pull request holds.
+
+- **Which states.** Each state the log's `ux-spec.md` designs, from its States section (usually empty, loading, partial, error and populated), as far as this session can reach them: one picture a state. Add one for an acceptance criterion that a picture proves. Keep to about ten for a log: a run holds 40, shared by every log in it.
+- **Seed or sample data, never production.** A screenshot is stored on Logbook and shown to everyone who can see the board: no customer data and no secrets on screen.
+- **How to take them.** Use what the session already has, and never install a browser or a driver for this. In this order:
+  1. A browser or preview tool the session lists that can save a picture to a file, pointed at the app started from your worktree with the repo's own run or preview command (the contributor guide or the project's scripts name it).
+  2. What the repo has: its end-to-end driver's own screenshot call (Playwright, Cypress), or the app's snapshot command (a `--snapshot` flag, a story renderer).
+  3. Neither, or the app will not start here, or a state cannot be reached: take the ones you can and carry on with the build.
+
+  A tool that only shows you the picture is not enough: the upload needs a file. Save each as `<ref>-<state>.png` (`LOG-42-empty.png`) in a temporary folder outside the repo, and never commit them.
+- **Under 4.5 MB each**, as a PNG, JPEG, WebP or GIF. The script refuses a larger file before it sends anything, because the server's platform would. Capture the window at its ordinary size, not a whole page at double density. A file still over the limit: scale it down or save it as JPEG or WebP with what the machine has (`sips -Z 1600 <file>` on macOS, `magick <file> -resize 1600x <file>` with ImageMagick). If nothing here can, it is a picture that did not upload (below).
+- **Upload each one with the script**, one call a file:
+
+  ```bash
+  node "<skill dir>/scripts/run-screenshot.mjs" <run id> <file> --caption "<the state, and what it shows>" --criterion "<the title of the task it is evidence for>"
+  ```
+
+  `--caption` is at most 280 characters and `--criterion` (optional) at most 500. It prints `id=<the stored screenshot's id>` and `filename=<the name it is stored under>`, and exits 0. The same name and bytes sent again store nothing new, so sending once more is safe.
+- **The key is the script's business, never yours.** The script finds the person's own Logbook key the way the harness loader does (`LOGBOOK_API_KEY`, else the `logbook` MCP server in their own Claude Code config), sends it only to that server, and never prints it. Never look for the key yourself: do not read a config file for it, run `claude mcp get` (it prints the key), put a key on a command line, or send the request by hand with `curl`. In a worktree outside the folder the session was started in, the script finds no key from where you stand: add `--dir <the folder the session was started in>`. If it still finds none, the session has no key it can use: that is a picture that did not upload (below), not something to go and fix.
+- **A picture taken again gets a new name.** The server takes an upload as already stored only when the name and the bytes are both the same. The same name with different bytes is stored as a second picture under that name, and its step, sent under a key already used, is dropped as a duplicate. So when you take a state again on the same run (a fix round, a second dispatch), upload it under a name that carries the UTC time, `<ref>-<state>-<time>.png` (`LOG-42-empty-20261208T013308Z.png`, the time from `date -u +%Y%m%dT%H%M%SZ`): its step's key carries that same name, and its caption says it replaces the earlier picture. If you cannot tell whether the run already holds pictures of this log (a dispatch that did not take the first ones), name them with the time from the start. The older picture stays on the run, since nothing here can delete it, and still counts towards the 40: retake only the states your change touched.
+- **A screenshot that does not upload never fails the build.** The script then exits 1 with one line, `run-screenshot: not uploaded: <why>`: the server's own message when it refused (`screenshot_limit` at 40 on the run, `run_closed`, `locked`, `not_found`, `validation_failed`, a file too large), or that no key was found, or that Logbook could not be reached or does not take screenshots yet. When the line names something you can fix (the file's size, a long caption), fix it and send once more. Otherwise carry on with the build: never set `status=stuck`, hold the pull request or stop for it. After `screenshot_limit`, `run_closed`, `locked` or `not_found`, stop uploading: the rest would be refused the same way. After a line saying no key was found, try once more with `--dir`, then stop uploading too.
+- **Say what is missing.** Each state you could not capture, and each picture that did not upload, goes in the completion note's **Risks / follow-ups** with why (no browser to drive, the app would not start, the state needs a failing third party, the server's message). When this session lists `report_run`, that line is what reaches the run's `risks` in step 9; when it does not, the note is where it is said. The pull request body gets one **Screenshots** line: how many are on the run, and the states that are missing (with a run id this line is written whether or not the session lists `report_run`).
+- → report_run: a step `screenshot` for each picture stored, with the state and what it shows as `text`. For pictures that did not upload, or states not captured, one step `note` (key `<ref>:note:screenshots-<time>`) with the script's line or the reason, cut to fit a step's 300 characters (the whole line goes in **Risks / follow-ups**).
+- **In a fused cluster**, each UI log's pictures go to that log's own run id. **On another board** the upload is the same: a run id names its run, and the script takes no board.
+
+Any agent holding a run id may run the script by hand, for a log of any kind; only this skill takes screenshots unasked.
 
 ## Checklist (create a TodoWrite todo per step)
 
@@ -103,6 +135,10 @@ A run is the live record of the work on a claimed log: what a person reads in Fl
 
    → report_run: a step `tests` for the pre-flight, with each command and its result.
 
+   **Screenshots.** Only for a UI log with a run id: once the pre-flight passes, take the screenshots and upload them, as "Screenshots for a UI log" says. A picture that cannot be taken or does not upload never holds the push.
+
+   → report_run: a step `screenshot` for each picture stored.
+
 7. **Push & PR.** Push with an explicit refspec — `git push -u origin refs/heads/<branch>:refs/heads/<branch>` — so a worktree that tracks the base branch can't push *to* the base branch. Open the PR **targeting the resolved base branch**.
 
    **Cite the harness rules.** Only when the build stage printed rules (Step 0): the PR body has a **Harness rules** line naming, by number, each rule you applied (`Applied: #3, #12`) and any you could not meet, with why (`Not met: #9 — …`). No harness, no line.
@@ -147,7 +183,7 @@ A run is the live record of the work on a claimed log: what a person reads in Fl
 
 ## Writes you own
 
-You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, `status=stuck`, and `report_run` (when this session lists it). Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
+You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, `status=stuck`, `report_run` (when this session lists it), and the screenshots you upload to a UI log's run. Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
 
 ## Handoff
 

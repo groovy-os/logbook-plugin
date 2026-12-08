@@ -1,11 +1,12 @@
 // logbook:build reports into the log's run as it works, with `report_run`,
-// and only when the session lists that tool (loaded, or deferred by name). These read the SKILL.md
-// files, like skills-noop.test.mjs: the skills are prose, and this keeps the
-// prose honest.
+// and only when the session lists that tool (loaded, or deferred by name). For
+// a UI log it also takes screenshots and uploads them to the run with
+// build/scripts/run-screenshot.mjs. These read the SKILL.md files, like
+// skills-noop.test.mjs: the skills are prose, and this keeps the prose honest.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +32,7 @@ const step = (n) => {
 };
 
 const RUN = "Reporting into the run";
+const SHOTS = "Screenshots for a UI log";
 
 test("build reports into the run only when the session lists report_run, loaded or deferred", () => {
   const text = section(RUN);
@@ -59,11 +61,19 @@ test("build names report_run at each fixed point", () => {
 
 test("the section says what a step is, and that every step carries a key", () => {
   const text = section(RUN);
-  for (const kind of ["claimed", "branch", "task_done", "tests", "subagent", "pr_opened", "note"]) assert.ok(text.includes(`\`${kind}\``), kind);
+  for (const kind of ["claimed", "branch", "task_done", "tests", "subagent", "screenshot", "pr_opened", "note"]) assert.ok(text.includes(`\`${kind}\``), kind);
   assert.match(text, /\*\*Every step carries a `key`\*\*/);
   assert.match(text, /`<ref>:<kind>:<short id>`/);
-  // Keys that cannot collide: a task by its place, a test run or a subagent by the time.
-  for (const key of ["<ref>:task_done:<the task's place in the checklist>", "<ref>:tests:<time>", "<ref>:subagent:<time>"]) assert.ok(text.includes(`\`${key}\``), key);
+  // Keys that cannot collide: a task by its place, a test run by the time, a
+  // subagent by the time and its job, a screenshot by its stored filename.
+  for (const key of ["<ref>:task_done:<the task's place in the checklist>", "<ref>:tests:<time>", "<ref>:subagent:<time>-<job>", "<ref>:screenshot:<filename>"])
+    assert.ok(text.includes(`\`${key}\``), key);
+  // The time alone is not enough for subagents: several are launched in one message.
+  assert.ok(!text.includes("`<ref>:subagent:<time>`"), "a subagent's key is never the time alone");
+  assert.match(text, /Subagents launched in one message share a second, so a subagent's key also carries `<job>`/);
+  assert.match(text, /Two launched in one message with the same job get a number after it/);
+  // Where the time comes from.
+  assert.match(text, /read from the clock with `date -u \+%Y%m%dT%H%M%SZ` \(`20261208T013308Z`\)/);
   assert.match(text, /A key names one event and is never used for another/);
   assert.match(text, /never a count, which starts again after a compaction or a second dispatch on the same run/);
   assert.match(text, /A `duplicate` on a step you had not sent before means its key was already used/);
@@ -123,4 +133,111 @@ test("on another board, report_run goes with board or under Writes not made", ()
 
 test("report_run is one of the writes build owns", () => {
   assert.match(section("Writes you own"), /`report_run` \(when this session lists it\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Screenshots for a UI log
+
+test("build takes screenshots only for a UI log with a run id", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*Only for a UI log, and only when you have its run id\.\*\*/);
+  // What a UI log is: the board's label, or an attached spec that is not the N/A one.
+  assert.match(text, /carries the board's front-end\/UI label, when the board has one, or whose `documents` list a `ux-spec\.md`/);
+  assert.match(text, /A one-line `N\/A` spec says the log has no surface: it is not a UI log/);
+  // Where the run id comes from.
+  assert.match(text, /The run id is `run\.id`: from the claim's reply, or, when the claim carried no `run`, from a `report_run` reply/);
+  // Otherwise: nothing, and not a word.
+  assert.match(text, /skip this section and the \*\*Screenshots\*\* lines in step 6, and mention screenshots nowhere/);
+  // The upload is not an MCP tool, so it does not hang on report_run.
+  assert.match(text, /The upload does not need `report_run`/);
+});
+
+test("the screenshots are taken in step 6, before the push, and each stored one is a step", () => {
+  const six = step(6);
+  assert.match(six, /\*\*Screenshots\.\*\* Only for a UI log with a run id: once the pre-flight passes/);
+  assert.match(six, /never holds the push/);
+  assert.match(six, /→ report_run: a step `screenshot` for each picture stored/);
+  assert.match(section(SHOTS), /→ report_run: a step `screenshot` for each picture stored/);
+  // No other step takes them.
+  for (const n of [1, 2, 3, 4, 5, 7, 8, 9]) assert.doesNotMatch(step(n), /screenshot/i, `step ${n}`);
+});
+
+test("which states, against which data", () => {
+  const text = section(SHOTS);
+  assert.match(text, /Each state the log's `ux-spec\.md` designs, from its States section/);
+  assert.match(text, /\*\*Seed or sample data, never production\.\*\*/);
+  assert.match(text, /a run holds 40/);
+});
+
+test("build uses what the session has to take them, and installs nothing", () => {
+  const text = section(SHOTS);
+  assert.match(text, /never install a browser or a driver for this/);
+  assert.match(text, /A browser or preview tool the session lists that can save a picture to a file/);
+  assert.match(text, /the repo's own run or preview command/);
+  assert.match(text, /its end-to-end driver's own screenshot call/);
+  assert.match(text, /take the ones you can and carry on with the build/);
+  assert.match(text, /in a temporary folder outside the repo, and never commit them/);
+});
+
+test("every screenshot is under 4.5 MB", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*Under 4\.5 MB each\*\*, as a PNG, JPEG, WebP or GIF/);
+  assert.match(text, /scale it down or save it as JPEG or WebP/);
+});
+
+test("the upload is the script's, and the script exists where the skill says", () => {
+  const text = section(SHOTS);
+  assert.match(text, /node "<skill dir>\/scripts\/run-screenshot\.mjs" <run id> <file> --caption "[^"]+" --criterion "[^"]+"/);
+  assert.ok(existsSync(join(SKILLS, "build", "scripts", "run-screenshot.mjs")));
+  assert.match(text, /`--caption` is at most 280 characters and `--criterion` \(optional\) at most 500/);
+  assert.match(text, /prints `id=<the stored screenshot's id>`/);
+});
+
+test("an agent never handles the key", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*The key is the script's business, never yours\.\*\*/);
+  assert.match(text, /`LOGBOOK_API_KEY`, else the `logbook` MCP server in their own Claude Code config/);
+  assert.match(text, /sends it only to that server, and never prints it/);
+  assert.match(text, /Never look for the key yourself: do not read a config file for it, run `claude mcp get` \(it prints the key\), put a key on a command line, or send the request by hand with `curl`/);
+  assert.match(text, /add `--dir <the folder the session was started in>`/);
+  // No key even then is a picture that did not upload, never a key hunt.
+  assert.match(text, /If it still finds none, the session has no key it can use: that is a picture that did not upload \(below\), not something to go and fix/);
+  assert.match(text, /After a line saying no key was found, try once more with `--dir`, then stop uploading too/);
+});
+
+test("a screenshot that does not upload never fails the build, and is reported", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*A screenshot that does not upload never fails the build\.\*\*/);
+  assert.match(text, /`run-screenshot: not uploaded: <why>`/);
+  for (const code of ["screenshot_limit", "run_closed", "locked", "not_found", "validation_failed"]) assert.ok(text.includes(`\`${code}\``), code);
+  assert.match(text, /never set `status=stuck`, hold the pull request or stop for it/);
+  // What could not be captured or uploaded reaches the run's risks, with why.
+  assert.match(text, /Each state you could not capture, and each picture that did not upload, goes in the completion note's \*\*Risks \/ follow-ups\*\* with why/);
+  assert.match(text, /When this session lists `report_run`, that line is what reaches the run's `risks` in step 9; when it does not, the note is where it is said/);
+  assert.match(text, /one step `note` \(key `<ref>:note:screenshots-<time>`\) with the script's line or the reason, cut to fit a step's 300 characters/);
+});
+
+test("a picture taken again goes up under a new name, with its own step key", () => {
+  const text = section(SHOTS);
+  assert.match(text, /\*\*A picture taken again gets a new name\.\*\*/);
+  // What the server does: only the same name AND the same bytes are already stored.
+  assert.match(text, /already stored only when the name and the bytes are both the same/);
+  assert.match(text, /The same name with different bytes is stored as a second picture under that name, and its step, sent under a key already used, is dropped as a duplicate/);
+  assert.match(text, /`<ref>-<state>-<time>\.png` \(`LOG-42-empty-20261208T013308Z\.png`, the time from `date -u \+%Y%m%dT%H%M%SZ`\)/);
+  assert.match(text, /its step's key carries that same name/);
+  assert.match(text, /The older picture stays on the run, since nothing here can delete it, and still counts towards the 40: retake only the states your change touched/);
+  // The key rule no longer claims a run holds a filename once.
+  const run = section(RUN);
+  assert.doesNotMatch(run, /which a run holds once/);
+  assert.match(run, /every upload gets a filename of its own: the server does not keep names unique/);
+});
+
+test("a run id without report_run: the Screenshots line is the one place a run is named", () => {
+  assert.match(section(RUN), /mention runs nowhere \(not in the PR body, the completion note or your report; the one exception is the \*\*Screenshots\*\* line of a UI log that has a run id/);
+  assert.match(section(SHOTS), /with a run id this line is written whether or not the session lists `report_run`/);
+});
+
+test("any agent may run the script by hand; screenshots are one of the writes build owns", () => {
+  assert.match(section(SHOTS), /Any agent holding a run id may run the script by hand, for a log of any kind/);
+  assert.match(section("Writes you own"), /the screenshots you upload to a UI log's run/);
 });
