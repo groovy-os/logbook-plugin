@@ -20,12 +20,20 @@
 //                        Code config ($CLAUDE_CONFIG_DIR/.claude.json or
 //                        ~/.claude.json: local scope, then user scope). A
 //                        repo's .mcp.json is never read, and nothing is
-//                        ${VAR}-expanded.
+//                        ${VAR}-expanded. The local-scope entry is the one
+//                        filed under the project folder, else under the
+//                        folder this session was started in, else under the
+//                        main checkout of the git worktree the project
+//                        folder is in: so it is found from a worktree
+//                        somewhere else (readMcpConfig in harness-io.mjs).
 //   LOGBOOK_BOARD        and .logbook/logbook.json (its board only; its server
 //                        is only compared with the key's), through the shared
 //                        board resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
 //   CLAUDE_PROJECT_DIR   the repo (default: the current directory)
+//   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands it runs; it
+//                        says which of the person's config entries is this
+//                        session's (it never names a folder itself)
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -90,6 +98,7 @@ async function main(argv) {
   // runs, so nothing can print the key.
   const mcp = readMcpConfig(dir);
   const server = resolveServer({ envKey, mcp });
+  if (mcp.via && mcp.via !== "folder") say(`the logbook entry is the one filed under ${mcp.via === "session" ? "the folder this session was started in" : "the worktree's main checkout"}`);
   if (server.skip) {
     say(`nothing to load (${server.skip})`);
     return;

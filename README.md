@@ -81,7 +81,7 @@ node "<skill dir>/scripts/run-screenshot.mjs" <run id> <image file> \
 
 It takes a PNG, JPEG, WebP or GIF under 4.5 MB and prints the stored screenshot's id. It uses
 your own Logbook key (`LOGBOOK_API_KEY`, else the `logbook` MCP server in your own Claude Code
-config; `--dir <folder>` names the folder that config entry belongs to), sends it only to that
+config, found from a worktree too; `--dir <folder>` names another folder to look under), sends it only to that
 server and never prints it. A screenshot that does not upload is reported with the server's
 message and never fails a build. A picture taken again on the same run goes up under a new
 name (the server keeps both).
@@ -263,7 +263,10 @@ request.
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
 Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
 own Claude Code config (local or user scope), which the script reads itself and never
-prints. It goes only to that server, or to `https://www.logbk.dev` when there is only
+prints. A local-scope entry is filed under the folder you added it in; from a git worktree
+somewhere else the loader still finds it, under the folder the session was started in, else
+under the worktree's main checkout. Both only choose among entries already in your own
+config. It goes only to that server, or to `https://www.logbk.dev` when there is only
 `LOGBOOK_API_KEY`: never to a server named by a file in the repo. A repo's `.mcp.json` is
 never read, and no `${VAR}` is expanded. The board comes from `LOGBOOK_BOARD`,
 `.logbook/logbook.json` (its board only; if its `server` isn't the key's, nothing loads

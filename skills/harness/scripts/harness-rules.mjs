@@ -190,7 +190,8 @@ function serverEntry(entry) {
  *   user   the top-level mcpServers
  *
  * A repo's .mcp.json (project scope) is never read: a file in the repo never
- * supplies a key or a server. Each scope is { url, key } (either may be null:
+ * supplies a key or a server. `projectDirs` is in order of preference: the
+ * first folder with a `logbook` entry is the local scope. Each scope is { url, key } (either may be null:
  * a stdio server, no header, a `${…}` value), or null when it has no
  * `logbook` entry.
  */
@@ -203,6 +204,38 @@ export function mcpFromConfig({ claudeJson = null, projectDirs = [], name = MCP_
   const us = servers(global);
   const user = us && Object.hasOwn(us, name) ? serverEntry(us[name]) || { url: null, key: null } : null;
   return { local, user };
+}
+
+/**
+ * The folders in the person's own Claude Code config that have a `name`
+ * server filed under them (local scope): the keys of `projects`. The two
+ * lookups below (the session's folder, a worktree's main checkout) only ever
+ * choose among these, so the most a folder on disk can do is pick one of the
+ * person's own entries: a key always travels with the server the person filed
+ * it with.
+ */
+export function serverProjects({ claudeJson = null, name = MCP_NAME }) {
+  const global = parseJsonObject(claudeJson) || {};
+  const projects = isObject(global.projects) ? global.projects : {};
+  return Object.keys(projects).filter((dir) => isObject(projects[dir]) && isObject(projects[dir].mcpServers) && Object.hasOwn(projects[dir].mcpServers, name));
+}
+
+/**
+ * Claude Code's name for a folder under <config dir>/projects/, where it
+ * keeps that folder's session transcripts: every character that is not a
+ * letter or a digit becomes `-`. One way only: a name is never turned back
+ * into a path, a config folder is turned into a name and compared.
+ */
+export const projectDirName = (dir) => String(dir).replace(/[^a-zA-Z0-9]/g, "-");
+
+/** A session id as Claude Code writes it (a UUID), or null: it becomes a file name. */
+export const sessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
+
+/** The path in a linked worktree's `.git` file (`gitdir: <path>`), or null. */
+export function parseGitFile(text) {
+  if (typeof text !== "string") return null;
+  const m = text.match(/^gitdir: ([^\r\n\0]+)\r?\n?$/);
+  return m && m[1].trim() ? m[1].trim() : null;
 }
 
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */

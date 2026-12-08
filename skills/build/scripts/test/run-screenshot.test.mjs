@@ -7,7 +7,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -295,7 +295,7 @@ test("no key: one clear line, and nothing is sent", () =>
     assert.equal(r.stdout, "");
     assert.equal(
       r.stderr,
-      "run-screenshot: not uploaded: no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on.\n",
+      "run-screenshot: not uploaded: no Logbook key was found from this folder, the folder the session was started in or the worktree's main checkout. This session has no key the script can use (--dir <folder> names another folder to look under), so report this line and carry on.\n",
     );
     // It never sends an agent after a key.
     assert.doesNotMatch(r.stderr, /LOGBOOK_API_KEY|\.claude\.json|\bset\b/i);
@@ -324,6 +324,47 @@ test("--dir names the folder whose config holds the server, for a worktree somew
     assert.equal(r.code, 0, r.stderr);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].auth, `Bearer ${KEY}`);
+  }));
+
+test("from a git worktree somewhere else, the key is found without --dir (LOG-321)", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const main = join(sb.root, "main-checkout");
+    const worktree = join(sb.root, "elsewhere", "wt");
+    mkdirSync(main);
+    mkdirSync(join(sb.root, "elsewhere"));
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: main, stdio: "pipe", env: { PATH: process.env.PATH, HOME: main, GIT_CONFIG_NOSYSTEM: "1" } });
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    git("worktree", "add", "-q", worktree, "-b", "work");
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, main);
+    const file = sb.file("empty-state.png");
+    // As an agent's shell runs it: from the worktree, with no CLAUDE_PROJECT_DIR.
+    const from = (cwd, env = {}) =>
+      new Promise((resolve) => {
+        const base = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config };
+        execFile(process.execPath, [SCRIPT, RUN, file], { env: { ...base, ...env }, cwd, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+    let r = await from(worktree);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].auth, `Bearer ${KEY}`);
+    quiet(sb, r);
+
+    // And from a folder that is no worktree of it, through the session's own folder.
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const other = join(sb.root, "other");
+    mkdirSync(other);
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 1, "no session started in a folder with an entry");
+    mkdirSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true });
+    writeFileSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-"), `${session}.jsonl`), "");
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(requests.length, 2);
+    assert.equal(evilRequests.length, 0);
+    quiet(sb, r);
   }));
 
 test("LOGBOOK_API_KEY is the key sent, to the config's server", () =>

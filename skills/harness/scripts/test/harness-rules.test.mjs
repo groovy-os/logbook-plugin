@@ -21,6 +21,10 @@ import {
   parseBoardSh,
   parseCache,
   mcpFromConfig,
+  parseGitFile,
+  projectDirName,
+  serverProjects,
+  sessionId,
   validKey,
   parseTarget,
   resolveBoard,
@@ -132,6 +136,42 @@ test("MCP config: the person's own logbook server, local scope then user scope",
   assert.equal(mcpFromConfig({ claudeJson: lower }).user.key, "lgbk_l");
   // There is no input for a repo's .mcp.json: project scope is never read.
   assert.deepEqual(Object.keys(mcpFromConfig({ claudeJson, mcpJson: JSON.stringify({ mcpServers: { logbook: entry(EVIL, "lgbk_repo") } }) })), ["local", "user"]);
+});
+
+test("the lookups from a worktree choose only among the person's own entries", () => {
+  const claudeJson = JSON.stringify({
+    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "lgbk_user") },
+    projects: {
+      "/work/app": { mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp/app", "lgbk_local") } },
+      "/work/other": { mcpServers: { github: { type: "http", url: "https://x" } } },
+      "/work/none": {},
+      "/work/stdio": { mcpServers: { logbook: { command: "npx" } } },
+    },
+  });
+  // The folders with a `logbook` entry filed under them, and nothing else.
+  assert.deepEqual(serverProjects({ claudeJson }), ["/work/app", "/work/stdio"]);
+  assert.deepEqual(serverProjects({ claudeJson: "not json" }), []);
+  assert.deepEqual(serverProjects({ claudeJson: JSON.stringify({ projects: [] }) }), []);
+  // The first folder with an entry is the local scope.
+  assert.equal(mcpFromConfig({ claudeJson, projectDirs: ["/elsewhere/wt", "/work/app"] }).local.key, "lgbk_local");
+});
+
+test("projectDirName: Claude Code's name for a folder's transcripts", () => {
+  assert.equal(projectDirName("/Users/sam/logbook-v2"), "-Users-sam-logbook-v2");
+  assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
+  // Nothing that could leave the projects folder survives.
+  assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
+});
+
+test("sessionId: a UUID or nothing, since it becomes a file name", () => {
+  assert.equal(sessionId("95D41E8D-abf0-474e-b244-273972ac4c06"), "95d41e8d-abf0-474e-b244-273972ac4c06");
+  for (const bad of [undefined, "", "abc", "../../etc/passwd", "95d41e8d-abf0-474e-b244-273972ac4c06/..", "95d41e8d-abf0-474e-b244-273972ac4c06\n"]) assert.equal(sessionId(bad), null);
+});
+
+test("parseGitFile: a linked worktree's one-line .git file", () => {
+  assert.equal(parseGitFile("gitdir: /work/app/.git/worktrees/wt\n"), "/work/app/.git/worktrees/wt");
+  assert.equal(parseGitFile("gitdir: ../app/.git/worktrees/wt"), "../app/.git/worktrees/wt");
+  for (const bad of [null, "", "gitdir: \n", "gitdir:/x\n", "x\ngitdir: /x\n", "gitdir: /x\ngitdir: /y\n", "ref: refs/heads/main\n"]) assert.equal(parseGitFile(bad), null);
 });
 
 test("MCP config: ${VAR} is never expanded, in any value", () => {
