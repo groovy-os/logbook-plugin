@@ -27,10 +27,10 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_STAGE_KEYS, failureReason, harnessUrl, resolveBoard, resolveServer } from "./harness-rules.mjs";
-import { HARNESS_DIR, RETIRED_FILES, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
+import { AGENT_FILES, HARNESS_DIR, RETIRED_FILES, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
 import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
 
 const USAGE = `usage:
@@ -183,9 +183,10 @@ function linkOnPath(root, rel) {
  * CLAUDE.md that links to AGENTS.md (which is written) stays the link; any
  * other link, or a folder on the way that is one, stops the export.
  */
-function writable(folder, files) {
+function writable(folder, files, retired = []) {
   const real = realpathSync(folder);
-  const paths = new Set(files.map((f) => f.path));
+  // A retired file's pointer is never a link's target: a link to it would make the pointer the file a session loads.
+  const paths = new Set(files.map((f) => f.path).filter((p) => !retired.includes(p)));
   const write = [];
   const links = [];
   for (const f of files) {
@@ -249,6 +250,23 @@ function handWrittenSkills(top, ref) {
 }
 
 /**
+ * Stop before planning when CLAUDE.md or AGENTS.md on `ref` is a link to a
+ * file the export would retire (.claude/CLAUDE.md): the export won't write
+ * through it, the same refusal writable() gives any link whose target it
+ * doesn't write. Checked for a dry run too, so no plan describes CLAUDE.md
+ * as the always-on core when it would not hold it.
+ */
+function refuseLinksToRetired(top, ref) {
+  for (const p of AGENT_FILES) {
+    const entry = tryGit(top, ["ls-tree", ref, "--", p]);
+    if (!entry || !entry.startsWith("120000 ")) continue;
+    const to = tryGit(top, ["cat-file", "-p", `${ref}:${p}`]);
+    if (to === null || to.startsWith("/")) continue; // writable() refuses those
+    if (RETIRED_FILES.includes(posix.normalize(posix.join(posix.dirname(p), to)))) throw new CannotRun(`${p} is a link on the base branch: the export won't write through it`);
+  }
+}
+
+/**
  * The files to retire (RETIRED_FILES) that `ref` holds as the team's own: a
  * regular file without the snapshot notice. A link is never written through,
  * and a pointer an earlier export wrote is left as it is.
@@ -277,7 +295,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
 
   const harness = await readHarness(client);
   const first = planExport({ board, date: day, ...harness });
-  if (first.empty) return { result: { changed: false, empty: true, board, files: [] }, report: first.report };
+  if (first.empty) return { result: { changed: false, empty: true, board, files: [], retired: [] }, report: first.report };
 
   // The tree the export is cut from: origin/<base>, fetched (a dry run doesn't
   // fetch; it uses what is here). Its hand-written skill folders are never
@@ -293,6 +311,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     }
   }
   const ref = from && tryGit(top, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${from}`]) ? `origin/${from}` : "HEAD";
+  refuseLinksToRetired(top, ref);
   const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref), retire: retiredFiles(top, ref) });
   const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags, retired: plan.retired };
 
@@ -317,7 +336,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     const ignored = tryGit(folder, ["check-ignore", "--", ...plan.files.map((f) => f.path)]);
     if (ignored)
       throw new CannotRun(`git ignores ${ignored.split("\n").join(", ")} on ${from}: the export won't force it in (no git add -f). Stop ignoring it first.`);
-    const { write, links } = writable(folder, plan.files);
+    const { write, links } = writable(folder, plan.files, plan.retired);
     const keep = new Set(plan.files.map((f) => f.path));
     const removed = staleFiles(folder, keep);
 

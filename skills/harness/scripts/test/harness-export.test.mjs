@@ -474,6 +474,7 @@ describe("exportHarness (stub board client)", () => {
     const client = stubClient(EMPTY);
     const { result, report } = await exportHarness({ repo, client, board: "pantry", date: DATE });
     assert.equal(result.empty, true);
+    assert.deepEqual(result.retired, [], "the same shape as every other result");
     assert.match(report, /has no harness/);
     assert.deepEqual(state(repo), before);
     assert.deepEqual(client.writes, []);
@@ -617,17 +618,55 @@ describe("exportHarness (stub board client)", () => {
     assert.deepEqual(second.result.retired, []);
   });
 
-  test("a .claude/CLAUDE.md that is a link is not written through, and the export goes on", async () => {
-    const repo = newRepo();
-    mkdirSync(join(repo, ".claude"));
-    symlinkSync("../CLAUDE.md", join(repo, ".claude", "CLAUDE.md"));
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "link");
-    git(repo, "push", "-q", "origin", "main");
-    const { result } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
-    assert.deepEqual(result.retired, []);
-    assert.equal(git(repo, "ls-tree", result.branch, ".claude/CLAUDE.md").split(/\s+/)[0], "120000", "still a link");
-  });
+  // The link layouts around .claude/CLAUDE.md. A root agent file that links to it must keep
+  // the refusal it had before (the export never writes a pointer through to a file a session
+  // loads as CLAUDE.md or AGENTS.md), and the dry run says so too, before anything is planned
+  // as "the always-on core". A .claude/CLAUDE.md that links to a root file is left alone.
+  const OWN = "# Our rules, kept under .claude/\n\n- Be careful.\n";
+  const LINK_LAYOUTS = [
+    ["CLAUDE.md links to .claude/CLAUDE.md", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": ".claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
+    ["CLAUDE.md links to ./.claude/CLAUDE.md", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": "./.claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
+    ["AGENTS.md links to .claude/CLAUDE.md", { ".claude/CLAUDE.md": OWN }, { "AGENTS.md": ".claude/CLAUDE.md" }, "refuse:AGENTS.md"],
+    ["CLAUDE.md links to a pointer in .claude/CLAUDE.md", { ".claude/CLAUDE.md": "POINTER" }, { "CLAUDE.md": ".claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
+    [".claude/CLAUDE.md links to ../CLAUDE.md", {}, { ".claude/CLAUDE.md": "../CLAUDE.md" }, "keep-link"],
+    [".claude/CLAUDE.md links to ../AGENTS.md", {}, { ".claude/CLAUDE.md": "../AGENTS.md" }, "keep-link"],
+    ["CLAUDE.md links to AGENTS.md beside a .claude/CLAUDE.md of the team's", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": "AGENTS.md" }, "pointer"],
+  ];
+
+  for (const [name, files, links, want] of LINK_LAYOUTS) {
+    test(`link layout: ${name}: ${want}`, async () => {
+      const pointer = planExport({ board: "pantry", date: "2026-11-01", ...FIXTURE, retire: [".claude/CLAUDE.md"] }).files.find((f) => f.path === ".claude/CLAUDE.md").text;
+      const repo = newRepo(Object.fromEntries(Object.entries(files).map(([p, t]) => [p, t === "POINTER" ? pointer : t])));
+      for (const [p, to] of Object.entries(links)) {
+        rmSync(join(repo, p), { force: true });
+        mkdirSync(dirname(join(repo, p)), { recursive: true });
+        symlinkSync(to, join(repo, p));
+      }
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "links");
+      git(repo, "push", "-q", "origin", "main");
+      const before = state(repo);
+      if (want.startsWith("refuse:")) {
+        const message = new RegExp(`(^|: )${want.slice(7).replace(".", "\\.")} is a link on the base branch: the export won't write through it$`);
+        await assert.rejects(exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE, dryRun: true }), message, "the dry run refuses too");
+        await assert.rejects(exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE }), message);
+        assert.deepEqual(state(repo), before, "no branch, no worktree, nothing written");
+        assert.equal(git(repo, "show", "origin/main:.claude/CLAUDE.md") + "\n", files[".claude/CLAUDE.md"] === "POINTER" ? pointer : OWN);
+        return;
+      }
+      const { result } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+      if (want === "keep-link") {
+        assert.deepEqual(result.retired, []);
+        assert.equal(git(repo, "ls-tree", result.branch, ".claude/CLAUDE.md").split(/\s+/)[0], "120000", "still a link");
+        assert.equal(git(repo, "cat-file", "-p", `${result.branch}:.claude/CLAUDE.md`), links[".claude/CLAUDE.md"]);
+      } else {
+        assert.deepEqual(result.retired, [".claude/CLAUDE.md"]);
+        assert.deepEqual(result.links, [{ path: "CLAUDE.md", to: "AGENTS.md" }]);
+        assert.ok(git(repo, "show", `${result.branch}:.claude/CLAUDE.md`).startsWith(SNAPSHOT_MARK));
+        assert.match(git(repo, "show", `${result.branch}:AGENTS.md`), /# Harness core: Pantry/);
+      }
+    });
+  }
 
   test("an earlier export's skill folder is rewritten in place", async () => {
     const plan = planExport({ board: "pantry", date: "2026-11-01", ...FIXTURE });

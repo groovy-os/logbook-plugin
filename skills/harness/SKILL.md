@@ -239,12 +239,15 @@ team wrote is retired the same way (LOG-250): replaced, in the same commit, with
 pointer that opens with the notice and says the rules now live in the harness, exported to
 the root CLAUDE.md. It holds no copy of the core, so a session doesn't load it twice
 (`retired` in the result). A pointer an earlier export wrote is left as it is, and a
-`.claude/CLAUDE.md` that is a link is never written through.
+`.claude/CLAUDE.md` that is a link is never written through. When CLAUDE.md or AGENTS.md
+on the base is a link to `.claude/CLAUDE.md`, the export stops (dry run included) with
+"CLAUDE.md is a link on the base branch: the export won't write through it": a pointer
+there would leave sessions with no core.
 
 The snapshot notice is what marks a file as the export's. If you turn an exported file
 back into your own (CLAUDE.md, AGENTS.md, the pointer, a skill), delete its notice line:
-while it is there, the session loader treats CLAUDE.md as the harness core and doesn't
-load the core again, and a later export may rewrite the file.
+a later export may rewrite a file that carries it, and while an exported CLAUDE.md keeps
+its notice and the exported core, the session loader doesn't load the core again.
 
 | File | Holds |
 |---|---|
@@ -295,7 +298,8 @@ from a cached copy.
    skill's name is listed (`skill-renamed`). The person may export anyway.
 4. **Confirm once**: "This replaces CLAUDE.md and AGENTS.md with the `<board>` harness
    version and adds N files, in one pull request. Go ahead?" When `retired` lists
-   `.claude/CLAUDE.md`, say it is replaced with a pointer too. No → stop.
+   `.claude/CLAUDE.md`, say so too: its current text is replaced with a short pointer to
+   CLAUDE.md, not merged into it. No → stop.
 5. **Export.** Run it again without `--dry-run`, with the base branch found the way
    `/logbook:map` does and a message in the repo's commit convention (`docs(harness): …`
    in a conventional-commits repo; the default is `harness: …`). It cuts
@@ -350,7 +354,7 @@ exits `0`:
 | 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
 | no board, or no key | nothing, without a request |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
-| `core`, with a key and a board, and the repo's CLAUDE.md opens with the export's notice for this board (or has an `@AGENTS.md` line and AGENTS.md does) | one line, "Harness core not loaded. This repo's CLAUDE.md is the `<board>` board's harness as exported on <date> …", without a request (that file already holds the core); a stage still loads. An exported AGENTS.md alone, or another board's export, loads the core as usual |
+| `core`, with a key and a board, and proof that the session already has this board's core: the repo's CLAUDE.md (a link followed) holds the export, with this board's notice on line 1, the core's `# Harness core:` heading after it and the export's `# The rest of this harness` heading; or CLAUDE.md really imports AGENTS.md (an `@AGENTS.md` line outside code fences and HTML comments) and AGENTS.md holds it | one line, "Harness core not loaded. This repo's CLAUDE.md is the `<board>` board's harness as exported on <date> …", without a request; a stage still loads. Anything short of that proof (an exported AGENTS.md alone, another board's export, a pointer, a notice over other text, a fenced or commented import) loads the core as usual: twice is the safe side |
 
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.

@@ -32,7 +32,7 @@
 //
 // harness-export.mjs does the I/O (the fetch, the worktree, the commit).
 
-import { CORE_BUDGET, DEFAULT_STAGE_KEYS, SNAPSHOT_MARK, isEmptyHarness, isSnapshot } from "./harness-rules.mjs";
+import { CORE_BUDGET, DEFAULT_STAGE_KEYS, EXPORT_REST_HEADING, SNAPSHOT_MARK, isEmptyHarness, isSnapshot } from "./harness-rules.mjs";
 
 // The words every exported file opens with, and the check for them, live in
 // harness-rules.mjs (the session loader reads them too).
@@ -254,7 +254,8 @@ const docPath = (name) => `${HARNESS_DIR}/docs/${name}.md`;
 const skillPath = (name) => `${SKILLS_DIR}/${name}/SKILL.md`;
 
 function agentFile(ctx) {
-  const lines = [ctx.notice, ctx.core.trimEnd(), "", "---", "", "# The rest of this harness", ""];
+  // The session loader takes EXPORT_REST_HEADING as part of its proof that a file holds the exported core.
+  const lines = [ctx.notice, ctx.core.trimEnd(), "", "---", "", EXPORT_REST_HEADING, ""];
   lines.push(
     "The always-on core is above. The rest of the board's harness was exported with it; read a stage's file when its work starts.",
     "",

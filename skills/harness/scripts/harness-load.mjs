@@ -5,13 +5,13 @@
 //   node harness-load.mjs <stage key>     one stage: plan, build, design, review,
 //                                         or a custom stage's key
 //
-// The core is not loaded when the session already gets it from the repo: the
-// project's CLAUDE.md (or a link to it) is an export of this same board's
-// harness (it opens with the snapshot notice `/logbook:harness export`
-// writes), or CLAUDE.md has an `@AGENTS.md` line and AGENTS.md is that
-// export. One line says so instead, naming the snapshot's date, and nothing
-// is fetched. A stage still loads. Checked once the key and the board are
-// found, so with neither nothing is printed, as before.
+// The core is not loaded only on proof that the session already gets it from
+// the repo: the project's CLAUDE.md (a link followed) holds this board's
+// exported core, or really imports an AGENTS.md that does (exportedAgentFile
+// in harness-rules.mjs says what counts as proof). One line says so instead,
+// naming the snapshot's date, and nothing is fetched. In any case of doubt
+// the core loads: twice is the safe side. A stage still loads. Checked once
+// the key and the board are found, so with neither nothing is printed.
 //
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
