@@ -158,7 +158,7 @@ test("the lookups from a worktree choose only among the person's own entries", (
 });
 
 test("projectDirName: Claude Code's name for a folder's transcripts", () => {
-  assert.equal(projectDirName("/Users/sam/logbook-v2"), "-Users-sam-logbook-v2");
+  assert.equal(projectDirName("/Users/sam/app-v2"), "-Users-sam-app-v2");
   assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
   // Nothing that could leave the projects folder survives.
   assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
@@ -176,6 +176,8 @@ test("transcriptCwd: the first record's own folder, and nothing a record merely 
   // A head that stops mid-line: the cut piece is never read.
   assert.equal(transcriptCwd(owner + first.slice(0, -1)), null);
   assert.equal(transcriptCwd(owner + first.slice(0, 30)), null);
+  // A relative folder is still what the record says: whoever compares it refuses it.
+  assert.equal(transcriptCwd(line({ cwd: "x" })), "x");
   // Not a string, empty, not JSON, not an object, nothing at all.
   for (const bad of [line({ cwd: 7 }), line({ cwd: "" }), line({ cwd: ["/work/app-v2"] }), "cwd: /work/app-v2\n", line(["cwd", "/work/app-v2"]), "", null, undefined]) assert.equal(transcriptCwd(bad), null);
   // A line that is not JSON is passed over, not fatal.
@@ -183,8 +185,8 @@ test("transcriptCwd: the first record's own folder, and nothing a record merely 
 });
 
 test("sessionId: a UUID or nothing, since it becomes a file name", () => {
-  assert.equal(sessionId("95D41E8D-abf0-474e-b244-273972ac4c06"), "95d41e8d-abf0-474e-b244-273972ac4c06");
-  for (const bad of [undefined, "", "abc", "../../etc/passwd", "95d41e8d-abf0-474e-b244-273972ac4c06/..", "95d41e8d-abf0-474e-b244-273972ac4c06\n"]) assert.equal(sessionId(bad), null);
+  assert.equal(sessionId("D27DCA54-b68f-4a45-9e34-99f326feca1a"), "d27dca54-b68f-4a45-9e34-99f326feca1a");
+  for (const bad of [undefined, "", "abc", "../../etc/passwd", "d27dca54-b68f-4a45-9e34-99f326feca1a/..", "d27dca54-b68f-4a45-9e34-99f326feca1a\n"]) assert.equal(sessionId(bad), null);
 });
 
 test("parseGitFile: a linked worktree's one-line .git file", () => {

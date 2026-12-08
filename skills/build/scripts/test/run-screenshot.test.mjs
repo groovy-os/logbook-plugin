@@ -8,7 +8,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -372,11 +372,11 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     quiet(sb, r);
   }));
 
-for (const [shape, twinName] of [["_", "logbook_v2"], [".", "logbook.v2"], ["/", "logbook/v2"]])
+for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2"]])
   test(`a session started in a folder named like a configured one (\`${shape}\`) uploads nothing, from inside it or outside`, () =>
     each(async (sb) => {
       handler = reply(201, stored());
-      const mine = join(sb.root, "logbook-v2");
+      const mine = join(sb.root, "app-v2");
       const twin = join(sb.root, twinName);
       const outside = join(sb.root, "outside");
       for (const d of [mine, twin, outside]) mkdirSync(d, { recursive: true });
@@ -400,6 +400,37 @@ for (const [shape, twinName] of [["_", "logbook_v2"], [".", "logbook.v2"], ["/",
       assert.equal(requests.length, 0, "nothing reached the person's server");
       assert.equal(evilRequests.length, 0);
     }));
+
+test("a session transcript that is a FIFO or a symlink is never opened: the script answers at once and uploads nothing", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const outside = join(sb.root, "outside");
+    mkdirSync(outside);
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY);
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const folder = join(sb.config, "projects", sb.project.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const transcript = join(folder, `${session}.jsonl`);
+    const good = join(sb.root, "real-transcript.jsonl");
+    writeFileSync(good, `${JSON.stringify({ type: "user", cwd: sb.project })}\n`);
+    const file = sb.file("empty-state.png");
+    const from = () =>
+      new Promise((resolve) => {
+        const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+        execFile(process.execPath, [SCRIPT, RUN, file], { env, cwd: outside, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+    for (const make of [() => symlinkSync(good, transcript), () => execFileSync("mkfifo", [transcript])]) {
+      make();
+      const t0 = Date.now();
+      const r = await from();
+      assert.ok(Date.now() - t0 < 5_000, "it came back at once");
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /no Logbook key was found/);
+      quiet(sb, r);
+      rmSync(transcript);
+    }
+    assert.equal(requests.length, 0);
+  }));
 
 test("LOGBOOK_API_KEY is the key sent, to the config's server", () =>
   each(async (sb) => {

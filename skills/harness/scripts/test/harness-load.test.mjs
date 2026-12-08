@@ -518,6 +518,17 @@ test("mainCheckout and sessionFolder: only what git and Claude Code themselves w
   symlinkSync(a, join(sb.root, "alias"));
   startSession(sb, join(sb.root, "alias"), SESSION, null, a);
   assert.equal(sessionFolder([a, join(sb.root, "alias")], sb.config, SESSION), null);
+  // A folder recorded as a relative path is never read against where the script stands.
+  const here = process.cwd();
+  try {
+    process.chdir(dirname(a));
+    startSession(sb, a, SESSION, null, "b");
+    assert.equal(sessionFolder([a], sb.config, SESSION), null, "a relative cwd");
+    startSession(sb, a, SESSION, null, "./b");
+    assert.equal(sessionFolder([a], sb.config, SESSION), null, "a relative cwd");
+  } finally {
+    process.chdir(here);
+  }
   // A transcript that does not say: nothing. Empty, no record with a folder, not JSON,
   // and one whose first folder is further in than the script reads.
   const line = (o) => `${JSON.stringify(o)}\n`;
@@ -533,14 +544,14 @@ test("mainCheckout and sessionFolder: only what git and Claude Code themselves w
 // a name is shared: `app-v2`, `app_v2`, `app.v2` and `app/v2` are one. A
 // hostile repo cloned beside the person's own, under a name like it, must not
 // be taken for it (review round 1 of LOG-321).
-for (const [shape, twinName] of [["_", "logbook_v2"], [".", "logbook.v2"], ["/", "logbook/v2"]]) {
+for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2"]]) {
   test(`a folder named like a configured one (\`${shape}\`) is not that folder: nothing is sent, from inside it or outside`, async (t) => {
     const sb = sandbox();
     t.after(sb.cleanup);
     requests = [];
     evilRequests = [];
     handler = serve(200, CORE);
-    const mine = join(sb.root, "logbook-v2");
+    const mine = join(sb.root, "app-v2");
     const twin = join(sb.root, twinName);
     for (const d of [mine, join(twin, ".logbook"), join(twin, "src"), join(sb.root, "outside")]) mkdirSync(d, { recursive: true });
     assert.equal(projectDirName(twin), projectDirName(mine));
@@ -599,6 +610,48 @@ test("user scope comes before a worktree's main checkout, and after the session'
   requests = [];
   await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION, LOGBOOK_API_KEY: "lgbk_env" });
   assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/local/stages/build", "Bearer lgbk_env"]);
+});
+
+test("a transcript that is not a regular file (a FIFO, a symlink) is never opened: prompt, and nothing sent", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, BUILD);
+  const outside = join(sb.root, "outside");
+  mkdirSync(outside);
+  fileEntries(sb, { [sb.project]: [`${origin}/api/mcp/logbook`, KEY] });
+  const folder = join(sb.config, "projects", projectDirName(sb.project));
+  const transcript = join(folder, `${SESSION}.jsonl`);
+  const env = { CLAUDE_CODE_SESSION_ID: SESSION, LOGBOOK_BOARD: "logbook" };
+
+  // A good transcript somewhere else, and a symlink to it where Claude Code's would be.
+  startSession(sb, sb.project);
+  const real = join(sb.root, "real-transcript.jsonl");
+  writeFileSync(real, readFileSync(transcript));
+  rmSync(transcript);
+  symlinkSync(real, transcript);
+  assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "a symlink");
+  let r = await loadFrom(sb, outside, "build", env);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /nothing to load \(no-key\)/);
+
+  // A FIFO nobody writes to: opening it would wait for ever.
+  rmSync(transcript);
+  execFileSync("mkfifo", [transcript]);
+  const t0 = Date.now();
+  assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "a FIFO");
+  r = await loadFrom(sb, outside, "build", env);
+  assert.ok(Date.now() - t0 < 5_000, `it came back at once (${Date.now() - t0} ms)`);
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /nothing to load \(no-key\)/);
+  assert.equal(requests.length, 0);
+
+  // The regular file again: found.
+  rmSync(transcript);
+  startSession(sb, sb.project);
+  r = await loadFrom(sb, outside, "build", env);
+  assert.equal(r.stdout, BUILD, r.stderr);
 });
 
 // The review's three reproduced leaks: a file in the repo must never decide

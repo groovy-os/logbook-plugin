@@ -25,7 +25,7 @@
 import { execFile } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FETCH_TIMEOUT_MS,
@@ -125,10 +125,15 @@ export function mainCheckout(dir) {
 /** How much of a transcript is read to find where its session started. */
 const TRANSCRIPT_HEAD_BYTES = 256 * 1024;
 
-/** The first `bytes` of a file as text, or null. */
+/**
+ * The first `bytes` of a regular file as text, or null. Anything else is not
+ * opened: opening a FIFO would wait for ever, and a symlink is not the file
+ * Claude Code wrote.
+ */
 function readHead(file, bytes) {
   let fd = null;
   try {
+    if (!lstatSync(file).isFile()) return null;
     fd = openSync(file, "r");
     const buf = Buffer.alloc(bytes);
     return buf.toString("utf8", 0, readSync(fd, buf, 0, bytes, 0));
@@ -156,7 +161,8 @@ function readHead(file, bytes) {
  * the person's config folder, where no repo can write, and Claude Code writes
  * that record with the folder it was started in. Only the head of the file is
  * read, for that one field, and nothing of it is kept or printed. No such
- * record, or a file that cannot be read: null. Two candidates that share a
+ * record, a folder that is not an absolute path, or a transcript that is not
+ * a regular file (a symlink, a FIFO) or cannot be read: null. Two candidates that share a
  * name, or are one folder under two paths, answer null too.
  */
 export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_CODE_SESSION_ID) {
@@ -166,7 +172,8 @@ export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_COD
     // Two configured folders with one name: neither, whatever the transcript says.
     if (all.some((other) => other !== dir && projectDirName(other) === projectDirName(dir))) return false;
     const started = transcriptCwd(readHead(join(configDir, "projects", projectDirName(dir), `${session}.jsonl`), TRANSCRIPT_HEAD_BYTES));
-    if (!started) return false;
+    // Claude Code records an absolute path; a relative one would be read against this script's own folder.
+    if (!started || !isAbsolute(started)) return false;
     if (started === dir) return true;
     const realStarted = real(started);
     return Boolean(realStarted) && realStarted === real(dir);
