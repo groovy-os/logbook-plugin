@@ -22,13 +22,47 @@ The orchestrator normally hands these to you. If you're running standalone, reso
 
 If you can't detect a test command and none is configured, say so and ask rather than inventing one.
 
+## Reporting into the run
+
+**Only when this session lists `report_run`.** The tool counts when the session lists it among its tools, loaded or deferred by name: a deferred tool's schema is not loaded until you fetch it (with ToolSearch), so fetch it first, then use it. It is absent only when it is listed nowhere. Then the server has no runs yet: skip this section and every `→ report_run` line below, build exactly as this skill says, and mention runs nowhere (not in the PR body, the completion note or your report). Read the tool list; never test by calling it.
+
+A run is the live record of the work on a claimed log: what a person reads in Flight Deck when they come back to a long session, instead of the scrollback. `report_run(ref, …)` writes into it as you go. Only `ref` is required, and each call sends just what is new.
+
+- **The run.** A claim's reply carries `run: {id, status, main_log}`. A reply with no `run` key is still a claim: the first `report_run` on the log opens its run. In a fused cluster, logs claimed one `pull_item` at a time each have their own run, and logs claimed in one `pull_items` call share one. Either way, send the steps on the first log's `ref` only, and everything else (summary, criteria, risks, touches, `pr`, state) on each log's own `ref`.
+- **Steps.** A step is a notable event: the fixed points below, each subagent you launch, with what it is for, and anything else a reviewer would want to know. It is never one per edit, command or file read (a run stores 500 steps; later ones are only counted).
+
+  | When | `kind` | `key` | `text` says |
+  |---|---|---|---|
+  | The log is claimed (step 1) | `claimed` | `<ref>:claimed` | what you are about to build |
+  | The branch is cut and linked (step 2) | `branch` | `<ref>:branch:<branch>` | the branch and its base |
+  | A task is ticked (step 3) | `task_done` | `<ref>:task_done:<the task's place in the checklist>` | the task, and what settled it |
+  | A test run ends (steps 5 and 6) | `tests` | `<ref>:tests:<time>` | the command and its result, failures included |
+  | You launch a subagent | `subagent` | `<ref>:subagent:<time>` | the kind of agent and the job you gave it |
+  | The pull request opens (step 7) | `pr_opened` | `<ref>:pr_opened` | its number and title |
+  | Anything else worth knowing | `note` | `<ref>:note:<short id>` | a deviation from the brief, a check left to CI, a follow-up log filed, what you are stuck on |
+
+  **Every step carries a `key`**, shaped `<ref>:<kind>:<short id>`, so a call sent twice is stored once. A key names one event and is never used for another: the server keeps the first step under a key and drops a later one, saying so only in the reply's `reported.steps.duplicate`. So `<time>` is the UTC time to the second (`1208T013308Z`), never a count, which starts again after a compaction or a second dispatch on the same run. A `duplicate` on a step you had not sent before means its key was already used: send it again under a new key. `text` is one line of at most 300 characters. A test run is a run of the scoped tests, the full suite or the pre-flight; running one failing test again while you fix it is not a new step. Several steps can go in one call (give each its own `at`, an ISO 8601 time with a zone) when a call per step would slow the work.
+- **When the pull request opens** (step 7), one call carries the `pr_opened` step, `pr` (the URL), `state: "ready_for_review"`, and:
+  - `summary`: what was done, for someone coming back. Plain sentences, at most 280 characters.
+  - `criteria`: one entry per task on the log, `{task: "<the task's title>", state, evidence}`. `met` with a line of evidence (the test, the file and line, the command's result); `not_met` with what is missing; `disputed` when the criterion itself is wrong or the brief lists it under "Tasks that no longer apply", with why. `evidence` is at most 2,000 characters.
+- **Just before the completion note** (step 9): its **Risks / follow-ups** go as `risks`, one string per risk (at most 50, of 500 characters each), and its **Files** as `touches`, one path per string (at most 500, of 300 characters each). Send them before `add_note`, so the note can say if they did not land. Each replaces the stored list, so send the whole list (`[]` when there are none).
+- **State.** `working` from the claim. `waiting_on_person` every time you stop for a person: a question only they can answer, a decision the brief or the UX spec leaves to them, `status=stuck`. Send it with a step `note` saying what you are waiting for. `working` again when you resume. `ready_for_review` once the pull request is open.
+- **On another board:** pass `board` when `list_boards`' `accepts_board` lists `report_run`. When it doesn't, make no run report; add one entry under **Writes not made** with the summary, each criterion's state and evidence, and the risks (not the steps).
+- **A failed `report_run` never fails the build.** A refusal (`no_open_run`, `in_another_run`, `validation_failed`, `not_found`, `conflict`) writes nothing. On `validation_failed`, fix what the message names and send it once more. On anything else (another refusal, an error, a timeout), try once more at most (the keys make that safe), then carry on with the build: never set `status=stuck`, hold the pull request or stop for it. Say once, in a last line of the completion note, which reports did not land and why (in a one-line note of its own if the completion note is already written).
+
 ## Checklist (create a TodoWrite todo per step)
 
 1. **Pull & claim.** `pull_item("LOG-NNN", board, claim: true)` — one call returns the problem, description, task checklist, notes, and links with live PR state, and assigns you + sets in_progress. If the item is thin (no real build brief), **stop and flesh it out first** with `logbook:add` — do not build from a one-liner. If the payload carries an `overview`, that is the short read for people, derived from the description: build from the description, always — and if it says `overview_stale: true`, do not lean on the overview for anything.
 
+   → report_run: step `claimed`, with `state: "working"`.
+
    **🛑 UX gate for surface items.** If the item renders a user-facing surface (page/tab/panel/drawer/flow — usually carrying a front-end/UI label), it MUST have a `ux-spec.md` document attached before you build (the `pull_item` payload lists it in the `documents` array). If it's missing, **stop and invoke `logbook:ux` first** to spec the surface (job, states, hierarchy, affordances, copy) and attach it — *then* build to that spec. When it's present, **`get_document(number, "ux-spec.md")` to read the spec body** (the `documents` array is metadata only — no content), and build the UI to satisfy its **depth bar** + the depth tasks, not just the endpoints. Building a surface-shaped item without a UX spec is how thin v0s ship; don't. (A fix with no visual surface can carry a one-line `N/A` `ux-spec.md`, which satisfies the gate.)
 
+   → report_run: if you stop in this step to ask a person something, `state: "waiting_on_person"` with a step `note` saying what you asked.
+
 2. **Branch off the base branch.** Attach the branch immediately: `update_item add_links [{kind:"branch", value:"<branch-name>"}]`. If you're in a fresh worktree, run whatever bootstrap the repo's contributor guide specifies (env files, an isolated test database, dependency install) before building.
+
+   → report_run: step `branch`, once the branch is linked.
 
    **🛑 Worktree guard (non-negotiable — a real run corrupted a shared checkout exactly this way).** If you are working in a git worktree, **never edit the canonical checkout**. Establish your root once and resolve every path against it:
 
@@ -40,6 +74,8 @@ If you can't detect a test command and none is configured, say so and ask rather
 
 3. **Build it, test-first.** Write the failing test, then the code. Honor the item's Test plan and any security/isolation section as written. Work the task checklist down with `complete_task(number, "<task substring>")` *as each piece lands* — not batched at the end (that's what keeps the board's progress bars honest). Discover a missing step → `add_task`. **Skip any task the brief lists under "Tasks that no longer apply"** (a log rewritten by `logbook:ideate` keeps old tasks the board cannot delete): never build it and never tick it off; it was not done. Say in the PR body which ones you skipped.
 
+   → report_run: a step `task_done` for each task, as you tick it. Each subagent you launch along the way is a step `subagent`.
+
 4. **Honor the gates** (these are what reviews bounce on — get them right the first time):
 
    - **The repo's own rules first.** Whatever `CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md` mandates — architecture boundaries, naming, error handling, commit hygiene — is a gate. Read it before writing code, not after the review bounces.
@@ -50,6 +86,8 @@ If you can't detect a test command and none is configured, say so and ask rather
 
 5. **Test — tiered, scoped.** Inner loop: run only the tests for the module/package you touched (the scoped form of the resolved test command). **Carve-out:** if you touched shared foundation code that everything imports, or wrote a migration, run the full suite even in the inner loop.
 
+   → report_run: a step `tests` for each run, with the command and its result.
+
    **Build-stage budget (~60 min wall-clock) + the test-execution escape hatch.** Don't let one item eat an unattended session. If you're approaching ~60 minutes on a single build, stop and triage *what* is slow — and treat the two causes completely differently:
 
    - **The test RUN is the bottleneck** (the runner hangs, deadlocks, or simply can't finish in budget — a full-suite carve-out, a database truncate deadlock, an async concurrency artifact, a zombie service holding a port). This is a **tooling** problem, not a code-correctness one. Do **not** keep grinding and do **not** block the item. Instead: run the smallest subset that proves your change (your new tests + the directly-touched code); if even that won't complete cleanly, **`add_note` on the item stating "full suite must run in CI — local run was [hung/deadlocked/over-budget]"**, call it out in the PR body and completion note, and **proceed to push + PR**. CI runs the full suite as the authoritative gate — that's its job. A slow local run must never hold up a PR.
@@ -57,13 +95,19 @@ If you can't detect a test command and none is configured, say so and ask rather
 
    The line between these is "would this fail in CI too?" A hung or slow local harness won't (CI has a clean runner); a real bug will. Lean on CI for the former; respect the block for the latter.
 
+   → report_run: when you set `status=stuck`, `state: "waiting_on_person"` with a step `note` saying what blocks you.
+
 6. **CI pre-flight before pushing.** Run the repo's format → lint → type-check → test chain, in that order, failing fast — the same commands CI runs, resolved in Step 0. If it passes locally, CI passes. Use the *exact* tools CI uses (a different formatter with different defaults will churn the diff and still fail the gate).
 
    **Format, lint, and type-check are fast and non-negotiable — they MUST pass locally before you push.** Only the *test* step may degrade to CI under the escape hatch above; the lint/type checks never do.
 
+   → report_run: a step `tests` for the pre-flight, with each command and its result.
+
 7. **Push & PR.** Push with an explicit refspec — `git push -u origin refs/heads/<branch>:refs/heads/<branch>` — so a worktree that tracks the base branch can't push *to* the base branch. Open the PR **targeting the resolved base branch**.
 
    **Cite the harness rules.** Only when the build stage printed rules (Step 0): the PR body has a **Harness rules** line naming, by number, each rule you applied (`Applied: #3, #12`) and any you could not meet, with why (`Not met: #9 — …`). No harness, no line.
+
+   → report_run: once the pull request is open, one call with the step `pr_opened`, `pr`, the `summary`, every criterion, and `state: "ready_for_review"`.
 
 8. **Wire the PR back.** `update_item add_links [{kind:"pr", value:"<pr-url>"}]`.
 
@@ -93,6 +137,8 @@ If you can't detect a test command and none is configured, say so and ask rather
 
    The "Problem solved" line is the load-bearing one. A note that lists files but never restates the problem fails the principle — the next person can't tell whether the change actually solved what it set out to. If you can't crisply state the problem the change solved, that's a signal the build drifted from the spec.
 
+   → report_run: before `add_note`, send the note's **Risks / follow-ups** as `risks` and its **Files** as `touches`.
+
 ## Delegate, don't duplicate
 
 - TDD red/green discipline, systematic debugging, worktree isolation, and evidence-before-claiming-done are generic engineering skills. If the `superpowers` plugin (or an equivalent) is installed, delegate to its `test-driven-development`, `systematic-debugging`, `using-git-worktrees`, and `verification-before-completion` skills rather than re-deriving them here.
@@ -101,8 +147,10 @@ If you can't detect a test command and none is configured, say so and ask rather
 
 ## Writes you own
 
-You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, and `status=stuck`. Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
+You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, `status=stuck`, and `report_run` (when this session lists it). Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
 
 ## Handoff
 
 When the build is up and the PR is open, the next stage is review (`logbook:review`, dispatched as a **fresh subagent that did not write this code**). If you're running standalone (not under `logbook:loop`), dispatch that reviewer yourself — do not review your own diff. If you're blocked, `status=stuck` + `add_note` explaining what's blocking; notes notify assignees and are the handoff channel.
+
+→ report_run: blocked means `state: "waiting_on_person"`, with a step `note` saying what blocks you.

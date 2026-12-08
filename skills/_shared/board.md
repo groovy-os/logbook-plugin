@@ -121,6 +121,10 @@ Instead:
 | What closed recently | `list_backlog(board, status: "done", include_done: true, updated_since: …)`, then `pull_item(board, …)` per log for resolutions and PRs, instead of `recap` |
 | Anything else: a note, a link, a status or resolution, a task, a document, a link between logs, history | Skip the call. List each write you couldn't make (the ref and the exact text) in your report, under **Writes not made**, and in the PR body when there is one, so a person can apply it. |
 
+`report_run` (the run report `logbook:build` makes, on servers that have it) follows the same
+rule: pass `board` when `accepts_board` lists it. When it doesn't, skip the call and list what
+it would have said under **Writes not made**.
+
 `pull_item`'s `documents` array says whether a `ux-spec.md` is attached, but only
 `get_document` reads it. If a step needs a read you can't make, say so and stop that step;
 don't build without it. The lasting fix is to connect to the board's own URL
