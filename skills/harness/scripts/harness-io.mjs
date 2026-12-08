@@ -12,8 +12,10 @@
 //     harness-rules.mjs);
 //   - from a worktree away from the folder the server was added in, the
 //     local-scope entry is still found: the one filed under the folder the
-//     session was started in, else under the worktree's main checkout (see
-//     readMcpConfig). Both only choose among the person's own entries;
+//     session was started in (which the session's own transcript must
+//     confirm), else, with no user-scope entry, under the worktree's main
+//     checkout (see readMcpConfig). Both only choose among the person's own
+//     entries;
 //   - a repo file supplies only a board, through the shared board resolver;
 //   - a request carrying the key follows a redirect only to the same host,
 //     and no error text that could quote a header is ever passed on.
@@ -21,7 +23,7 @@
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +37,7 @@ import {
   sameLogbookHost,
   serverProjects,
   sessionId,
+  transcriptCwd,
 } from "./harness-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -119,19 +122,55 @@ export function mainCheckout(dir) {
   return null;
 }
 
+/** How much of a transcript is read to find where its session started. */
+const TRANSCRIPT_HEAD_BYTES = 256 * 1024;
+
+/** The first `bytes` of a file as text, or null. */
+function readHead(file, bytes) {
+  let fd = null;
+  try {
+    fd = openSync(file, "r");
+    const buf = Buffer.alloc(bytes);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, bytes, 0));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
+}
+
 /**
  * Which of `candidates` (folders from the person's own config) this Claude
  * Code session was started in, or null. Claude Code gives a command it runs
  * the session's id (CLAUDE_CODE_SESSION_ID) and keeps the session's
  * transcript at <config dir>/projects/<the start folder's name>/<id>.jsonl.
- * So a candidate whose name holds that file is where the session started.
- * Only the file's existence is asked: a transcript is never opened. Two
- * candidates that both match (their names can collide) answer null.
+ *
+ * The name only says where to look: other folders share it (projectDirName),
+ * so a session started in a folder that merely has a configured folder's name
+ * is filed in the same place. What says where the session started is the
+ * transcript itself: the folder its first record names (transcriptCwd) must
+ * BE the candidate, the same path or the same real path. The transcript is in
+ * the person's config folder, where no repo can write, and Claude Code writes
+ * that record with the folder it was started in. Only the head of the file is
+ * read, for that one field, and nothing of it is kept or printed. No such
+ * record, or a file that cannot be read: null. Two candidates that share a
+ * name, or are one folder under two paths, answer null too.
  */
 export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_CODE_SESSION_ID) {
   const session = sessionId(id);
   if (!session) return null;
-  const hits = candidates.filter((dir) => existsSync(join(configDir, "projects", projectDirName(dir), `${session}.jsonl`)));
+  const hits = candidates.filter((dir, _, all) => {
+    // Two configured folders with one name: neither, whatever the transcript says.
+    if (all.some((other) => other !== dir && projectDirName(other) === projectDirName(dir))) return false;
+    const started = transcriptCwd(readHead(join(configDir, "projects", projectDirName(dir), `${session}.jsonl`), TRANSCRIPT_HEAD_BYTES));
+    if (!started) return false;
+    if (started === dir) return true;
+    const realStarted = real(started);
+    return Boolean(realStarted) && realStarted === real(dir);
+  });
   return hits.length === 1 ? hits[0] : null;
 }
 
@@ -140,35 +179,44 @@ export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_COD
  * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
  * does for Claude Code.
  *
- * The local-scope entry is the one filed under, in this order:
+ * The entry is, in this order:
  *
- *   1. `dir` itself;
- *   2. the folder this Claude Code session was started in (sessionFolder);
- *   3. the main checkout, when `dir` is in a linked git worktree (mainCheckout).
+ *   1. local scope, filed under `dir` itself;
+ *   2. local scope, filed under the folder this Claude Code session was
+ *      started in (sessionFolder);
+ *   3. user scope;
+ *   4. local scope, filed under the main checkout, when `dir` is in a linked
+ *      git worktree (mainCheckout).
  *
- * 2 and 3 are for an agent working in a worktree away from the folder the
- * person added the server in. Both only choose among the folders the person's
- * own config already has a `logbook` entry for; no file in a repo names a
- * server or a key, and whichever entry is chosen, its key goes to its own
- * server. `via` says which one answered ("folder", "session", "worktree"), or
- * is null.
+ * 2 and 4 are for an agent working in a worktree away from the folder the
+ * person added the server in. The order is Claude Code's own: in a session,
+ * the start folder's local entry shadows the user-scope one, so 1 to 3 give
+ * the server the session's own `logbook` tools talk to. 4 comes last because
+ * it is a guess about the session (a worktree of a repository the person
+ * uses with Logbook), so it never displaces an entry the session really has.
+ *
+ * 2 and 4 only choose among the folders the person's own config already has
+ * a `logbook` entry for; no file in a repo names a server or a key, and
+ * whichever entry is chosen, its key goes to its own server. LOGBOOK_API_KEY,
+ * when set, is sent to the server of the entry found this way (resolveServer),
+ * so from a worktree it goes to the session's server too, not to the hosted
+ * default. `via` says which local entry answered ("folder", "session",
+ * "worktree"), or is null.
  */
 export function readMcpConfig(dir) {
   const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
   const claudeJson = readText(join(configDir, ".claude.json"));
   const filed = serverProjects({ claudeJson });
   const own = [dir, real(dir)].filter((d, i, all) => d && all.indexOf(d) === i);
-  let via = own.some((d) => filed.includes(d)) ? "folder" : null;
-  const dirs = [...own];
-  if (!via && filed.length) {
-    const started = sessionFolder(filed, configDir);
-    const main = started ? null : mainCheckout(dir);
-    const ofMain = main ? filed.filter((d) => d === main || real(d) === main) : [];
-    if (started) dirs.push(started);
-    else if (ofMain.length) dirs.push(ofMain[0]);
-    via = started ? "session" : ofMain.length ? "worktree" : null;
-  }
-  return { ...mcpFromConfig({ claudeJson, projectDirs: dirs }), via };
+  const inFolder = mcpFromConfig({ claudeJson, projectDirs: own });
+  if (inFolder.local || !filed.length) return { ...inFolder, via: inFolder.local ? "folder" : null };
+  const started = sessionFolder(filed, configDir);
+  if (started) return { ...mcpFromConfig({ claudeJson, projectDirs: [started] }), via: "session" };
+  if (inFolder.user) return { ...inFolder, via: null };
+  const main = mainCheckout(dir);
+  const ofMain = main ? filed.filter((d) => d === main || real(d) === main) : [];
+  if (ofMain.length) return { ...mcpFromConfig({ claudeJson, projectDirs: [ofMain[0]] }), via: "worktree" };
+  return { ...inFolder, via: null };
 }
 
 /** The shared board resolver's answer for `dir`, checked against `serverUrl`. */

@@ -264,9 +264,11 @@ The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) wi
 Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
 own Claude Code config (local or user scope), which the script reads itself and never
 prints. A local-scope entry is filed under the folder you added it in; from a git worktree
-somewhere else the loader still finds it, under the folder the session was started in, else
-under the worktree's main checkout. Both only choose among entries already in your own
-config. It goes only to that server, or to `https://www.logbk.dev` when there is only
+somewhere else the loader still finds it: under the folder the session was started in (read
+from the session's own transcript in your Claude Code config folder, never guessed from a
+folder's name), then your user-scope entry, then the entry under the worktree's main
+checkout. These only choose among entries already in your own config, and `LOGBOOK_API_KEY`,
+when set, goes to the server of the entry found this way. It goes only to that server, or to `https://www.logbk.dev` when there is only
 `LOGBOOK_API_KEY`: never to a server named by a file in the repo. A repo's `.mcp.json` is
 never read, and no `${VAR}` is expanded. The board comes from `LOGBOOK_BOARD`,
 `.logbook/logbook.json` (its board only; if its `server` isn't the key's, nothing loads

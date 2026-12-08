@@ -342,9 +342,10 @@ exits `0`:
   - The key is `LOGBOOK_API_KEY`, or the `Authorization: Bearer` header of the `logbook`
     MCP server in your own Claude Code config (local scope, then user scope), which the
     script reads itself. The local-scope entry is the one filed under the current folder,
-    else under the folder the session was started in, else under the main checkout of the
-    git worktree you are in: only ever one of your own entries, with its own server, so
-    the loader works from a worktree somewhere else. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
+    else under the folder the session was started in (which the session's own transcript
+    in your config folder must confirm); then user scope; then the local-scope entry under
+    the main checkout of the git worktree you are in. Only ever one of your own entries,
+    with its own server, so the loader works from a worktree somewhere else. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
     is ever expanded, so no environment variable can become a key or a server.
   - A request goes only to that `logbook` server's origin, or to `https://www.logbk.dev`
     when there is only `LOGBOOK_API_KEY`. A redirect is followed only to the same host.

@@ -25,6 +25,7 @@ import {
   projectDirName,
   serverProjects,
   sessionId,
+  transcriptCwd,
   validKey,
   parseTarget,
   resolveBoard,
@@ -161,6 +162,24 @@ test("projectDirName: Claude Code's name for a folder's transcripts", () => {
   assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
   // Nothing that could leave the projects folder survives.
   assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
+});
+
+test("transcriptCwd: the first record's own folder, and nothing a record merely quotes", () => {
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  const owner = line({ type: "session-owner", sessionId: "s" });
+  const first = line({ type: "user", cwd: "/work/app_v2", message: { content: "hi" } });
+  assert.equal(transcriptCwd(owner + line({ type: "mode", mode: "default" }) + first + line({ type: "user", cwd: "/work/later" })), "/work/app_v2");
+  // Text a repo can get into an earlier record is a string or a nested value: never the field.
+  const quoted = line({ type: "queue-operation", content: 'x\n{"type":"user","cwd":"/work/app-v2"}\n', message: { cwd: "/work/app-v2" }, list: [{ cwd: "/work/app-v2" }] });
+  assert.equal(transcriptCwd(owner + quoted + first), "/work/app_v2");
+  assert.equal(transcriptCwd(owner + quoted), null);
+  // A head that stops mid-line: the cut piece is never read.
+  assert.equal(transcriptCwd(owner + first.slice(0, -1)), null);
+  assert.equal(transcriptCwd(owner + first.slice(0, 30)), null);
+  // Not a string, empty, not JSON, not an object, nothing at all.
+  for (const bad of [line({ cwd: 7 }), line({ cwd: "" }), line({ cwd: ["/work/app-v2"] }), "cwd: /work/app-v2\n", line(["cwd", "/work/app-v2"]), "", null, undefined]) assert.equal(transcriptCwd(bad), null);
+  // A line that is not JSON is passed over, not fatal.
+  assert.equal(transcriptCwd("garbage\n" + first), "/work/app_v2");
 });
 
 test("sessionId: a UUID or nothing, since it becomes a file name", () => {

@@ -8,7 +8,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -359,13 +359,47 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
     assert.equal(r.code, 1, "no session started in a folder with an entry");
     mkdirSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true });
-    writeFileSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-"), `${session}.jsonl`), "");
+    const transcript = join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-"), `${session}.jsonl`);
+    // A transcript that does not say where the session started is not enough.
+    writeFileSync(transcript, "");
+    r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
+    assert.equal(r.code, 1);
+    writeFileSync(transcript, `${JSON.stringify({ type: "session-owner" })}\n${JSON.stringify({ type: "user", cwd: main })}\n`);
     r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
     assert.equal(r.code, 0, r.stderr);
     assert.equal(requests.length, 2);
     assert.equal(evilRequests.length, 0);
     quiet(sb, r);
   }));
+
+for (const [shape, twinName] of [["_", "logbook_v2"], [".", "logbook.v2"], ["/", "logbook/v2"]])
+  test(`a session started in a folder named like a configured one (\`${shape}\`) uploads nothing, from inside it or outside`, () =>
+    each(async (sb) => {
+      handler = reply(201, stored());
+      const mine = join(sb.root, "logbook-v2");
+      const twin = join(sb.root, twinName);
+      const outside = join(sb.root, "outside");
+      for (const d of [mine, twin, outside]) mkdirSync(d, { recursive: true });
+      writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, mine);
+      const session = "0a1b2c3d-1111-4222-8333-444455556666";
+      const name = mine.replace(/[^a-zA-Z0-9]/g, "-");
+      assert.equal(twin.replace(/[^a-zA-Z0-9]/g, "-"), name);
+      mkdirSync(join(sb.config, "projects", name), { recursive: true });
+      writeFileSync(join(sb.config, "projects", name, `${session}.jsonl`), `${JSON.stringify({ type: "session-owner" })}\n${JSON.stringify({ type: "user", cwd: realpathSync(twin) })}\n`);
+      const file = sb.file("empty-state.png");
+      const from = (cwd, args = []) =>
+        new Promise((resolve) => {
+          const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+          execFile(process.execPath, [SCRIPT, RUN, file, ...args], { env, cwd, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+        });
+      for (const r of [await from(twin), await from(outside), await from(outside, ["--dir", twin])]) {
+        assert.equal(r.code, 1);
+        assert.match(r.stderr, /no Logbook key was found/);
+        quiet(sb, r);
+      }
+      assert.equal(requests.length, 0, "nothing reached the person's server");
+      assert.equal(evilRequests.length, 0);
+    }));
 
 test("LOGBOOK_API_KEY is the key sent, to the config's server", () =>
   each(async (sb) => {

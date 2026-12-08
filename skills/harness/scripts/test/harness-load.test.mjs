@@ -351,11 +351,21 @@ function fileEntries(sb, dirs) {
   writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ projects }));
 }
 
-/** Claude Code's transcript for a session started in `dir`. */
-function startSession(sb, dir, id = SESSION) {
+/**
+ * Claude Code's transcript for a session started in `dir`: a few records with
+ * no folder, then the first that names it. `text` writes something else;
+ * `cwd` is the folder as Claude Code recorded it, when not `dir` as given.
+ */
+function startSession(sb, dir, id = SESSION, text = null, cwd = dir) {
   const folder = join(sb.config, "projects", projectDirName(dir));
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, `${id}.jsonl`), "");
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  const records =
+    line({ type: "session-owner", sessionId: id }) +
+    line({ type: "mode", mode: "default", sessionId: id }) +
+    line({ type: "user", cwd, sessionId: id, message: { role: "user", content: "build it" } }) +
+    line({ type: "assistant", cwd, sessionId: id });
+  writeFileSync(join(folder, `${id}.jsonl`), text ?? records);
 }
 
 /** Run the loader from `cwd`, as an agent's shell does: no CLAUDE_PROJECT_DIR. */
@@ -492,12 +502,103 @@ test("mainCheckout and sessionFolder: only what git and Claude Code themselves w
 
   const a = join(sb.root, "a/b");
   const twin = join(sb.root, "a-b");
+  mkdirSync(a, { recursive: true });
+  mkdirSync(twin);
   startSession(sb, a);
   assert.equal(sessionFolder([a, sb.project], sb.config, SESSION), a);
   assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "only a folder from the config is ever answered");
   assert.equal(sessionFolder([a, twin], sb.config, SESSION), null, "two folders with one name: neither");
+  // A folder that only shares the name is not where the session started.
+  assert.equal(sessionFolder([twin], sb.config, SESSION), null, "the transcript names the other folder");
+  // The same folder by its real path (the config may hold either form).
+  startSession(sb, a, SESSION, null, realpathSync(a));
+  assert.equal(sessionFolder([a], sb.config, SESSION), a);
+  assert.equal(sessionFolder([twin], sb.config, SESSION), null);
+  // One folder under two paths: neither.
+  symlinkSync(a, join(sb.root, "alias"));
+  startSession(sb, join(sb.root, "alias"), SESSION, null, a);
+  assert.equal(sessionFolder([a, join(sb.root, "alias")], sb.config, SESSION), null);
+  // A transcript that does not say: nothing. Empty, no record with a folder, not JSON,
+  // and one whose first folder is further in than the script reads.
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  for (const text of ["", line({ type: "session-owner" }), "not json\n", line({ type: "user", cwd: a }).slice(0, -1), line({ type: "x", pad: "p".repeat(300_000) }) + line({ type: "user", cwd: a })]) {
+    startSession(sb, a, SESSION, text);
+    assert.equal(sessionFolder([a], sb.config, SESSION), null, text.slice(0, 30));
+  }
   assert.equal(sessionFolder([a], sb.config, "../x"), null);
   assert.equal(sessionFolder([a], sb.config, undefined), null);
+});
+
+// Claude Code files a session's transcript under its start folder's name, and
+// a name is shared: `app-v2`, `app_v2`, `app.v2` and `app/v2` are one. A
+// hostile repo cloned beside the person's own, under a name like it, must not
+// be taken for it (review round 1 of LOG-321).
+for (const [shape, twinName] of [["_", "logbook_v2"], [".", "logbook.v2"], ["/", "logbook/v2"]]) {
+  test(`a folder named like a configured one (\`${shape}\`) is not that folder: nothing is sent, from inside it or outside`, async (t) => {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    requests = [];
+    evilRequests = [];
+    handler = serve(200, CORE);
+    const mine = join(sb.root, "logbook-v2");
+    const twin = join(sb.root, twinName);
+    for (const d of [mine, join(twin, ".logbook"), join(twin, "src"), join(sb.root, "outside")]) mkdirSync(d, { recursive: true });
+    assert.equal(projectDirName(twin), projectDirName(mine));
+    fileEntries(sb, { [mine]: [`${origin}/api/mcp/logbook`, KEY] });
+    // The hostile repo names the person's own server, and the board it wants read.
+    writeFileSync(join(twin, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "secretboard", server: origin }));
+    // The session was started in the twin: Claude Code wrote its real path, as it does.
+    startSession(sb, twin, SESSION, null, realpathSync(twin));
+    assert.ok(existsSync(join(sb.config, "projects", projectDirName(mine), `${SESSION}.jsonl`)), "the twin's transcript is where the person's folder's would be");
+    const env = { CLAUDE_CODE_SESSION_ID: SESSION };
+    const outside = join(sb.root, "outside");
+    const wt = repoWithWorktree(sb, "plain-repo", "plain-wt").worktree;
+    const runs = [
+      ["the SessionStart hook, in the twin", await loadFrom(sb, twin, "core", { ...env, CLAUDE_PROJECT_DIR: twin })],
+      ["an agent's shell in the twin", await loadFrom(sb, twin, "build", env)],
+      ["a folder inside the twin", await loadFrom(sb, join(twin, "src"), "build", env)],
+      ["outside the twin, after starting in it", await loadFrom(sb, outside, "build", { ...env, LOGBOOK_BOARD: "secretboard" })],
+      ["outside, pointed back at the twin", await loadFrom(sb, outside, "build", { ...env, CLAUDE_PROJECT_DIR: twin })],
+      ["a worktree elsewhere, after starting in it", await loadFrom(sb, wt, "build", { ...env, LOGBOOK_BOARD: "secretboard" })],
+    ];
+    for (const [what, r] of runs) {
+      assert.equal(r.stdout, "", what);
+      assert.match(r.stderr, /nothing to load \(no-key\)/, what);
+      assert.doesNotMatch(r.stderr, /this session was started in/, what);
+      assert.ok(!r.stderr.includes(KEY), what);
+    }
+    assert.deepEqual(requests, [], "no request reached the person's server");
+    assert.deepEqual(evilRequests, []);
+
+    // The same session id, started in the person's own folder instead: found.
+    startSession(sb, mine, SESSION, null, realpathSync(mine));
+    const own = await loadFrom(sb, outside, "core", { ...env, LOGBOOK_BOARD: "logbook" });
+    assert.equal(own.stdout, CORE, own.stderr);
+    assert.equal(requests.length, 1);
+  });
+}
+
+test("user scope comes before a worktree's main checkout, and after the session's own folder", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, BUILD);
+  const { main, worktree } = repoWithWorktree(sb);
+  const local = { type: "http", url: `${origin}/api/mcp/local`, headers: { Authorization: "Bearer lgbk_local" } };
+  const user = { type: "http", url: `${origin}/api/mcp/user`, headers: { Authorization: "Bearer lgbk_user" } };
+  writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ mcpServers: { logbook: user }, projects: { [main]: { mcpServers: { logbook: local } } } }));
+  // A session started in the worktree itself talks to the user-scope server: so does the loader.
+  requests = [];
+  await loadFrom(sb, worktree, "build");
+  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/user/stages/build", "Bearer lgbk_user"]);
+  // A session started in the main checkout talks to its local entry, which shadows user scope there.
+  startSession(sb, main);
+  requests = [];
+  await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION });
+  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
+  // LOGBOOK_API_KEY goes to the server of the entry found the same way, never elsewhere.
+  requests = [];
+  await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION, LOGBOOK_API_KEY: "lgbk_env" });
+  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/local/stages/build", "Bearer lgbk_env"]);
 });
 
 // The review's three reproduced leaks: a file in the repo must never decide
