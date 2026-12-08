@@ -338,30 +338,58 @@ export function mismatchNote(fileServer, origin) {
  */
 export const SNAPSHOT_MARK = "> **Harness snapshot.**";
 
-/** The repo's agent files the loader checks for an export, in this order. */
-export const EXPORTED_AGENT_FILES = ["CLAUDE.md", "AGENTS.md"];
-
 /** Does this text carry the snapshot notice near its top (a SKILL.md: after its frontmatter)? */
 export function isSnapshot(text) {
   if (typeof text !== "string") return false;
   return text.split("\n").slice(0, 12).some((l) => l.startsWith(SNAPSHOT_MARK));
 }
 
-/**
- * Which of the repo's CLAUDE.md and AGENTS.md is an export of the harness
- * (it opens with the snapshot notice), or null. Given `{ name: text }`, a
- * file that isn't there as null. An exported file already holds the core,
- * so the loader doesn't load it a second time (owner's decision, LOG-250).
- */
-export function exportedAgentFile(files = {}) {
-  return EXPORTED_AGENT_FILES.find((name) => isSnapshot(files[name])) || null;
+const NOTICE_RE = /^> \*\*Harness snapshot\.\*\* Exported from the `([^`\n]+)` board's Logbook harness on (\d{4}-\d{2}-\d{2})\./;
+
+/** The board and the date a snapshot's notice names: { board, date }, or null when it names none. */
+export function snapshotInfo(text) {
+  if (!isSnapshot(text)) return null;
+  for (const line of text.split("\n").slice(0, 12)) {
+    const m = line.match(NOTICE_RE);
+    if (m) return { board: m[1].toLowerCase(), date: m[2] };
+  }
+  return null;
 }
 
-/** The one line printed in place of the core when the repo's `name` is an export. */
-export function exportedCoreNote(name) {
+// A line that is only an import of AGENTS.md, the way Claude Code reads `@path`.
+const IMPORTS_AGENTS_RE = /^[ \t]*@(?:\.\/)?AGENTS\.md[ \t]*$/m;
+
+/**
+ * Is the core a session gets from the repo's own files already this board's
+ * export? Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (a file that
+ * isn't there as null; a link read through) and the session's board, returns
+ * { name, board, date } for the exported file the session loads, or null.
+ *
+ * Claude Code reads CLAUDE.md, not AGENTS.md. So it counts when CLAUDE.md is
+ * the export (or a link to it), or when CLAUDE.md has an `@AGENTS.md` line
+ * and AGENTS.md is the export; never AGENTS.md on its own. And only an
+ * export of this board: another board's, a notice naming no board, or no
+ * board at all is null. Null means the core loads as before (twice is the
+ * safe side). The owner's decision, LOG-250.
+ */
+export function exportedAgentFile(files = {}, board = null) {
+  if (typeof board !== "string" || !board) return null;
+  const claude = files["CLAUDE.md"];
+  if (typeof claude !== "string") return null;
+  const candidates = [["CLAUDE.md", claude]];
+  if (IMPORTS_AGENTS_RE.test(claude)) candidates.push(["AGENTS.md", files["AGENTS.md"]]);
+  for (const [name, text] of candidates) {
+    const info = snapshotInfo(text);
+    if (info && info.board === board.toLowerCase()) return { name, ...info };
+  }
+  return null;
+}
+
+/** The one line printed in place of the core when the session's agent file is this board's export. */
+export function exportedCoreNote({ name, board, date }) {
   return (
-    `> **Harness core not loaded.** This repo's ${name} is an export of the board's harness and already holds the core, ` +
-    `so it is not loaded a second time; each stage's rules still load from Logbook.\n`
+    `> **Harness core not loaded.** This repo's ${name} is the \`${board}\` board's harness as exported on ${date}, ` +
+    `and it already holds the core as it was then, so the core is not loaded a second time; each stage's rules still load from Logbook.\n`
   );
 }
 

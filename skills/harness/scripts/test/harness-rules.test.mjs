@@ -22,6 +22,7 @@ import {
   isEmptyHarness,
   isSnapshot,
   originOf,
+  snapshotInfo,
   parseBoardSh,
   parseCache,
   mcpFromConfig,
@@ -388,28 +389,58 @@ test("decide: the core is clamped, a stage file is not", () => {
   assert.equal(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: stage }, now: NOW }).print, stage);
 });
 
-test("exportedAgentFile: CLAUDE.md or AGENTS.md that opens with the export's notice; anything else is not", () => {
-  const notice = `${SNAPSHOT_MARK} Exported from the \`logbook\` board's Logbook harness on 2026-12-06. It will not update itself.\n`;
-  const exported = `${notice}\n# Harness core: Logbook\n\n## Never touch .logbook/logbook.json\n`;
-  assert.equal(exportedAgentFile({ "CLAUDE.md": exported, "AGENTS.md": exported }), "CLAUDE.md");
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exported }), "AGENTS.md");
-  assert.equal(exportedAgentFile({ "CLAUDE.md": exported, "AGENTS.md": null }), "CLAUDE.md");
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": "# Agents\n" }), null);
-  assert.equal(exportedAgentFile({}), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": null, "AGENTS.md": undefined }), null);
+test("exportedAgentFile: only the file the session loads, and only an export of this board", () => {
+  const notice = (board = "logbook", date = "2026-12-06") =>
+    `${SNAPSHOT_MARK} Exported from the \`${board}\` board's Logbook harness on ${date}. It will not update itself.\n`;
+  const exported = (board, date) => `${notice(board, date)}\n# Harness core: Logbook\n\n## Never touch .logbook/logbook.json\n`;
+  const hit = (name, board = "logbook", date = "2026-12-06") => ({ name, board, date });
+
+  // CLAUDE.md itself is the export (a link to the exported file reads the same).
+  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": exported(), "AGENTS.md": exported() }, "logbook"), hit("CLAUDE.md"));
+  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": exported(), "AGENTS.md": null }, "logbook"), hit("CLAUDE.md"));
+  // CLAUDE.md imports AGENTS.md, and AGENTS.md is the export.
+  for (const line of ["@AGENTS.md", "@./AGENTS.md", "  @AGENTS.md  "]) {
+    assert.deepEqual(exportedAgentFile({ "CLAUDE.md": `# Ours\n\n${line}\n`, "AGENTS.md": exported() }, "logbook"), hit("AGENTS.md"), line);
+  }
+  // Claude Code doesn't read AGENTS.md on its own: an exported AGENTS.md beside a CLAUDE.md
+  // that doesn't import it, or with no CLAUDE.md at all, leaves the session without the core.
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exported() }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Ours\n\nSee @AGENTS.md for more.\n", "AGENTS.md": exported() }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": null, "AGENTS.md": exported() }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": "# Agents\n" }, "logbook"), null);
+  // Another board's export, a notice with no readable board, or no board: not this session's core.
+  assert.equal(exportedAgentFile({ "CLAUDE.md": exported("groovy-v2") }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": exported("groovy-v2") }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": `${SNAPSHOT_MARK} Exported by hand.\n\n# Rules\n` }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": exported() }, null), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": exported() }), null);
+  // The board compares as a slug: the notice's case doesn't matter.
+  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": exported("Logbook") }, "logbook"), hit("CLAUDE.md"));
+  // No files, or nothing that is an export.
+  assert.equal(exportedAgentFile({}, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": "# Agents\n" }, "logbook"), null);
   // The notice counts only near the top, at the start of a line: a file that quotes it lower down is the team's own.
-  assert.equal(exportedAgentFile({ "CLAUDE.md": `# Our rules\n${"- a rule\n".repeat(20)}${notice}` }), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": `See the marker: ${notice}` }), null);
-  assert.ok(isSnapshot(exported));
+  assert.equal(exportedAgentFile({ "CLAUDE.md": `# Our rules\n${"- a rule\n".repeat(20)}${notice()}` }, "logbook"), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": `See the marker: ${notice()}` }, "logbook"), null);
+  assert.ok(isSnapshot(exported()));
   assert.ok(!isSnapshot(null));
 });
 
-test("exportedCoreNote: one line naming the file, saying the core is not loaded twice", () => {
+test("snapshotInfo: the board and the date from the notice, else null", () => {
+  assert.deepEqual(snapshotInfo(`${SNAPSHOT_MARK} Exported from the \`pantry\` board's Logbook harness on 2026-11-01. It will…\n`), { board: "pantry", date: "2026-11-01" });
+  assert.equal(snapshotInfo(`${SNAPSHOT_MARK} Exported by hand.\n`), null);
+  assert.equal(snapshotInfo("# Rules\n"), null);
+  assert.equal(snapshotInfo(null), null);
+});
+
+test("exportedCoreNote: one line naming the file, the board and the snapshot's date", () => {
   for (const name of ["CLAUDE.md", "AGENTS.md"]) {
-    const note = exportedCoreNote(name);
+    const note = exportedCoreNote({ name, board: "logbook", date: "2026-12-06" });
     assert.equal(note.split("\n").length, 2, "one line");
     assert.ok(note.endsWith("\n"));
     assert.ok(note.includes(name));
+    assert.ok(note.includes("`logbook`"));
+    assert.ok(note.includes("2026-12-06"), "a stale snapshot shows its date");
     assert.match(note, /^> \*\*Harness core not loaded\.\*\* /);
   }
 });

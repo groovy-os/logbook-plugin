@@ -20,7 +20,9 @@
 //   .logbook/harness/stages/<key>.md     each stage that has entries
 //   .logbook/harness/docs/<name>.md      each guiding doc
 //   .claude/skills/<name>/SKILL.md       each skill
-//   .claude/CLAUDE.md                    removed when the base holds it:
+//   .claude/CLAUDE.md                    when the base holds one of the team's
+//                                        own: replaced with a short pointer
+//                                        (the notice, no copy of the core),
 //                                        retired with CLAUDE.md (LOG-250)
 //
 // Every file opens with the snapshot notice (a SKILL.md opens with the
@@ -43,10 +45,11 @@ export const SKILLS_DIR = ".claude/skills";
 /** The agent files the core replaces. */
 export const AGENT_FILES = ["CLAUDE.md", "AGENTS.md"];
 /**
- * The agent files an export retires without writing the core into them: it
- * removes them, so a session doesn't load the old rules next to the harness
- * version (owner's decision, LOG-250: retiring CLAUDE.md retires
- * `.claude/CLAUDE.md` the same way).
+ * The agent files an export retires the way it retires CLAUDE.md, by
+ * replacing them (owner's decision, LOG-250), but with a short pointer
+ * rather than the core: a second copy would load the core twice. Only a file
+ * the team wrote is replaced; a pointer an earlier export wrote stays as it
+ * is.
  */
 export const RETIRED_FILES = [".claude/CLAUDE.md"];
 
@@ -233,6 +236,15 @@ function skillFile(entry, ctx) {
   return `${front}\n${ctx.notice}\n# ${entry.title}\n\n${cite(entry)}\n\n${body.trim()}\n`;
 }
 
+/** What replaces a retired agent file: the notice and where the rules are now. No copy of the core. */
+function pointerFile(ctx) {
+  return (
+    `${ctx.notice}\n# Agent rules\n\n` +
+    `This repo's agent rules now live in the \`${ctx.board}\` board's Logbook harness, exported to the root \`CLAUDE.md\` and \`AGENTS.md\`. ` +
+    "This file holds no copy of them, so a session doesn't load them twice.\n"
+  );
+}
+
 function docFile(entry, ctx) {
   return `${ctx.notice}\n# ${entry.title}\n\n${cite(entry)}\n\n${entry.body.trim()}\n`;
 }
@@ -297,7 +309,8 @@ function readmeFile(ctx, files) {
  *   core    { markdown, headers }   the core file and its response headers
  *   stages  { <key>: { markdown } } each default stage's file
  *   takenSkills  skill folder names the team wrote by hand (any case)
- *   retire  which of RETIRED_FILES the base holds; listed as `retired`
+ *   retire  which of RETIRED_FILES the base holds as the team's own file;
+ *           each is replaced with a pointer and listed as `retired`
  *
  * Returns { empty, board, name, files: [{ path, text, what }], stages, docs,
  * skills, flags, retired, report }. `empty` (the board has no harness: no entry in
@@ -379,8 +392,11 @@ export function planExport({ board, date, core, stages = {}, takenSkills = [], r
   for (const s of live) files.push({ path: stagePath(s.key), text: `${notice}\n${s.markdown.trimEnd()}\n`, what: `The \`${s.key}\` stage` });
   for (const d of docs) files.push({ path: docPath(d.name), text: docFile(d, ctx), what: `Guiding doc #${d.number}: ${d.title}` });
   for (const s of skills) files.push({ path: skillPath(s.name), text: skillFile(s, ctx), what: `Skill #${s.number}: ${s.title}` });
+  const retired = RETIRED_FILES.filter((p) => retire.includes(p));
+  for (const path of retired) files.push({ path, text: pointerFile(ctx), what: "Retired with CLAUDE.md: a pointer to it, no copy of the core" });
   const readme = { path: `${HARNESS_DIR}/README.md`, what: "This file" };
-  readme.text = readmeFile(ctx, [readme, ...files]);
+  // A retired file's pointer is written once; the README doesn't list it, so a later export that leaves the pointer alone writes the same README.
+  readme.text = readmeFile(ctx, [readme, ...files.filter((f) => !retired.includes(f.path))]);
   files.splice(2, 0, readme);
 
   const result = {
@@ -392,7 +408,7 @@ export function planExport({ board, date, core, stages = {}, takenSkills = [], r
     docs: docs.map((d) => ({ number: d.number, title: d.title, path: docPath(d.name) })),
     skills: skills.map((s) => ({ number: s.number, title: s.title, name: s.name, path: skillPath(s.name), ...(s.clash ? { clash: s.clash } : {}) })),
     flags,
-    retired: RETIRED_FILES.filter((p) => retire.includes(p)),
+    retired,
   };
   result.report = renderExportReport(result);
   return result;
@@ -413,7 +429,7 @@ export function renderExportReport(plan) {
     ...plan.files.map((f) => `| \`${f.path}\` | ${f.what} | ${f.text.length.toLocaleString("en-US")} |`),
     "",
     "CLAUDE.md and AGENTS.md are replaced by the harness version, not merged into.",
-    ...(plan.retired || []).map((p) => `\`${p}\` is removed: it is retired with CLAUDE.md, whose harness version replaces it.`),
+    ...(plan.retired || []).map((p) => `\`${p}\` is replaced with a pointer to CLAUDE.md: it is retired with CLAUDE.md, and holds no copy of the core.`),
   ];
   if (plan.flags.length) lines.push("", "**Needs attention**", "", ...flagLines(plan.flags));
   return lines.join("\n");

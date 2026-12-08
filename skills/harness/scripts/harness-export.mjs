@@ -15,8 +15,8 @@
 // taken) from origin/<base> with --no-track into a sibling worktree, writes
 // only its own files (CLAUDE.md, AGENTS.md, .logbook/harness/**,
 // .claude/skills/<name>/SKILL.md), removes the ones an earlier export wrote
-// that this one doesn't, removes .claude/CLAUDE.md (retired with CLAUDE.md),
-// and commits only those paths. It never touches the
+// that this one doesn't, replaces a .claude/CLAUDE.md the team wrote with a
+// pointer (retired with CLAUDE.md), and commits only those paths. It never touches the
 // person's checkout, never pushes, never uses `git add -f`, and never
 // reuses, resets or removes a branch or worktree it didn't just make.
 //
@@ -248,9 +248,17 @@ function handWrittenSkills(top, ref) {
   return taken.sort();
 }
 
-/** The files to retire (RETIRED_FILES) that `ref` holds, as files git tracks. */
+/**
+ * The files to retire (RETIRED_FILES) that `ref` holds as the team's own: a
+ * regular file without the snapshot notice. A link is never written through,
+ * and a pointer an earlier export wrote is left as it is.
+ */
 function retiredFiles(top, ref) {
-  return RETIRED_FILES.filter((p) => tryGit(top, ["cat-file", "-e", `${ref}:${p}`]) !== null);
+  return RETIRED_FILES.filter((p) => {
+    const entry = tryGit(top, ["ls-tree", ref, "--", p]);
+    if (!entry || !/^100(644|755) blob /.test(entry)) return false;
+    return !isSnapshot(tryGit(top, ["show", `${ref}:${p}`]));
+  });
 }
 
 function cleanup(top, folder, branch) {
@@ -318,10 +326,9 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       writeFileSync(join(folder, f.path), f.text);
     }
     if (removed.length) git(folder, ["rm", "--quiet", "--", ...removed]);
-    // .claude/CLAUDE.md is retired with CLAUDE.md: removed, not rewritten.
-    const retired = plan.retired.filter((p) => tryGit(folder, ["ls-files", "--error-unmatch", "--", p]) !== null);
-    if (retired.length) git(folder, ["rm", "--quiet", "--", ...retired]);
-    const paths = [...write.map((f) => f.path), ...removed, ...retired];
+    // .claude/CLAUDE.md, retired with CLAUDE.md, is one of the files written: a pointer.
+    const retired = plan.retired.filter((p) => write.some((f) => f.path === p));
+    const paths = [...write.map((f) => f.path), ...removed];
     git(folder, ["add", "--", ...write.map((f) => f.path)]);
     if (!tryGit(folder, ["status", "--porcelain", "--", ...paths])) {
       cleanup(top, folder, branch);

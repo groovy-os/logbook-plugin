@@ -5,10 +5,13 @@
 //   node harness-load.mjs <stage key>     one stage: plan, build, design, review,
 //                                         or a custom stage's key
 //
-// The core is not loaded when the repo's CLAUDE.md or AGENTS.md is an export
-// of the harness (it opens with the snapshot notice `/logbook:harness export`
-// writes): that file already holds the core, so one line says so instead,
-// and nothing is fetched. A stage still loads.
+// The core is not loaded when the session already gets it from the repo: the
+// project's CLAUDE.md (or a link to it) is an export of this same board's
+// harness (it opens with the snapshot notice `/logbook:harness export`
+// writes), or CLAUDE.md has an `@AGENTS.md` line and AGENTS.md is that
+// export. One line says so instead, naming the snapshot's date, and nothing
+// is fetched. A stage still loads. Checked once the key and the board are
+// found, so with neither nothing is printed, as before.
 //
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
@@ -60,7 +63,6 @@ import {
   TOTAL_BUDGET_MS,
   cachePath,
   conditionalHeader,
-  EXPORTED_AGENT_FILES,
   decide,
   exportedAgentFile,
   exportedCoreNote,
@@ -86,8 +88,8 @@ function readCache(file) {
   }
 }
 
-/** How much of an agent file is read to look for the snapshot notice: it sits in the first lines. */
-const HEAD_BYTES = 4096;
+/** How much of an agent file is read: enough for the notice at its top and an `@AGENTS.md` line further down. */
+const HEAD_BYTES = 64 * 1024;
 
 /**
  * The first HEAD_BYTES of `dir/name` as text, or null. Only a regular file
@@ -129,16 +131,6 @@ async function main(argv) {
   }
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 
-  // An exported CLAUDE.md / AGENTS.md already holds the core: don't load it twice.
-  if (target.kind === "core") {
-    const exported = exportedAgentFile(Object.fromEntries(EXPORTED_AGENT_FILES.map((name) => [name, readHead(dir, name)])));
-    if (exported) {
-      say(`the core is not fetched: ${exported} is an export of the harness`);
-      process.stdout.write(exportedCoreNote(exported));
-      return;
-    }
-  }
-
   const envKey = process.env.LOGBOOK_API_KEY || "";
 
   // Where, with which key. Reading the config is a file read: no command
@@ -161,6 +153,16 @@ async function main(argv) {
     return;
   }
   const where = { ...server, board: found.board };
+
+  // The session's CLAUDE.md already holds this board's core (an export): don't load it twice.
+  if (target.kind === "core") {
+    const exported = exportedAgentFile({ "CLAUDE.md": readHead(dir, "CLAUDE.md"), "AGENTS.md": readHead(dir, "AGENTS.md") }, where.board);
+    if (exported) {
+      say(`the core is not fetched: ${exported.name} is an export of this board's harness`);
+      process.stdout.write(exportedCoreNote(exported));
+      return;
+    }
+  }
 
   const file = join(homedir(), ...cachePath(where.origin, where.board, target));
   const cache = readCache(file);

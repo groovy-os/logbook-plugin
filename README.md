@@ -234,7 +234,8 @@ retired as easily as added. `/logbook:harness` starts one:
 - `/logbook:harness export` writes a **snapshot** of the board's harness into the repo as
   one pull request (branch `harness/export-<date>`, in its own worktree), so the harness
   is never locked in: the core replaces CLAUDE.md and AGENTS.md (a `.claude/CLAUDE.md` is
-  retired with them: removed), stages and guiding docs go under `.logbook/harness/`, and
+  retired with them: replaced with a pointer to CLAUDE.md that holds no copy of the core),
+  stages and guiding docs go under `.logbook/harness/`, and
   skills under `.claude/skills/<name>/SKILL.md`. Every file
   opens with a notice that it is a snapshot and will not update itself. It only reads the
   board (GETs, with the same key and server rules as the session loader), flags a core
@@ -247,10 +248,12 @@ script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`
 **Sessions load it over HTTP, not MCP.** The plugin ships a SessionStart hook
 (`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
 on resume, after `/clear` and after compaction, so the board's always-on core (at most
-8,000 characters) is in context from the first message. When the repo's CLAUDE.md or
-AGENTS.md is an export of the harness, it already holds the core, so the hook doesn't load
-it a second time: one line says so, and nothing is fetched. Each stage loads when its work
-starts:
+8,000 characters) is in context from the first message. When the session already gets
+this board's core from the repo (its CLAUDE.md is an export of this board's harness, or
+imports an exported AGENTS.md with an `@AGENTS.md` line), the hook doesn't load it a
+second time: one line says so, with the snapshot's date, and nothing is fetched. An
+exported AGENTS.md on its own, or another board's export, doesn't count. Each stage loads
+when its work starts:
 
 | Stage | Loaded by |
 |---|---|
