@@ -65,6 +65,25 @@ characters, each acceptance criterion as met, not met or disputed with its evide
 risks and the files touched. Flight Deck shows the run beside the terminal. On a server
 without the tool the build is exactly as before, and a report that fails never fails a build.
 
+**Screenshots.** For a UI log (one with the board's front-end label or a `ux-spec.md`),
+`logbook:build` takes a screenshot of each state the spec designs once its checks pass, using
+whatever the session already has (a browser tool, the repo's end-to-end driver, the app's own
+snapshot command), and attaches them to the log's run, so you can click through them in
+Flight Deck instead of running the branch. It installs nothing: states it cannot capture are
+named in the run's risks. Each picture is uploaded by a small script, which any agent can
+also run by hand with a run id (`run.id` from the claim's reply):
+
+```bash
+node skills/build/scripts/run-screenshot.mjs <run id> <image file> \
+  --caption "The board with no logs" --criterion "An empty board says how to file the first log"
+```
+
+It takes a PNG, JPEG, WebP or GIF under 4.5 MB and prints the stored screenshot's id. It uses
+your own Logbook key (`LOGBOOK_API_KEY`, else the `logbook` MCP server in your own Claude Code
+config; `--dir <folder>` names the folder that config entry belongs to), sends it only to that
+server and never prints it. A screenshot that does not upload is reported with the server's
+message and never fails a build.
+
 ---
 
 ## How the loop works
