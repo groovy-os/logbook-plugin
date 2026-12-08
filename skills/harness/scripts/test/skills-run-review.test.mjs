@@ -136,7 +136,9 @@ test("at the fix-round cap: waiting_on_person, with a note saying why as the new
   assert.equal(r.state, "`waiting_on_person`");
   const text = section(loop, RUN);
   assert.match(text, /At the cap the run is `waiting_on_person`: that round's `review` step is sent as for any CHANGES REQUESTED, but with `state: "waiting_on_person"` in place of `working`/);
-  assert.match(text, /the `note` step goes in the same call after it with a later `at`, so the recurring objection is the run's newest step/);
+  assert.match(text, /the `note` step goes last in the same call's `steps`: steps are stored in the order sent, so the recurring objection is the run's newest step/);
+  // The only time format the section gives is the key's, which the server refuses as `at`.
+  assert.doesNotMatch(text, /`at`/);
 });
 
 test("each reviewer dispatched is a subagent step, keyed by the time", () => {
@@ -154,16 +156,16 @@ test("the loop names report_run where each thing happens", () => {
   const changes = verdicts.indexOf("**CHANGES REQUESTED**");
   const ready = verdicts.indexOf("**READY FOR HUMAN REVIEW**");
   assert.ok(changes >= 0 && ready > changes);
-  assert.match(verdicts.slice(changes, ready), /→ report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "working"`\./);
+  assert.match(verdicts.slice(changes, ready), /→ report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "working"`\. When this verdict puts the unit at the cap \(step 4\), send nothing here: step 4's call carries all of it\./);
   assert.match(verdicts.slice(ready), /→ report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "ready_for_review"`\./);
-  assert.match(step(4), /→ report_run: `state: "waiting_on_person"`, with a step `note` last saying the recurring objection\./);
+  assert.match(step(4), /→ report_run: one call with the round's step `review`, each criterion the reviewer named, the risks, a step `note` last saying the recurring objection, and `state: "waiting_on_person"`\./);
   assert.match(section(loop, "Step 4 — Summary"), /→ report_run: name each report that did not land, and why\./);
 });
 
 test("a criterion the reviewer fails is not_met with its line; one it verifies is met", () => {
   const text = section(loop, RUN);
   assert.match(text, /Each Must fix that names an acceptance criterion: `\{task: "<the criterion, as the reviewer returned it>", state: "not_met", evidence: "<the reviewer's line>"\}`/);
-  assert.match(text, /Each criterion the reviewer returns as verified: `\{task, state: "met", evidence: "<the reviewer's line>"\}`, which is how a criterion an earlier round set to `not_met` goes back to `met`/);
+  assert.match(text, /Each criterion the reviewer returns as verified: `\{task, state: "met", evidence: "Review round <n>: <the reviewer's line>"\}`, which is how a criterion an earlier round set to `not_met` goes back to `met`; the opening words say the evidence is the reviewer's, since it replaces the builder's/);
   assert.match(text, /`evidence` is at most 2,000 characters/);
   assert.match(text, /`matched: false` matched no task on the log: send that finding as a risk instead/);
 });
@@ -173,7 +175,12 @@ test("Should consider items, and Must fix items that name no criterion, go as ri
   assert.match(text, /each Should consider item and each Must fix that names no criterion, one string each, opening `Review: ` and cut to 500 characters/);
   // `risks` replaces the list: the builder's must survive, an earlier round's must not.
   assert.match(text, /`risks` replaces the stored list, and the builder's own risks are in it, so send the whole list/);
-  assert.match(text, /without the entries that open `Review: ` \(an earlier round's\), then this round's/);
+  // The stored list is read from the log's own run, just before the write.
+  assert.match(text, /built from the log's own run just before the write: call `report_run` with that log's `ref` alone \(it reads the run and reports nothing\), take the `risks` in the reply, drop the entries that open `Review: ` \(an earlier round's\), then add this round's/);
+  assert.match(text, /In a fused cluster, read and send for each log on its own `ref`: one log's stored list is never sent to another\./);
+  assert.match(text, /Never build on a list from an earlier reply/);
+  assert.doesNotMatch(text, /the reply to this round's `subagent` step/);
+  assert.match(text, /If the read did not land for a log, leave `risks` out of that log's call/);
   assert.match(text, /At most 50; the builder's come first\./);
   assert.match(text, /never send a list that would drop the builder's/);
 });
@@ -199,7 +206,7 @@ test("a failed report_run never fails or holds the loop", () => {
 
 test("the reviewer returns its verdict in a fixed block the orchestrator can report from", () => {
   const text = section(review, "The PR comment format", true, "Verdict rules\n");
-  assert.match(flat(text), /Return the same verdict line to whoever dispatched you; the orchestrator routes on it\. Under it, return this block, so the orchestrator can record the round without reading the PR comment again:/);
+  assert.match(flat(text), /Return the same verdict line to whoever dispatched you; the orchestrator routes on it\. Only when `logbook:loop` dispatched you \(an orchestrator handed you the round number\), return this block under it, so the orchestrator can record the round without reading the PR comment again\. A person who asked for the review directly gets the verdict as before, and no block:/);
   const block = text.slice(text.lastIndexOf("```\nVERDICT:"));
   for (const line of [
     "VERDICT: CHANGES REQUESTED   (or: READY FOR HUMAN REVIEW)",

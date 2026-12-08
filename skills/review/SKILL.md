@@ -58,7 +58,7 @@ Post exactly one comment per review round (`gh pr comment <num> --body ...`). Le
 
 The **Harness rules** section appears only when the review stage printed rules; with no harness, leave it out and the comment is exactly as before. Name every rule by its number, applied or broken, so the team can see which rules pull their weight.
 
-Return the same verdict line to whoever dispatched you; the orchestrator routes on it. Under it, return this block, so the orchestrator can record the round without reading the PR comment again:
+Return the same verdict line to whoever dispatched you; the orchestrator routes on it. Only when `logbook:loop` dispatched you (an orchestrator handed you the round number), return this block under it, so the orchestrator can record the round without reading the PR comment again. A person who asked for the review directly gets the verdict as before, and no block:
 
 ```
 VERDICT: CHANGES REQUESTED   (or: READY FOR HUMAN REVIEW)
