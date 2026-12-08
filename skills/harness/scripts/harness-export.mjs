@@ -15,7 +15,8 @@
 // taken) from origin/<base> with --no-track into a sibling worktree, writes
 // only its own files (CLAUDE.md, AGENTS.md, .logbook/harness/**,
 // .claude/skills/<name>/SKILL.md), removes the ones an earlier export wrote
-// that this one doesn't, and commits only those paths. It never touches the
+// that this one doesn't, removes .claude/CLAUDE.md (retired with CLAUDE.md),
+// and commits only those paths. It never touches the
 // person's checkout, never pushes, never uses `git add -f`, and never
 // reuses, resets or removes a branch or worktree it didn't just make.
 //
@@ -29,7 +30,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_STAGE_KEYS, failureReason, harnessUrl, resolveBoard, resolveServer } from "./harness-rules.mjs";
-import { AGENT_FILES, HARNESS_DIR, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
+import { HARNESS_DIR, RETIRED_FILES, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
 import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
 
 const USAGE = `usage:
@@ -247,6 +248,11 @@ function handWrittenSkills(top, ref) {
   return taken.sort();
 }
 
+/** The files to retire (RETIRED_FILES) that `ref` holds, as files git tracks. */
+function retiredFiles(top, ref) {
+  return RETIRED_FILES.filter((p) => tryGit(top, ["cat-file", "-e", `${ref}:${p}`]) !== null);
+}
+
 function cleanup(top, folder, branch) {
   tryGit(top, ["worktree", "remove", "--force", folder]);
   tryGit(top, ["branch", "-D", branch]);
@@ -279,8 +285,8 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     }
   }
   const ref = from && tryGit(top, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${from}`]) ? `origin/${from}` : "HEAD";
-  const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref) });
-  const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags };
+  const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref), retire: retiredFiles(top, ref) });
+  const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags, retired: plan.retired };
 
   // The key and the server's URL never reach a file.
   const leaked = leaks(plan.files, secrets);
@@ -312,12 +318,15 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       writeFileSync(join(folder, f.path), f.text);
     }
     if (removed.length) git(folder, ["rm", "--quiet", "--", ...removed]);
-    const paths = [...write.map((f) => f.path), ...removed];
+    // .claude/CLAUDE.md is retired with CLAUDE.md: removed, not rewritten.
+    const retired = plan.retired.filter((p) => tryGit(folder, ["ls-files", "--error-unmatch", "--", p]) !== null);
+    if (retired.length) git(folder, ["rm", "--quiet", "--", ...retired]);
+    const paths = [...write.map((f) => f.path), ...removed, ...retired];
     git(folder, ["add", "--", ...write.map((f) => f.path)]);
     if (!tryGit(folder, ["status", "--porcelain", "--", ...paths])) {
       cleanup(top, folder, branch);
       return {
-        result: { changed: false, up_to_date: true, ...summary, base: from },
+        result: { changed: false, up_to_date: true, ...summary, retired, base: from },
         report: `The repo already holds this snapshot of the \`${board}\` board's harness on ${from}: nothing to commit, no branch made.`,
       };
     }
@@ -334,7 +343,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       files: write.map((f) => ({ path: f.path, what: f.what, chars: f.text.length })),
       links,
       removed,
-      claude_dir_md: existsSync(join(folder, ".claude", "CLAUDE.md")),
+      retired,
     };
     const report = [
       plan.report,
@@ -342,7 +351,6 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       `Committed on \`${branch}\` in ${folder} (from origin/${from}), one commit.`,
       ...(links.length ? links.map((l) => `- \`${l.path}\` stays a link to \`${l.to}\`.`) : []),
       ...(removed.length ? [`Removed, written by an earlier export and not this one: ${removed.map((p) => `\`${p}\``).join(", ")}.`] : []),
-      ...(result.claude_dir_md ? ["`.claude/CLAUDE.md` is not touched, and still loads in sessions."] : []),
       "",
       `Nothing is pushed. Push with \`git -C ${folder} push -u origin refs/heads/${branch}:refs/heads/${branch}\`.`,
     ].join("\n");

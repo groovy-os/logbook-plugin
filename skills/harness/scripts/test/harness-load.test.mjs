@@ -270,6 +270,77 @@ test("a stage: its own file, attached custom stages included, not clamped", asyn
   assert.ok(existsSync(sb.cacheFile("stage-build.json")));
 });
 
+// What `/logbook:harness export` writes into CLAUDE.md and AGENTS.md: the
+// snapshot notice, then the core.
+const EXPORTED = `> **Harness snapshot.** Exported from the \`logbook\` board's Logbook harness on 2026-12-06. It will not update itself: the harness on Logbook stays the source of truth, edits here are never read back, and a change there needs a new export (\`/logbook:harness export\`).
+
+${CORE}`;
+const EXPORTED_NOTE = (name) =>
+  new RegExp(`^> \\*\\*Harness core not loaded\\.\\*\\* This repo's ${name.replace(".", "\\.")} is an export of the board's harness[^\\n]*\\n$`);
+
+test("an exported CLAUDE.md or AGENTS.md: the core is not loaded again, one line says so, no request", async (t) => {
+  for (const files of [
+    { "CLAUDE.md": EXPORTED, "AGENTS.md": EXPORTED },
+    { "CLAUDE.md": EXPORTED },
+    { "AGENTS.md": EXPORTED },
+    { "CLAUDE.md": "# Our rules\n", "AGENTS.md": EXPORTED },
+  ]) {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    for (const [p, text] of Object.entries(files)) writeFileSync(join(sb.project, p), text);
+    requests = [];
+    handler = serve(200, CORE, { ETag: '"c1"' });
+    const r = await load(sb, "core", mcpEnv());
+    const name = files["CLAUDE.md"] === EXPORTED ? "CLAUDE.md" : "AGENTS.md";
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, EXPORTED_NOTE(name), JSON.stringify(Object.keys(files)));
+    assert.deepEqual(requests, [], "nothing fetched");
+    assert.ok(!existsSync(sb.cacheFile()), "nothing cached");
+    assert.match(r.stderr, /an export of the harness/);
+  }
+});
+
+test("an exported CLAUDE.md that links to AGENTS.md counts; a stage still loads from Logbook", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  writeFileSync(join(sb.project, "AGENTS.md"), EXPORTED);
+  symlinkSync("AGENTS.md", join(sb.project, "CLAUDE.md"));
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const r = await load(sb, "core", mcpEnv());
+  assert.match(r.stdout, EXPORTED_NOTE("CLAUDE.md"));
+  assert.deepEqual(requests, []);
+  handler = serve(200, BUILD, { ETag: '"b1"' });
+  const stage = await load(sb, "build", mcpEnv());
+  assert.equal(stage.stdout, BUILD);
+  assert.equal(requests[0].url, "/api/harness/logbook/stages/build");
+});
+
+test("a hand-written CLAUDE.md, or one that only quotes the notice lower down, still gets the core", async (t) => {
+  for (const text of ["# Our rules\n\n- Be careful.\n", `# Our rules\n${"- a rule\n".repeat(20)}${EXPORTED}`]) {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    writeFileSync(join(sb.project, "CLAUDE.md"), text);
+    requests = [];
+    handler = serve(200, CORE, { ETag: '"c1"' });
+    const r = await load(sb, "core", mcpEnv());
+    assert.equal(r.stdout, CORE);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test("a CLAUDE.md that is not a regular file (a folder, a FIFO) is never read: the core loads", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  mkdirSync(join(sb.project, "CLAUDE.md"));
+  execFileSync("mkfifo", [join(sb.project, "AGENTS.md")]);
+  requests = [];
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const r = await load(sb, "core", mcpEnv());
+  assert.equal(r.stdout, CORE);
+  assert.ok(r.ms < 6_000, `took ${r.ms} ms`);
+});
+
 test("the board: from the resolver, else the MCP URL; never guessed", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);

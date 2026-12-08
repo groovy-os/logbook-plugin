@@ -20,6 +20,8 @@
 //   .logbook/harness/stages/<key>.md     each stage that has entries
 //   .logbook/harness/docs/<name>.md      each guiding doc
 //   .claude/skills/<name>/SKILL.md       each skill
+//   .claude/CLAUDE.md                    removed when the base holds it:
+//                                        retired with CLAUDE.md (LOG-250)
 //
 // Every file opens with the snapshot notice (a SKILL.md opens with the
 // frontmatter Claude Code needs, then the notice). No file ever holds a key
@@ -28,10 +30,11 @@
 //
 // harness-export.mjs does the I/O (the fetch, the worktree, the commit).
 
-import { CORE_BUDGET, DEFAULT_STAGE_KEYS, isEmptyHarness } from "./harness-rules.mjs";
+import { CORE_BUDGET, DEFAULT_STAGE_KEYS, SNAPSHOT_MARK, isEmptyHarness, isSnapshot } from "./harness-rules.mjs";
 
-/** The words every exported file opens with (after a SKILL.md's frontmatter). */
-export const SNAPSHOT_MARK = "> **Harness snapshot.**";
+// The words every exported file opens with, and the check for them, live in
+// harness-rules.mjs (the session loader reads them too).
+export { SNAPSHOT_MARK, isSnapshot };
 
 /** The folder for stages, docs and the README. */
 export const HARNESS_DIR = ".logbook/harness";
@@ -39,6 +42,13 @@ export const HARNESS_DIR = ".logbook/harness";
 export const SKILLS_DIR = ".claude/skills";
 /** The agent files the core replaces. */
 export const AGENT_FILES = ["CLAUDE.md", "AGENTS.md"];
+/**
+ * The agent files an export retires without writing the core into them: it
+ * removes them, so a session doesn't load the old rules next to the harness
+ * version (owner's decision, LOG-250: retiring CLAUDE.md retires
+ * `.claude/CLAUDE.md` the same way).
+ */
+export const RETIRED_FILES = [".claude/CLAUDE.md"];
 
 const NAME_MAX = 64;
 const DESCRIPTION_MAX = 300;
@@ -50,12 +60,6 @@ export function snapshotNotice({ board, date }) {
     `It will not update itself: the harness on Logbook stays the source of truth, edits here are ` +
     `never read back, and a change there needs a new export (\`/logbook:harness export\`).\n`
   );
-}
-
-/** Does this text carry the snapshot notice near its top (a SKILL.md: after its frontmatter)? */
-export function isSnapshot(text) {
-  if (typeof text !== "string") return false;
-  return text.split("\n").slice(0, 12).some((l) => l.startsWith(SNAPSHOT_MARK));
 }
 
 // ---------------------------------------------------------------------------
@@ -175,17 +179,21 @@ const withSuffix = (base, suffix) => `${base.slice(0, NAME_MAX - suffix.length).
 /**
  * Unique names for entries, in number order. A name another entry took, or
  * one in `taken` (a folder the team wrote by hand), becomes `-<number>`, then
- * `-<number>-2`, … until it is free. `clash` on an entry names the taken
- * folder it moved away from.
+ * `-<number>-2`, … until it is free. Names are compared without regard to
+ * case: on a case-insensitive disk (macOS, by default) `Release/` and
+ * `release/` are one folder. `clash` on an entry names the taken folder it
+ * moved away from, spelled as the team spelled it.
  */
-export function nameEntries(entries, fallback, taken = new Set()) {
+export function nameEntries(entries, fallback, taken = []) {
+  const fold = (name) => name.toLowerCase();
+  const held = new Map([...taken].map((name) => [fold(name), name]));
   const used = new Set();
   return entries.map((e) => {
     const want = slugify(e.title, `${fallback}-${e.number}`);
     let name = want;
-    for (let n = 1; used.has(name) || taken.has(name); n++) name = withSuffix(want, n === 1 ? `-${e.number}` : `-${e.number}-${n}`);
-    used.add(name);
-    return { ...e, name, ...(name !== want && taken.has(want) ? { clash: want } : {}) };
+    for (let n = 1; used.has(fold(name)) || held.has(fold(name)); n++) name = withSuffix(want, n === 1 ? `-${e.number}` : `-${e.number}-${n}`);
+    used.add(fold(name));
+    return { ...e, name, ...(name !== want && held.has(fold(want)) ? { clash: held.get(fold(want)) } : {}) };
   });
 }
 
@@ -288,19 +296,21 @@ function readmeFile(ctx, files) {
  *   date    YYYY-MM-DD
  *   core    { markdown, headers }   the core file and its response headers
  *   stages  { <key>: { markdown } } each default stage's file
+ *   takenSkills  skill folder names the team wrote by hand (any case)
+ *   retire  which of RETIRED_FILES the base holds; listed as `retired`
  *
  * Returns { empty, board, name, files: [{ path, text, what }], stages, docs,
- * skills, flags, report }. `empty` (the board has no harness: no entry in
+ * skills, flags, retired, report }. `empty` (the board has no harness: no entry in
  * the core or any stage) means write nothing.
  */
-export function planExport({ board, date, core, stages = {}, takenSkills = [] }) {
+export function planExport({ board, date, core, stages = {}, takenSkills = [], retire = [] }) {
   const coreMd = core && typeof core.markdown === "string" ? core.markdown : "";
   const stageFiles = DEFAULT_STAGE_KEYS.map((key) => ({ key, markdown: (stages[key] && stages[key].markdown) || "" }));
   const live = stageFiles.filter((s) => !isEmptyHarness(s.markdown));
   const coreLive = !isEmptyHarness(coreMd);
   const name = boardName(coreMd, board);
   if (!coreLive && live.length === 0) {
-    return { empty: true, board, name, files: [], stages: [], docs: [], skills: [], flags: [], report: noHarnessReport(board) };
+    return { empty: true, board, name, files: [], stages: [], docs: [], skills: [], flags: [], retired: [], report: noHarnessReport(board) };
   }
 
   // Every entry once, by number: a core entry may also sit in a stage, and an
@@ -312,7 +322,7 @@ export function planExport({ board, date, core, stages = {}, takenSkills = [] })
   const all = [...byNumber.values()].sort((a, b) => a.number - b.number);
   const docs = nameEntries(all.filter((e) => e.kind === "doc"), "doc");
   // A skill folder the team wrote by hand is never written into: the export's skill takes another name.
-  const skills = nameEntries(all.filter((e) => e.kind === "skill"), "skill", new Set(takenSkills));
+  const skills = nameEntries(all.filter((e) => e.kind === "skill"), "skill", takenSkills);
 
   const flags = [];
   const budget = coreBudget(coreMd, core && core.headers);
@@ -382,6 +392,7 @@ export function planExport({ board, date, core, stages = {}, takenSkills = [] })
     docs: docs.map((d) => ({ number: d.number, title: d.title, path: docPath(d.name) })),
     skills: skills.map((s) => ({ number: s.number, title: s.title, name: s.name, path: skillPath(s.name), ...(s.clash ? { clash: s.clash } : {}) })),
     flags,
+    retired: RETIRED_FILES.filter((p) => retire.includes(p)),
   };
   result.report = renderExportReport(result);
   return result;
@@ -402,6 +413,7 @@ export function renderExportReport(plan) {
     ...plan.files.map((f) => `| \`${f.path}\` | ${f.what} | ${f.text.length.toLocaleString("en-US")} |`),
     "",
     "CLAUDE.md and AGENTS.md are replaced by the harness version, not merged into.",
+    ...(plan.retired || []).map((p) => `\`${p}\` is removed: it is retired with CLAUDE.md, whose harness version replaces it.`),
   ];
   if (plan.flags.length) lines.push("", "**Needs attention**", "", ...flagLines(plan.flags));
   return lines.join("\n");

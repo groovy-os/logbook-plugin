@@ -329,6 +329,43 @@ export function mismatchNote(fileServer, origin) {
 }
 
 // ---------------------------------------------------------------------------
+// A repo that carries an export of the harness
+
+/**
+ * The words every file `/logbook:harness export` writes opens with (a
+ * SKILL.md: after its frontmatter). Here, not in harness-export-rules.mjs,
+ * because the loader needs it too; that file re-exports it.
+ */
+export const SNAPSHOT_MARK = "> **Harness snapshot.**";
+
+/** The repo's agent files the loader checks for an export, in this order. */
+export const EXPORTED_AGENT_FILES = ["CLAUDE.md", "AGENTS.md"];
+
+/** Does this text carry the snapshot notice near its top (a SKILL.md: after its frontmatter)? */
+export function isSnapshot(text) {
+  if (typeof text !== "string") return false;
+  return text.split("\n").slice(0, 12).some((l) => l.startsWith(SNAPSHOT_MARK));
+}
+
+/**
+ * Which of the repo's CLAUDE.md and AGENTS.md is an export of the harness
+ * (it opens with the snapshot notice), or null. Given `{ name: text }`, a
+ * file that isn't there as null. An exported file already holds the core,
+ * so the loader doesn't load it a second time (owner's decision, LOG-250).
+ */
+export function exportedAgentFile(files = {}) {
+  return EXPORTED_AGENT_FILES.find((name) => isSnapshot(files[name])) || null;
+}
+
+/** The one line printed in place of the core when the repo's `name` is an export. */
+export function exportedCoreNote(name) {
+  return (
+    `> **Harness core not loaded.** This repo's ${name} is an export of the board's harness and already holds the core, ` +
+    `so it is not loaded a second time; each stage's rules still load from Logbook.\n`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // The cache
 
 /**

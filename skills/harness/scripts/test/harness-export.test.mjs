@@ -295,6 +295,30 @@ describe("names and checks", () => {
     assert.match(p.report, /team's own skill/);
   });
 
+  test("a hand-written skill folder that differs only in case is taken too, and the flag names it as it is", () => {
+    const named = nameEntries([{ number: 8, title: "Release" }], "skill", ["Release"]);
+    assert.equal(named[0].name, "release-8");
+    assert.equal(named[0].clash, "Release");
+    // A suffixed name the team holds in another case is passed over as well.
+    assert.equal(nameEntries([{ number: 8, title: "Release" }], "skill", ["RELEASE", "Release-8"])[0].name, "release-8-2");
+    const p = planExport({ board: "pantry", date: DATE, ...FIXTURE, takenSkills: ["Release-Checklist"] });
+    const skill = p.skills.find((s) => s.number === 8);
+    assert.equal(skill.name, "release-checklist-8");
+    assert.equal(skill.clash, "Release-Checklist");
+    assert.ok(!p.files.some((f) => f.path.toLowerCase() === ".claude/skills/release-checklist/skill.md"));
+    assert.match(p.flags.find((f) => f.kind === "skill-renamed").message, /`\.claude\/skills\/Release-Checklist\/` is the team's own skill/);
+  });
+
+  test("a .claude/CLAUDE.md to retire is listed and reported; with none, nothing is said", () => {
+    const p = planExport({ board: "pantry", date: DATE, ...FIXTURE, retire: [".claude/CLAUDE.md"] });
+    assert.deepEqual(p.retired, [".claude/CLAUDE.md"]);
+    assert.match(p.report, /`\.claude\/CLAUDE\.md` is removed/);
+    assert.ok(!p.files.some((f) => f.path === ".claude/CLAUDE.md"), "the export writes no core into it");
+    const none = planExport({ board: "pantry", date: DATE, ...FIXTURE });
+    assert.deepEqual(none.retired, []);
+    assert.ok(!none.report.includes(".claude/CLAUDE.md"));
+  });
+
   test("leaks finds the key and the server's URL, with or without www.", () => {
     const files = [
       { path: "a", text: `token ${KEY}` },
@@ -501,6 +525,51 @@ describe("exportHarness (stub board client)", () => {
     // The dry run plans the same names.
     const dry = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE, dryRun: true });
     assert.ok(dry.result.files.some((f) => f.path === ".claude/skills/release-checklist-8/SKILL.md"));
+  });
+
+  test("a hand-written skill folder that differs only in case is never written into; the export does not refuse", async () => {
+    const own = "---\nname: Release-Checklist\ndescription: \"Ours\"\n---\n\nHand-written.\n";
+    const repo = newRepo({ ".claude/skills/Release-Checklist/SKILL.md": own });
+    const { result, report } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.equal(result.changed, true);
+    assert.equal(git(repo, "show", `${result.branch}:.claude/skills/Release-Checklist/SKILL.md`) + "\n", own);
+    const tree = git(repo, "ls-tree", "-r", "--name-only", result.branch, "--", ".claude/skills/").split("\n");
+    assert.deepEqual(tree.filter((p) => /release-checklist\/skill\.md$/i.test(p)), [".claude/skills/Release-Checklist/SKILL.md"], "no second folder in another case");
+    assert.ok(tree.includes(".claude/skills/release-checklist-8/SKILL.md"));
+    assert.match(report, /`\.claude\/skills\/Release-Checklist\/` is the team's own skill/);
+  });
+
+  test("an export retires .claude/CLAUDE.md as it does CLAUDE.md, in the same commit; the dry run says so", async () => {
+    const repo = newRepo({ ".claude/CLAUDE.md": "# More old rules\n\n- Be quick.\n", ".claude/settings.json": "{}\n" });
+    const dry = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE, dryRun: true });
+    assert.deepEqual(dry.result.retired, [".claude/CLAUDE.md"]);
+    assert.match(dry.report, /`\.claude\/CLAUDE\.md` is removed/);
+    const { result, report } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.deepEqual(result.retired, [".claude/CLAUDE.md"]);
+    assert.throws(() => git(repo, "cat-file", "-e", `${result.branch}:.claude/CLAUDE.md`), "gone from the export branch");
+    assert.equal(git(repo, "show", `${result.branch}:.claude/settings.json`), "{}", "nothing else under .claude/ is touched");
+    assert.equal(git(repo, "rev-list", "--count", `origin/main..${result.branch}`), "1");
+    const changed = git(repo, "diff", "--name-status", `origin/main...${result.branch}`).split("\n");
+    assert.ok(changed.includes("D\t.claude/CLAUDE.md"));
+    assert.match(report, /`\.claude\/CLAUDE\.md` is removed/);
+    assert.ok(!report.includes("still loads in sessions"));
+    // The person's checkout keeps it.
+    assert.ok(existsSync(join(repo, ".claude", "CLAUDE.md")));
+  });
+
+  test("with no .claude/CLAUDE.md there is nothing to retire", async () => {
+    const repo = newRepo();
+    const { result, report } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.deepEqual(result.retired, []);
+    assert.ok(!report.includes(".claude/CLAUDE.md"));
+  });
+
+  test("a snapshot the repo already holds, with a .claude/CLAUDE.md still there, is not up to date: the export retires it", async () => {
+    const plan = planExport({ board: "pantry", date: DATE, ...FIXTURE });
+    const repo = newRepo({ ...Object.fromEntries(plan.files.map((f) => [f.path, f.text])), ".claude/CLAUDE.md": "# Old\n" });
+    const { result } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+    assert.equal(result.changed, true);
+    assert.deepEqual(git(repo, "diff", "--name-only", `origin/main...${result.branch}`).split("\n"), [".claude/CLAUDE.md"]);
   });
 
   test("an earlier export's skill folder is rewritten in place", async () => {

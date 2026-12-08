@@ -7,16 +7,20 @@ import {
   CORE_BUDGET,
   DEFAULT_ORIGIN,
   DEFAULT_STAGE_KEYS,
+  SNAPSHOT_MARK,
   STAGE_SKILLS,
   boardFromMcpUrl,
   cachePath,
   clamp,
   conditionalHeader,
   decide,
+  exportedAgentFile,
+  exportedCoreNote,
   formatDate,
   harnessUrl,
   hostDir,
   isEmptyHarness,
+  isSnapshot,
   originOf,
   parseBoardSh,
   parseCache,
@@ -382,4 +386,30 @@ test("decide: the core is clamped, a stage file is not", () => {
   assert.ok(decide({ target: core, cache: near, response: { status: 500 }, now: NOW }).print.length <= CORE_BUDGET);
   const stage = `${STAGE_WITH_CUSTOM}${"s".repeat(12_000)}\n`;
   assert.equal(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: stage }, now: NOW }).print, stage);
+});
+
+test("exportedAgentFile: CLAUDE.md or AGENTS.md that opens with the export's notice; anything else is not", () => {
+  const notice = `${SNAPSHOT_MARK} Exported from the \`logbook\` board's Logbook harness on 2026-12-06. It will not update itself.\n`;
+  const exported = `${notice}\n# Harness core: Logbook\n\n## Never touch .logbook/logbook.json\n`;
+  assert.equal(exportedAgentFile({ "CLAUDE.md": exported, "AGENTS.md": exported }), "CLAUDE.md");
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exported }), "AGENTS.md");
+  assert.equal(exportedAgentFile({ "CLAUDE.md": exported, "AGENTS.md": null }), "CLAUDE.md");
+  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": "# Agents\n" }), null);
+  assert.equal(exportedAgentFile({}), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": null, "AGENTS.md": undefined }), null);
+  // The notice counts only near the top, at the start of a line: a file that quotes it lower down is the team's own.
+  assert.equal(exportedAgentFile({ "CLAUDE.md": `# Our rules\n${"- a rule\n".repeat(20)}${notice}` }), null);
+  assert.equal(exportedAgentFile({ "CLAUDE.md": `See the marker: ${notice}` }), null);
+  assert.ok(isSnapshot(exported));
+  assert.ok(!isSnapshot(null));
+});
+
+test("exportedCoreNote: one line naming the file, saying the core is not loaded twice", () => {
+  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+    const note = exportedCoreNote(name);
+    assert.equal(note.split("\n").length, 2, "one line");
+    assert.ok(note.endsWith("\n"));
+    assert.ok(note.includes(name));
+    assert.match(note, /^> \*\*Harness core not loaded\.\*\* /);
+  }
 });
