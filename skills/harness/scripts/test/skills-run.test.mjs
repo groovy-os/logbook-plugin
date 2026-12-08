@@ -232,6 +232,15 @@ test("a picture taken again goes up under a new name, with its own step key", ()
   assert.match(run, /every upload gets a filename of its own: the server does not keep names unique/);
 });
 
+test("an upload answered stored=already needs no new step", () => {
+  const run = section(RUN);
+  assert.match(run, /A `duplicate` on a step you had not sent before means its key was already used: send it again under a new key\. One exception: a `screenshot` step for an upload the script answered `stored=already`\./);
+  assert.match(run, /The same name and bytes were on the run before, and so is their step \(an earlier dispatch sent it\): that picture needs no new step, so leave the `duplicate` as it is\./);
+  // The script prints the line the skill names.
+  const rules = readFileSync(join(SKILLS, "build", "scripts", "run-screenshot-rules.mjs"), "utf8");
+  assert.ok(rules.includes('`stored=${status === 201 ? "new" : "already"}`'));
+});
+
 test("a run id without report_run: the Screenshots line is the one place a run is named", () => {
   assert.match(section(RUN), /mention runs nowhere \(not in the PR body, the completion note or your report; the one exception is the \*\*Screenshots\*\* line of a UI log that has a run id/);
   assert.match(section(SHOTS), /with a run id this line is written whether or not the session lists `report_run`/);
