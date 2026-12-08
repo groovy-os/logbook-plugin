@@ -329,6 +329,139 @@ export function mismatchNote(fileServer, origin) {
 }
 
 // ---------------------------------------------------------------------------
+// A repo that carries an export of the harness
+
+/**
+ * The words every file `/logbook:harness export` writes opens with (a
+ * SKILL.md: after its frontmatter). Here, not in harness-export-rules.mjs,
+ * because the loader needs it too; that file re-exports it.
+ */
+export const SNAPSHOT_MARK = "> **Harness snapshot.**";
+
+/** Does this text carry the snapshot notice near its top (a SKILL.md: after its frontmatter)? */
+export function isSnapshot(text) {
+  if (typeof text !== "string") return false;
+  return text.split("\n").slice(0, 12).some((l) => l.startsWith(SNAPSHOT_MARK));
+}
+
+const NOTICE_RE = /^> \*\*Harness snapshot\.\*\* Exported from the `([^`\n]+)` board's Logbook harness on (\d{4}-\d{2}-\d{2})\./;
+
+/** The board and the date a snapshot's notice names: { board, date }, or null when it names none. */
+export function snapshotInfo(text) {
+  if (!isSnapshot(text)) return null;
+  for (const line of text.split("\n").slice(0, 12)) {
+    const m = line.match(NOTICE_RE);
+    if (m) return { board: m[1].toLowerCase(), date: m[2] };
+  }
+  return null;
+}
+
+/** The heading the served core opens with (logbook lib/harness/delivery.ts). */
+export const CORE_HEADING = "# Harness core: ";
+/** The heading the export writes after the core in CLAUDE.md / AGENTS.md (harness-export-rules.mjs agentFile). */
+export const EXPORT_REST_HEADING = "# The rest of this harness";
+
+/** Text as lines: a byte-order mark dropped, Windows line endings read as plain ones. */
+const linesOf = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+
+/**
+ * Proof that `text` holds this board's exported core, not signs of it: line
+ * 1 is the export's notice naming `board`, the first line after it that
+ * isn't blank is the served core's heading, and the heading the export
+ * writes after the core follows. A pointer (the notice, no core), a file
+ * that only carries the notice, a notice below line 1, another board's
+ * export, a notice naming no board, or no board: null. Else { board, date }.
+ */
+export function holdsExportedCore(text, board) {
+  if (typeof text !== "string" || typeof board !== "string" || !board) return null;
+  const lines = linesOf(text);
+  const m = lines[0].match(NOTICE_RE);
+  if (!m || m[1].toLowerCase() !== board.toLowerCase()) return null;
+  let i = 1;
+  while (i < lines.length && lines[i].trim() === "") i++;
+  if (i >= lines.length || !lines[i].startsWith(CORE_HEADING)) return null;
+  if (!lines.slice(i + 1).some((l) => l === EXPORT_REST_HEADING)) return null;
+  return { board: m[1].toLowerCase(), date: m[2] };
+}
+
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Does CLAUDE.md really import AGENTS.md? Only a line that is exactly
+ * `@AGENTS.md` or `@./AGENTS.md` (up to three spaces around it; four is code)
+ * counts, and only outside fenced code (``` and ~~~, an unclosed fence runs
+ * to the end) and outside HTML comments, on one line or several (an unclosed
+ * comment runs to the end). Inline code can't be such a line. Anything else
+ * is doubt, and doubt doesn't count: the core then loads.
+ */
+export function importsAgentsFile(text) {
+  if (typeof text !== "string") return false;
+  let fence = null;
+  let comment = false;
+  for (const line of linesOf(text)) {
+    if (fence) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (!comment) {
+      const open = line.match(FENCE_RE);
+      if (open) {
+        fence = open[1];
+        continue;
+      }
+      if (/^ {0,3}@(?:\.\/)?AGENTS\.md {0,3}$/.test(line)) return true;
+    }
+    // Walk the line's comment markers to know whether the next line starts inside one.
+    let rest = line;
+    for (;;) {
+      if (comment) {
+        const end = rest.indexOf("-->");
+        if (end < 0) break;
+        comment = false;
+        rest = rest.slice(end + 3);
+      } else {
+        const start = rest.indexOf("<!--");
+        if (start < 0) break;
+        comment = true;
+        rest = rest.slice(start + 4);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Does the session already get this board's core from the repo's own files?
+ * Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (as the session would read
+ * them: a link followed; a file that isn't there, or can't be read, as null)
+ * and the session's board, returns { name, board, date } for the file that
+ * holds the exported core, or null.
+ *
+ * Claude Code reads CLAUDE.md, not AGENTS.md. So CLAUDE.md must hold the
+ * exported core itself (holdsExportedCore), or really import AGENTS.md
+ * (importsAgentsFile) while AGENTS.md holds it. On anything less than that
+ * proof it is null and the core loads: twice is the safe side, a session
+ * with no rules is the failure. The owner's decision, LOG-250.
+ */
+export function exportedAgentFile(files = {}, board = null) {
+  const claude = files["CLAUDE.md"];
+  const own = holdsExportedCore(claude, board);
+  if (own) return { name: "CLAUDE.md", ...own };
+  if (!importsAgentsFile(claude)) return null;
+  const agents = holdsExportedCore(files["AGENTS.md"], board);
+  return agents ? { name: "AGENTS.md", ...agents } : null;
+}
+
+/** The one line printed in place of the core when the session's agent file is this board's export. */
+export function exportedCoreNote({ name, board, date }) {
+  return (
+    `> **Harness core not loaded.** This repo's ${name} is the \`${board}\` board's harness as exported on ${date}, ` +
+    `and it already holds the core as it was then, so the core is not loaded a second time; each stage's rules still load from Logbook.\n`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // The cache
 
 /**

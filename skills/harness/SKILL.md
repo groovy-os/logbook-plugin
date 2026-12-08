@@ -234,7 +234,20 @@ It only reads the board: it calls no harness tool and every request is a GET.
 
 **What it writes.** When a board's harness is active, it replaces the repo's CLAUDE.md
 and AGENTS.md (the owner's decision, 2026-12-06): the export writes the harness version
-in their place. It does not merge into them or append to them.
+in their place. It does not merge into them or append to them. A `.claude/CLAUDE.md` the
+team wrote is retired the same way (LOG-250): replaced, in the same commit, with a short
+pointer that opens with the notice and says the rules now live in the harness, exported to
+the root CLAUDE.md. It holds no copy of the core, so a session doesn't load it twice
+(`retired` in the result). A pointer an earlier export wrote is left as it is, and a
+`.claude/CLAUDE.md` that is a link is never written through. When CLAUDE.md or AGENTS.md
+on the base is a link to `.claude/CLAUDE.md`, the export stops (dry run included) with
+"CLAUDE.md is a link on the base branch: the export won't write through it": a pointer
+there would leave sessions with no core.
+
+The snapshot notice is what marks a file as the export's. If you turn an exported file
+back into your own (CLAUDE.md, AGENTS.md, the pointer, a skill), delete its notice line:
+a later export may rewrite a file that carries it, and while an exported CLAUDE.md keeps
+its notice and the exported core, the session loader doesn't load the core again.
 
 | File | Holds |
 |---|---|
@@ -243,6 +256,7 @@ in their place. It does not merge into them or append to them.
 | `.logbook/harness/stages/<key>.md` | Each default stage with entries, its attached custom stages inside it |
 | `.logbook/harness/docs/<name>.md` | Each guiding doc |
 | `.claude/skills/<name>/SKILL.md` | Each skill, with the `name` / `description` frontmatter Claude Code needs |
+| `.claude/CLAUDE.md` | Only when the base holds one the team wrote: a pointer to CLAUDE.md, no copy of the core |
 
 Every file opens with a notice that it is a snapshot and will not update itself (a
 SKILL.md opens with its frontmatter, then the notice). No file holds a key or a server
@@ -254,7 +268,9 @@ that open with the notice).
 `release-checklist`); a `name` in the skill's own frontmatter is not used. A skill folder
 the team wrote by hand (its SKILL.md does not open with the notice) is never written into
 or removed: an exported skill that would take its name goes to `<name>-<number>` instead,
-and the report says so under **Needs attention**. Two exported skills never share a folder.
+and the report says so under **Needs attention**. Names are compared regardless of case,
+so a hand-written `Release/` holds `release` too (on a case-insensitive disk they are one
+folder). Two exported skills never share a folder.
 
 **The script** reads the harness the way the session loader does: the key and server only
 from `LOGBOOK_API_KEY` or the `logbook` MCP server in your own Claude Code config, the
@@ -281,7 +297,9 @@ from a cached copy.
    passes 8,000, that is flagged too (`agent-file-long`). A skill moved off a hand-written
    skill's name is listed (`skill-renamed`). The person may export anyway.
 4. **Confirm once**: "This replaces CLAUDE.md and AGENTS.md with the `<board>` harness
-   version and adds N files, in one pull request. Go ahead?" No → stop.
+   version and adds N files, in one pull request. Go ahead?" When `retired` lists
+   `.claude/CLAUDE.md`, say so too: its current text is replaced with a short pointer to
+   CLAUDE.md, not merged into it. No → stop.
 5. **Export.** Run it again without `--dry-run`, with the base branch found the way
    `/logbook:map` does and a message in the repo's commit convention (`docs(harness): …`
    in a conventional-commits repo; the default is `harness: …`). It cuts
@@ -298,8 +316,8 @@ from a cached copy.
    ```
 
    The body says it is a snapshot of the `<board>` board's harness that will not update
-   itself, that it replaces CLAUDE.md and AGENTS.md, lists the files, and repeats any
-   flag. Never merge it.
+   itself, that it replaces CLAUDE.md and AGENTS.md (and `.claude/CLAUDE.md` with a pointer
+   when `retired` lists it), lists the files, and repeats any flag. Never merge it.
 7. **Tell the person where the worktree is**, and that it can go with
    `git worktree remove <worktree>` once the pull request is open.
 
@@ -336,6 +354,7 @@ exits `0`:
 | 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
 | no board, or no key | nothing, without a request |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
+| `core`, with a key and a board, and proof that the session already has this board's core: the repo's CLAUDE.md (a link followed) holds the export, with this board's notice on line 1, the core's `# Harness core:` heading after it and the export's `# The rest of this harness` heading; or CLAUDE.md really imports AGENTS.md (an `@AGENTS.md` line outside code fences and HTML comments) and AGENTS.md holds it | one line, "Harness core not loaded. This repo's CLAUDE.md is the `<board>` board's harness as exported on <date> …", without a request; a stage still loads. Anything short of that proof (an exported AGENTS.md alone, another board's export, a pointer, a notice over other text, a fenced or commented import) loads the core as usual: twice is the safe side |
 
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.

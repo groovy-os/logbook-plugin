@@ -15,7 +15,8 @@
 // taken) from origin/<base> with --no-track into a sibling worktree, writes
 // only its own files (CLAUDE.md, AGENTS.md, .logbook/harness/**,
 // .claude/skills/<name>/SKILL.md), removes the ones an earlier export wrote
-// that this one doesn't, and commits only those paths. It never touches the
+// that this one doesn't, replaces a .claude/CLAUDE.md the team wrote with a
+// pointer (retired with CLAUDE.md), and commits only those paths. It never touches the
 // person's checkout, never pushes, never uses `git add -f`, and never
 // reuses, resets or removes a branch or worktree it didn't just make.
 //
@@ -26,10 +27,10 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_STAGE_KEYS, failureReason, harnessUrl, resolveBoard, resolveServer } from "./harness-rules.mjs";
-import { AGENT_FILES, HARNESS_DIR, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
+import { AGENT_FILES, HARNESS_DIR, RETIRED_FILES, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
 import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
 
 const USAGE = `usage:
@@ -182,9 +183,10 @@ function linkOnPath(root, rel) {
  * CLAUDE.md that links to AGENTS.md (which is written) stays the link; any
  * other link, or a folder on the way that is one, stops the export.
  */
-function writable(folder, files) {
+function writable(folder, files, retired = []) {
   const real = realpathSync(folder);
-  const paths = new Set(files.map((f) => f.path));
+  // A retired file's pointer is never a link's target: a link to it would make the pointer the file a session loads.
+  const paths = new Set(files.map((f) => f.path).filter((p) => !retired.includes(p)));
   const write = [];
   const links = [];
   for (const f of files) {
@@ -247,6 +249,36 @@ function handWrittenSkills(top, ref) {
   return taken.sort();
 }
 
+/**
+ * Stop before planning when CLAUDE.md or AGENTS.md on `ref` is a link to a
+ * file the export would retire (.claude/CLAUDE.md): the export won't write
+ * through it, the same refusal writable() gives any link whose target it
+ * doesn't write. Checked for a dry run too, so no plan describes CLAUDE.md
+ * as the always-on core when it would not hold it.
+ */
+function refuseLinksToRetired(top, ref) {
+  for (const p of AGENT_FILES) {
+    const entry = tryGit(top, ["ls-tree", ref, "--", p]);
+    if (!entry || !entry.startsWith("120000 ")) continue;
+    const to = tryGit(top, ["cat-file", "-p", `${ref}:${p}`]);
+    if (to === null || to.startsWith("/")) continue; // writable() refuses those
+    if (RETIRED_FILES.includes(posix.normalize(posix.join(posix.dirname(p), to)))) throw new CannotRun(`${p} is a link on the base branch: the export won't write through it`);
+  }
+}
+
+/**
+ * The files to retire (RETIRED_FILES) that `ref` holds as the team's own: a
+ * regular file without the snapshot notice. A link is never written through,
+ * and a pointer an earlier export wrote is left as it is.
+ */
+function retiredFiles(top, ref) {
+  return RETIRED_FILES.filter((p) => {
+    const entry = tryGit(top, ["ls-tree", ref, "--", p]);
+    if (!entry || !/^100(644|755) blob /.test(entry)) return false;
+    return !isSnapshot(tryGit(top, ["show", `${ref}:${p}`]));
+  });
+}
+
 function cleanup(top, folder, branch) {
   tryGit(top, ["worktree", "remove", "--force", folder]);
   tryGit(top, ["branch", "-D", branch]);
@@ -263,7 +295,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
 
   const harness = await readHarness(client);
   const first = planExport({ board, date: day, ...harness });
-  if (first.empty) return { result: { changed: false, empty: true, board, files: [] }, report: first.report };
+  if (first.empty) return { result: { changed: false, empty: true, board, files: [], retired: [] }, report: first.report };
 
   // The tree the export is cut from: origin/<base>, fetched (a dry run doesn't
   // fetch; it uses what is here). Its hand-written skill folders are never
@@ -279,8 +311,9 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     }
   }
   const ref = from && tryGit(top, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${from}`]) ? `origin/${from}` : "HEAD";
-  const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref) });
-  const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags };
+  refuseLinksToRetired(top, ref);
+  const plan = planExport({ board, date: day, ...harness, takenSkills: handWrittenSkills(top, ref), retire: retiredFiles(top, ref) });
+  const summary = { board, name: plan.name, stages: plan.stages, docs: plan.docs, skills: plan.skills, flags: plan.flags, retired: plan.retired };
 
   // The key and the server's URL never reach a file.
   const leaked = leaks(plan.files, secrets);
@@ -303,7 +336,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
     const ignored = tryGit(folder, ["check-ignore", "--", ...plan.files.map((f) => f.path)]);
     if (ignored)
       throw new CannotRun(`git ignores ${ignored.split("\n").join(", ")} on ${from}: the export won't force it in (no git add -f). Stop ignoring it first.`);
-    const { write, links } = writable(folder, plan.files);
+    const { write, links } = writable(folder, plan.files, plan.retired);
     const keep = new Set(plan.files.map((f) => f.path));
     const removed = staleFiles(folder, keep);
 
@@ -312,12 +345,14 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       writeFileSync(join(folder, f.path), f.text);
     }
     if (removed.length) git(folder, ["rm", "--quiet", "--", ...removed]);
+    // .claude/CLAUDE.md, retired with CLAUDE.md, is one of the files written: a pointer.
+    const retired = plan.retired.filter((p) => write.some((f) => f.path === p));
     const paths = [...write.map((f) => f.path), ...removed];
     git(folder, ["add", "--", ...write.map((f) => f.path)]);
     if (!tryGit(folder, ["status", "--porcelain", "--", ...paths])) {
       cleanup(top, folder, branch);
       return {
-        result: { changed: false, up_to_date: true, ...summary, base: from },
+        result: { changed: false, up_to_date: true, ...summary, retired, base: from },
         report: `The repo already holds this snapshot of the \`${board}\` board's harness on ${from}: nothing to commit, no branch made.`,
       };
     }
@@ -334,7 +369,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       files: write.map((f) => ({ path: f.path, what: f.what, chars: f.text.length })),
       links,
       removed,
-      claude_dir_md: existsSync(join(folder, ".claude", "CLAUDE.md")),
+      retired,
     };
     const report = [
       plan.report,
@@ -342,7 +377,6 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       `Committed on \`${branch}\` in ${folder} (from origin/${from}), one commit.`,
       ...(links.length ? links.map((l) => `- \`${l.path}\` stays a link to \`${l.to}\`.`) : []),
       ...(removed.length ? [`Removed, written by an earlier export and not this one: ${removed.map((p) => `\`${p}\``).join(", ")}.`] : []),
-      ...(result.claude_dir_md ? ["`.claude/CLAUDE.md` is not touched, and still loads in sessions."] : []),
       "",
       `Nothing is pushed. Push with \`git -C ${folder} push -u origin refs/heads/${branch}:refs/heads/${branch}\`.`,
     ].join("\n");

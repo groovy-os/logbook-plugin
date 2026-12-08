@@ -5,6 +5,14 @@
 //   node harness-load.mjs <stage key>     one stage: plan, build, design, review,
 //                                         or a custom stage's key
 //
+// The core is not loaded only on proof that the session already gets it from
+// the repo: the project's CLAUDE.md (a link followed) holds this board's
+// exported core, or really imports an AGENTS.md that does (exportedAgentFile
+// in harness-rules.mjs says what counts as proof). One line says so instead,
+// naming the snapshot's date, and nothing is fetched. In any case of doubt
+// the core loads: twice is the safe side. A stage still loads. Checked once
+// the key and the board are found, so with neither nothing is printed.
+//
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
 // cached copy; or nothing when there is no harness to load (the board's
@@ -48,7 +56,7 @@
 // the fetch are harness-io.mjs's, shared with harness-export.mjs); every
 // decision is in harness-rules.mjs.
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -56,6 +64,8 @@ import {
   cachePath,
   conditionalHeader,
   decide,
+  exportedAgentFile,
+  exportedCoreNote,
   harnessUrl,
   mismatchNote,
   parseCache,
@@ -78,6 +88,30 @@ function readCache(file) {
   }
 }
 
+/** How much of an agent file is read: enough for the notice at its top and an `@AGENTS.md` line further down. */
+const HEAD_BYTES = 64 * 1024;
+
+/**
+ * The first HEAD_BYTES of `dir/name` as text, or null. Only a regular file
+ * (a link to one is followed) is opened, without blocking, so a FIFO or a
+ * folder by that name can't hold the session up.
+ */
+function readHead(dir, name) {
+  let fd = null;
+  try {
+    const path = join(dir, name);
+    if (!statSync(path).isFile()) return null;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0));
+    const buf = Buffer.alloc(HEAD_BYTES);
+    const n = readSync(fd, buf, 0, HEAD_BYTES, 0);
+    return buf.subarray(0, n).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 function writeCache(file, text) {
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -96,6 +130,7 @@ async function main(argv) {
     return;
   }
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+
   const envKey = process.env.LOGBOOK_API_KEY || "";
 
   // Where, with which key. Reading the config is a file read: no command
@@ -118,6 +153,16 @@ async function main(argv) {
     return;
   }
   const where = { ...server, board: found.board };
+
+  // The session's CLAUDE.md already holds this board's core (an export): don't load it twice.
+  if (target.kind === "core") {
+    const exported = exportedAgentFile({ "CLAUDE.md": readHead(dir, "CLAUDE.md"), "AGENTS.md": readHead(dir, "AGENTS.md") }, where.board);
+    if (exported) {
+      say(`the core is not fetched: ${exported.name} is an export of this board's harness`);
+      process.stdout.write(exportedCoreNote(exported));
+      return;
+    }
+  }
 
   const file = join(homedir(), ...cachePath(where.origin, where.board, target));
   const cache = readCache(file);

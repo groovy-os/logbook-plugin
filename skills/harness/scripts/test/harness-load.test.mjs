@@ -4,7 +4,7 @@
 // folder. A `claude` on PATH is a tripwire: the loader must never run it.
 // Nothing touches the network.
 
-import { test, before, after } from "node:test";
+import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mainCheckout, sessionFolder } from "../harness-io.mjs";
 import { projectDirName } from "../harness-rules.mjs";
+import { planExport } from "../harness-export-rules.mjs";
 import { fileURLToPath } from "node:url";
 
 const LOADER = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-load.mjs");
@@ -268,6 +269,120 @@ test("a stage: its own file, attached custom stages included, not clamped", asyn
   assert.equal(r.stdout, BUILD);
   assert.equal(requests[0].url, "/api/harness/logbook/stages/build");
   assert.ok(existsSync(sb.cacheFile("stage-build.json")));
+});
+
+// What `/logbook:harness export` really writes: CLAUDE.md / AGENTS.md (the
+// notice, the core, where the rest is), and the pointer that replaces a
+// retired .claude/CLAUDE.md (the notice, no core).
+const exportOf = (board, retire = []) => planExport({ board, date: "2026-12-06", core: { markdown: CORE, headers: {} }, stages: {}, retire });
+const exportedFor = (board) => exportOf(board).files.find((f) => f.path === "CLAUDE.md").text;
+const EXPORTED = exportedFor("logbook");
+const POINTER = exportOf("logbook", [".claude/CLAUDE.md"]).files.find((f) => f.path === ".claude/CLAUDE.md").text;
+const NOTICE_LINE = EXPORTED.split("\n")[0];
+const EXPORTED_NOTE = (name) =>
+  new RegExp(`^> \\*\\*Harness core not loaded\\.\\*\\* This repo's ${name.replace(".", "\\.")} is the \`logbook\` board's harness as exported on 2026-12-06[^\\n]*\\n$`);
+
+/**
+ * Lay out a sandbox. Paths are relative to the project folder ("../x" is
+ * outside it). A value is the file's text, or { link }, { dir }, { fifo },
+ * or { text, mode } for a file with those permissions.
+ */
+function layOut(sb, files) {
+  for (const [p, v] of Object.entries(files)) {
+    const path = join(sb.project, p);
+    mkdirSync(dirname(path), { recursive: true });
+    if (typeof v === "string") writeFileSync(path, v);
+    else if (v.link) symlinkSync(v.link, path);
+    else if (v.dir) mkdirSync(path);
+    else if (v.fifo) execFileSync("mkfifo", [path]);
+    else {
+      writeFileSync(path, v.text);
+      chmodSync(path, v.mode);
+    }
+  }
+}
+
+const KEYLESS = {};
+const BOARDLESS = () => ({ MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY });
+const fence = (open, close = open) => `# Ours\n\n${open}\n@AGENTS.md\n${close}\n`;
+
+// Every layout either reviewer named, and the outcome the session needs:
+// skip only on proof that the file it loads holds this board's exported core.
+const LAYOUTS = [
+  ["CLAUDE.md is the export", { "CLAUDE.md": EXPORTED }, "skip:CLAUDE.md"],
+  ["both files are the export", { "CLAUDE.md": EXPORTED, "AGENTS.md": EXPORTED }, "skip:CLAUDE.md"],
+  ["CLAUDE.md links to the exported AGENTS.md", { "AGENTS.md": EXPORTED, "CLAUDE.md": { link: "AGENTS.md" } }, "skip:CLAUDE.md"],
+  ["CLAUDE.md links to an export outside the repo", { "../outside/CLAUDE.md": EXPORTED, "CLAUDE.md": { link: "../outside/CLAUDE.md" } }, "skip:CLAUDE.md"],
+  ["a real @AGENTS.md import, AGENTS.md exported", { "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": EXPORTED }, "skip:AGENTS.md"],
+  ["a real @./AGENTS.md import, AGENTS.md exported", { "CLAUDE.md": "# Ours\n\n@./AGENTS.md\n", "AGENTS.md": EXPORTED }, "skip:AGENTS.md"],
+  ["the export with Windows line endings", { "CLAUDE.md": EXPORTED.replace(/\n/g, "\r\n") }, "skip:CLAUDE.md"],
+  ["an exported AGENTS.md beside a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n", "AGENTS.md": EXPORTED }, "load"],
+  ["an exported AGENTS.md and no CLAUDE.md", { "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a ``` fence", { "CLAUDE.md": fence("```"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a ~~~ fence", { "CLAUDE.md": fence("~~~"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a single-line HTML comment", { "CLAUDE.md": "# Ours\n\n<!-- @AGENTS.md -->\n", "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a multi-line HTML comment", { "CLAUDE.md": fence("<!--", "-->"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import in inline code", { "CLAUDE.md": "# Ours\n\n`@AGENTS.md`\n", "AGENTS.md": EXPORTED }, "load"],
+  ["the import mid-sentence", { "CLAUDE.md": "# Ours\n\nSee @AGENTS.md for more.\n", "AGENTS.md": EXPORTED }, "load"],
+  ["an import of docs/AGENTS.md", { "CLAUDE.md": "@docs/AGENTS.md\n", "docs/AGENTS.md": EXPORTED, "AGENTS.md": EXPORTED }, "load"],
+  ["the import past 64 KB", { "CLAUDE.md": `# Ours\n\n${"- a long rule, kept by hand.\n".repeat(3_000)}\n@AGENTS.md\n`, "AGENTS.md": EXPORTED }, "load"],
+  ["another board's export", { "CLAUDE.md": exportedFor("groovy-v2") }, "load"],
+  ["another board's export through the import", { "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exportedFor("groovy-v2") }, "load"],
+  ["a notice with no readable board", { "CLAUDE.md": EXPORTED.replace("Exported from the `logbook` board's", "Exported from a board's") }, "load"],
+  ["the notice at line 20", { "CLAUDE.md": `${"- a rule\n".repeat(19)}${EXPORTED}` }, "load"],
+  ["the notice pasted under a hand-written heading", { "CLAUDE.md": `# Our rules\n\n${EXPORTED}` }, "load"],
+  ["the notice over hand-written rules", { "CLAUDE.md": `${NOTICE_LINE}\n\n# Our rules\n\n- Be careful.\n` }, "load"],
+  ["a pointer as CLAUDE.md", { "CLAUDE.md": POINTER }, "load"],
+  ["CLAUDE.md links to a pointer in .claude/", { ".claude/CLAUDE.md": POINTER, "CLAUDE.md": { link: ".claude/CLAUDE.md" }, "AGENTS.md": EXPORTED }, "load"],
+  ["the import reaches AGENTS.md, a link to a pointer", { "CLAUDE.md": "@AGENTS.md\n", ".claude/CLAUDE.md": POINTER, "AGENTS.md": { link: ".claude/CLAUDE.md" } }, "load"],
+  ["a .claude/CLAUDE.md pointer beside a hand-written CLAUDE.md", { "CLAUDE.md": "# Ours\n", ".claude/CLAUDE.md": POINTER }, "load"],
+  ["CLAUDE.md only in the parent folder", { "../CLAUDE.md": EXPORTED }, "load"],
+  ["a folder named CLAUDE.md", { "CLAUDE.md": { dir: true } }, "load"],
+  ["a broken link named CLAUDE.md", { "CLAUDE.md": { link: "nowhere.md" } }, "load"],
+  ["a link loop", { "CLAUDE.md": { link: "AGENTS.md" }, "AGENTS.md": { link: "CLAUDE.md" } }, "load"],
+  ["an unreadable exported CLAUDE.md", { "CLAUDE.md": { text: EXPORTED, mode: 0o000 } }, "load"],
+  ["a FIFO named CLAUDE.md", { "CLAUDE.md": { fifo: true } }, "load"],
+  ["a FIFO named AGENTS.md behind the import", { "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": { fifo: true } }, "load"],
+  ["a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n\n- Be careful.\n" }, "load"],
+  ["no key", { "CLAUDE.md": EXPORTED }, "silent", KEYLESS],
+  ["no board", { "CLAUDE.md": EXPORTED }, "silent", "boardless"],
+];
+
+describe("the core and the repo's own agent files: skip only on proof", () => {
+  for (const [name, files, want, env] of LAYOUTS) {
+    test(`${name}: ${want}`, async (t) => {
+      const sb = sandbox();
+      t.after(sb.cleanup);
+      layOut(sb, files);
+      requests = [];
+      handler = serve(200, CORE, { ETag: '"c1"' });
+      const r = await load(sb, "core", env === "boardless" ? BOARDLESS() : env || mcpEnv());
+      assert.equal(r.code, 0);
+      assert.ok(r.ms < 6_000, `took ${r.ms} ms`);
+      if (want.startsWith("skip:")) {
+        assert.match(r.stdout, EXPORTED_NOTE(want.slice(5)));
+        assert.deepEqual(requests, [], "nothing fetched");
+        assert.ok(!existsSync(sb.cacheFile()), "nothing cached");
+      } else if (want === "load") {
+        assert.equal(r.stdout, CORE);
+        assert.equal(requests.length, 1);
+      } else {
+        assert.equal(r.stdout, "", "nothing new for people with no key or no board");
+        assert.deepEqual(requests, []);
+      }
+    });
+  }
+});
+
+test("an exported CLAUDE.md: a stage still loads from Logbook", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  layOut(sb, { "CLAUDE.md": EXPORTED });
+  requests = [];
+  handler = serve(200, BUILD, { ETag: '"b1"' });
+  const stage = await load(sb, "build", mcpEnv());
+  assert.equal(stage.stdout, BUILD);
+  assert.equal(requests[0].url, "/api/harness/logbook/stages/build");
 });
 
 test("the board: from the resolver, else the MCP URL; never guessed", async (t) => {
