@@ -46,7 +46,7 @@ as [Which board](#which-board) explains.
 | `/logbook:explore` | Investigates a question or a suspected problem across the codebase and files what it finds as logs. | You suspect the issue is wider than one item, or you don't yet know the blast radius. |
 | `/logbook:ux` | Runs a front-end log through the UX depth gauntlet and attaches a `ux-spec.md` build contract to it. | A front-end log is endpoint-shaped and would otherwise ship as a thin v0. |
 | `/logbook:plan` | Groups ready logs into collision-aware batches by footprint, size, and risk. | You have a pile of ready work and want a sane build order. |
-| `/logbook:loop` | The orchestrator: pulls a batch and drives build → review → fix → PR for each log. | You want work actually done, mostly unattended. |
+| `/logbook:loop` | The orchestrator: pulls a batch and drives build → review → fix → PR for each log. Each build reports into the log's run as it works. | You want work actually done, mostly unattended. |
 | `/logbook:merge` | Lands finished PRs in dependency order and handles the merge cascade. | Branches are green and stacked up waiting to go in. |
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
@@ -57,6 +57,13 @@ as [Which board](#which-board) explains.
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
+
+**Runs.** On a server that has the `report_run` tool, `logbook:build` writes into the claimed
+log's run as it works: a step at the claim, the branch, each task ticked, each test run, each
+subagent it launches (and what for) and the pull request; then a summary of at most 280
+characters, each acceptance criterion as met, not met or disputed with its evidence, the
+risks and the files touched. Flight Deck shows the run beside the terminal. On a server
+without the tool the build is exactly as before, and a report that fails never fails a build.
 
 ---
 
