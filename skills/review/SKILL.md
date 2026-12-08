@@ -58,7 +58,22 @@ Post exactly one comment per review round (`gh pr comment <num> --body ...`). Le
 
 The **Harness rules** section appears only when the review stage printed rules; with no harness, leave it out and the comment is exactly as before. Name every rule by its number, applied or broken, so the team can see which rules pull their weight.
 
-Return the same verdict line to whoever dispatched you; the orchestrator routes on it.
+Return the same verdict line to whoever dispatched you; the orchestrator routes on it. Under it, return this block, so the orchestrator can record the round without reading the PR comment again:
+
+```
+VERDICT: CHANGES REQUESTED   (or: READY FOR HUMAN REVIEW)
+ROUND: <n>
+PR: <num>
+MUST FIX: <count>
+- criterion: "<the acceptance criterion it fails>" | <the Must fix line, as posted>
+- criterion: none | <the Must fix line, as posted>
+SHOULD CONSIDER: <count>
+- <the Should consider line, as posted>
+VERIFIED CRITERIA: <count>
+- criterion: "<the acceptance criterion>" | <the file/line or test that satisfies it>
+```
+
+Every item of the comment's Must fix and Should consider sections is in the block, one line each, and the counts are theirs. Name a criterion word for word as the item's task checklist has it (`tasks` in the `pull_item` payload); in a fused cluster put its log's ref first (`criterion: LOG-NNN "<…>"`). A Must fix that fails no acceptance criterion (a house rule, a harness rule, a bug the brief did not foresee) is `criterion: none`. List under VERIFIED CRITERIA every acceptance criterion you found met this round, so one a previous round failed can be cleared. The block is what you return, never what you post: the PR comment format above is unchanged. You record none of it on the log yourself, whatever tools your session lists (`report_run` included): see Boundaries.
 
 ## Verdict rules
 

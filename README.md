@@ -83,6 +83,13 @@ The orchestrator **delegates to subagents** — the build, the review, and the f
 their own context and report back a summary. That is deliberate: the main session stays small
 and coherent across a long batch instead of drowning in file dumps.
 
+On a server that has the `report_run` tool, the orchestrator also writes each review round
+into the log's run: the verdict with its round and count of blocking findings, each criterion
+the reviewer failed as not met (and met again once a later round verifies it), and the
+non-blocking notes as risks. The reviewer itself still writes nothing to logbook. A unit that
+hits the fix-round cap shows as waiting on a person, with the recurring objection as its
+newest step.
+
 ---
 
 ## Overviews

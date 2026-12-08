@@ -27,7 +27,7 @@ The pattern, in order:
 3. **Dispatch subagents that call `pull_items` in THEIR context** (on another board: `pull_item(board, ref)` per ref; every brief carries the hard rule from `../_shared/board.md` word for word) and return *structured findings* — a compact table, not the payloads. The triage pass (Step 1.6), each build, and each review all read their own items. Their token cost dies with them.
 4. **Expand one item yourself only when a decision genuinely turns on something the index lacks** — a single `pull_item` / `get_document` when you must adjudicate a tier or a fusion call. One item, not the batch.
 
-**Single-writer rule.** Only the orchestrator writes to logbook. Triage, review, and planning subagents are **read-only against logbook** — they return findings as text and *you* record them (`update_item`, `add_note`, `create_item`). The one sanctioned exception is `logbook:build`, which owns the item it was dispatched for while it holds it (its own `complete_task` / `add_links` / `add_note` / `status=stuck`). Everything else routes through you. Two agents writing the same item is how progress bars start lying.
+**Single-writer rule.** Only the orchestrator writes to logbook. Triage, review, and planning subagents are **read-only against logbook** — they return findings as text and *you* record them (`update_item`, `add_note`, `create_item`, and `report_run` when this session lists it). The one sanctioned exception is `logbook:build`, which owns the item it was dispatched for while it holds it (its own `complete_task` / `add_links` / `add_note` / `status=stuck`, and `report_run` when its session lists it). A reviewer never calls `report_run`: you report its verdict. Everything else routes through you. Two agents writing the same item is how progress bars start lying.
 
 ## Step 0 — Resolve this repo's conventions (do this before anything else)
 
@@ -135,6 +135,30 @@ Use `AskUserQuestion`. Then:
 - **Sequential** — process units one at a time in priority order via the per-unit loop below (dispatch each role with the `Agent` tool). This is the default supervised flow.
 - **Parallel** — pipeline the units: each flows through a build stage then a review/fix loop independently, each in **its own git worktree** (`isolation: 'worktree'`) to avoid file contention. Invoking this skill is the explicit opt-in for parallel dispatch. Cap concurrency to what the local machine can sustain — a small fleet (3–4) beats a large one that thrashes.
 
+## Reporting the review into the run
+
+**Only when this session lists `report_run`.** The tool counts when the session lists it among its tools, loaded or deferred by name: a deferred tool's schema is not loaded until you fetch it (with ToolSearch), so fetch it first, then use it. It is absent only when it is listed nowhere. Then the server has no runs yet: skip this section and every `→ report_run` line below, run the loop exactly as this skill says, and mention runs nowhere (not in a PR comment, a note, the completion card or the summary). Read the tool list; never test by calling it.
+
+A run is the live record of the work on a claimed log: what a person reads in Flight Deck when they come back to a long session. The builder reports its own build into it (`logbook:build`, "Reporting into the run"); never repeat its steps. What the builder cannot report is what an independent reviewer found, and that is yours.
+
+- **You send it, after the reviewer returns its verdict.** The reviewer is read-only against logbook and never calls `report_run`, whatever its session lists: it returns the fixed block `logbook:review` defines (verdict, round, Must fix items each with the criterion it names, Should consider items, verified criteria), and you report from that block, without reading the PR comment again.
+- **The ref** is the unit's log. In a fused cluster, send the steps on the first log's `ref` only, and everything else (criteria, risks, state) on each log's own `ref`.
+- **Steps.** One for each reviewer you dispatch, one for each verdict, and one when a unit goes stuck at the cap:
+
+  | When | `kind` | `key` | `text` | `state` after it |
+  |---|---|---|---|---|
+  | You dispatch a reviewer (step 2) | `subagent` | `<ref>:subagent:<time>` | `Fresh-eyes reviewer for PR #<PR number>, round <n>` | unchanged |
+  | The reviewer returns CHANGES REQUESTED (step 3) | `review` | `<ref>:review:pr<PR number>:round<n>` | `Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>` | `working` |
+  | The reviewer returns READY FOR HUMAN REVIEW (step 3) | `review` | `<ref>:review:pr<PR number>:round<n>` | `Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW, 0 blocking findings.` | `ready_for_review` |
+  | The unit hits the fix-round cap and goes stuck (step 4) | `note` | `<ref>:note:pr<PR number>:stuck` | `Stuck at the fix-round cap after <n> rounds on PR #<PR number>: <the recurring objection>` | `waiting_on_person` |
+
+  **Every step carries a `key`**, so a call sent twice is stored once. A key names one event and is never used for another: a review round's key carries the PR number and the round number, so no two rounds can collide. `<time>` is the UTC time to the second (`1208T013308Z`). A `duplicate` in the reply's `reported.steps` on a step you had not sent before means an earlier loop run on this pull request used the key: send it again with the time added (`…:round<n>:<time>`). `<k>` is the count of Must fix items. `text` is one line of at most 300 characters: cut the quoted finding to fit, never the verdict, the round or the count.
+- **State.** CHANGES REQUESTED returns the run to `working` (the builder is fixing). READY FOR HUMAN REVIEW sets `ready_for_review`. At the cap the run is `waiting_on_person`: that round's `review` step is sent as for any CHANGES REQUESTED, but with `state: "waiting_on_person"` in place of `working`, and the `note` step goes in the same call after it with a later `at`, so the recurring objection is the run's newest step.
+- **Criteria**, in the same call as the `review` step. Each Must fix that names an acceptance criterion: `{task: "<the criterion, as the reviewer returned it>", state: "not_met", evidence: "<the reviewer's line>"}`. Each criterion the reviewer returns as verified: `{task, state: "met", evidence: "<the reviewer's line>"}`, which is how a criterion an earlier round set to `not_met` goes back to `met`. `evidence` is at most 2,000 characters. A criterion the reply marks `matched: false` matched no task on the log: send that finding as a risk instead.
+- **Risks**, in the same call. This round's are each Should consider item and each Must fix that names no criterion, one string each, opening `Review: ` and cut to 500 characters. `risks` replaces the stored list, and the builder's own risks are in it, so send the whole list: the `risks` the reply to this round's `subagent` step returned, without the entries that open `Review: ` (an earlier round's), then this round's. At most 50; the builder's come first. If you have no stored list to build on (that reply did not land), leave `risks` out of the call: never send a list that would drop the builder's.
+- **On another board:** pass `board` when `list_boards`' `accepts_board` lists `report_run`. When it doesn't, make no run report; add one entry under **Writes not made** with the verdict, the round, each criterion's state and evidence, and the risks (not the steps).
+- **A failed `report_run` never fails or holds the loop.** A refusal (`no_open_run`, `in_another_run`, `validation_failed`, `not_found`, `conflict`) writes nothing. On `validation_failed`, fix what the message names and send it once more. On anything else (another refusal, an error, a timeout), try once more at most (the keys make that safe), then carry on with the loop: never set `status=stuck` for it, hold a verdict, delay a fix round or stop the batch. Say in the Step 4 summary which reports did not land and why.
+
 ## Step 3 — The per-unit loop
 
 For each build unit (one item, or one fused cluster), run this loop. In sequential mode you run it inline; in parallel mode it's one unit's pipeline.
@@ -151,11 +175,19 @@ For each build unit (one item, or one fused cluster), run this loop. In sequenti
 
    It reviews the PR against the spec + the repo's gates and posts ONE structured comment with a verdict (`READY FOR HUMAN REVIEW` or `CHANGES REQUESTED`), and returns that verdict to you.
 
+   → report_run: a step `subagent` for each reviewer you dispatch, saying the pull request and the round.
+
 3. **Decide on the verdict:**
    - **CHANGES REQUESTED** → hand the comment back to the builder agent. It addresses the feedback (verify, don't blindly comply), pushes, and replies on the PR. Then go back to step 2 with a **fresh** reviewer. Increment the round number.
+
+     → report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "working"`.
    - **READY FOR HUMAN REVIEW** → the loop terminates for this unit.
 
+     → report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "ready_for_review"`.
+
 4. **Hard fix-loop cap (anti-infinite-loop — non-negotiable for unattended runs).** Track the round count per unit. The cap is **3 fix rounds** by default (override with `--max-rounds N`). When a unit reaches the cap without a READY verdict, **STOP looping it immediately** — do not attempt another fix. Set `status=stuck`, `add_note` summarizing what kept bouncing (the recurring review objection + what was tried), leave the PR open for a human, and move to the next unit. This is the safety stop that keeps an overnight run from burning the whole session — and your token budget — on one item that two agents can't converge. **A build/review pair that hasn't converged in 3 rounds is a signal the spec or the change is wrong, which is a human decision, not more agent cycles.** Surface every capped item prominently in the final summary.
+
+   → report_run: `state: "waiting_on_person"`, with a step `note` last saying the recurring objection.
 
 ## Step 3.5 — Finalize (who closes the item depends on the webhook)
 
@@ -169,6 +201,8 @@ Then **render the completion card** (see below) to the user so each finished uni
 ## Step 4 — Summary
 
 When the batch is done, report a table: item ref · title · tier (S/M/L) · PR link · final verdict · rounds taken · status. Then list, separately and prominently: **capped/stuck items** (hit the fix-loop cap — need human attention), **deferred items** (dropped to honor a tier cap — still unclaimed), **refused items** (XL — recommended for engineer-in-the-loop), and **items needing UX specs** (Step 1.7). Also surface the **conflict map** carried from Step 1.6 (which READY PRs share files / form a migration chain). Close with the **batch banner** (see below), then run Step 5.
+
+→ report_run: name each report that did not land, and why.
 
 ## Step 5 — Merge-order & conflict map (delegate to `logbook:merge`)
 
