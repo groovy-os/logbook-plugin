@@ -1002,8 +1002,10 @@ so before going on.
   names its repo and the hand-off groups the commands by repo: `logbook:loop` builds in the
   repo it is run from.
 - **Workers writing.** Area readers and brief writers return text; finders and second
-  readers write only under the run folder's `work/`. You are the only writer of the draft,
-  of `triage.json` and the run's own files, and the only caller of board tools.
+  readers write only their claims (findings, coverage, notes, verdicts) under the run
+  folder's `work/`. The run's structure (scope, lanes, merge, batches) and its own files are
+  written by the scripts, never by hand: you run them. You are the only writer of the draft
+  and the only caller of board tools; `triage.json` changes only through `decide`.
 - **A finding in the draft, the repo or the map.** Findings live in the findings folder; the
   draft names the run folder, never a finding's text. A fix log carries the details.
 - **"Secure".** An audit says what it checked and what it found. Never "secure", "passed" or

@@ -38,16 +38,37 @@ so a session that stops anywhere resumes there: `node <skill dir>/scripts/draft.
 the run folder's path, the lanes and batches by name, the coverage counts and the closer-look
 runs' ids, and nothing else: its `audit` record is a closed set of keys, so a finding's
 title, text, steps or evidence cannot be put in it. What a resumed session needs to redo a
-worker (a lane's entry points, a batch's finding ids) is in the run folder's `work/`
-(`lanes.json`, `batches.json`).
+worker (a lane's entry points and kinds, a batch's finding ids) is in the run folder's
+`work/`, in `lanes.json` and `batches.json`, which the scripts wrote.
 
 **Resuming in the middle.** With `next=finders` and `lanes=…`, read `work/lanes.json` and
 brief again only the finders for those lanes, with the entry points and kinds recorded
 there; delete a half-written `findings/`, `coverage/` or `notes/` file of such a lane first.
 With `next=second-readers` and `batches=…`, read `work/batches.json` and brief again only
 those batches, with the finding ids recorded there; delete a half-written
-`verdicts/<batch>.jsonl` first. Never draw the lanes or batches again on a resume: the scope
-and the merge they came from have not changed.
+`verdicts/<batch>.jsonl` first. The lanes and batches are never drawn again on a resume:
+`draw-lanes` and `draw-batches` refuse once their file exists.
+
+## The run folder: who writes what
+
+Scripts own a run's structure; agents write only claims, and a claim counts only from the
+lane or batch the structure assigned it to. No step has an agent write or edit a file a
+script writes. Every file is under `<run folder>/`; `join` makes each 0600 and each folder
+0700 before it reads them, whoever wrote them, and refuses a link.
+
+| File | Written by | Checked by, and how | What a full run relies on from it |
+|---|---|---|---|
+| `work/scope.json` | `security-scope.mjs <repo root> --into <run folder>` (it makes `work/`) | `draw-lanes`, `closer`, `join`: a list of entry points with unique ids, else refused. `join` reads the map again at the `root` it records and compares the entry points | The denominator; `scope-has-entry-points`, `scope-matches-map` |
+| `work/doors.md` | The director, by hand: a reading of the code, a claim | Nothing; no script reads it | Nothing. Workers read it as a starting point |
+| `work/lanes.json` | `draw-lanes` (or `closer`) | `merge-lanes`, `draw-batches`, `join`: closed keys, kebab-case ids once each, an entry point in one lane only, door kinds, whole-repo lanes `["*"]` with their own kind; `join` also: every entry point in the scope, and drawn for `--depth`. Else refused | Which lane owns each entry point and kind: only that lane's marks count |
+| `work/findings/<lane>.jsonl` | That lane's finder (claims); for a closer look, `closer` copies the one finding | `merge-lanes`: one from every drawn lane (empty when it found nothing), none from another, each finding with a sink. `join`: unchanged since the merge, by hash, else refused | That every reported finding reaches the run |
+| `work/coverage/<lane>.json` | That lane's finder (claims) | `join`: named after its lane, else refused; a mark counts only for a pair the lane was drawn with (others listed in `marks_ignored`); an `n/a` only with `<kind>: <reason>`; the store's coverage check | `every-entry-point-checked`, `whole-repo-kinds-examined` |
+| `work/notes/<lane>.jsonl` | That lane's finder (claims) | `join`: counted only from a drawn lane (others in `notes_ignored`); the store's notes check | Nothing |
+| `work/merged.jsonl` | `merge-lanes`; nobody edits it | `draw-batches`, `join`: its hash is the one in `merge.json`, else refused | That every reported finding is in the run |
+| `work/merge.json` | `merge-lanes` | `draw-batches`, `join`: its shape; every findings file's hash; every reported `<lane>/<id>` accounted for by a finding in `merged.jsonl`. Else refused | The same |
+| `work/batches.json` | `draw-batches` | `join`: its shape, and every merged finding in exactly one batch, else refused | Which batch's verdict counts for each finding |
+| `work/verdicts/<batch>.jsonl` | That batch's second reader (claims) | `join`: a verdict counts only for a finding in its batch (others in `verdicts_ignored`); every merged finding needs one; only a confirmed one is graded. Else refused | The states and grades in `findings.jsonl`; not fullness |
+| `findings.jsonl`, `coverage.json`, `notes.jsonl`, `summary.md`, `run.json` | `join` | The store's `merge` | `run.json` carries `scope.full` |
 
 ## 1. The run folder and the scope
 
@@ -72,13 +93,16 @@ and the merge they came from have not changed.
    ```
 
    It prints the folder (`~/.logbook/security/<server host>/<board>/runs/<run id>/`). The
-   workers' output folder is its `work/` subfolder. Note the time as the run's start
+   workers' output folder is its `work/` subfolder, which the scope script makes next. Note the time as the run's start
    (`started_at`), and the commit (`git rev-parse --short HEAD`).
 3. **The scope**, from the map:
 
    ```bash
-   node <skill dir>/scripts/security-scope.mjs <repo root> > <run folder>/work/scope.json
+   node <skill dir>/scripts/security-scope.mjs <repo root> --into <run folder>
    ```
+
+   It makes `work/` (0700) and writes `work/scope.json` (0600) itself, with the repo root
+   it read, so `join` can read the map again at the end.
 
    - **Entry points**: `route`, `surface` and `job` nodes. A parent with no paths is a
      group; its children are the entry points.
@@ -135,22 +159,17 @@ cross-cutting lanes; then one second reader for all the merged findings (step 6)
 other entry point stays in the scope and is counted as not checked; the coverage line says
 "(access control only)", and the run is never full.
 
-Write the lanes down before any finder starts, in `<run folder>/work/lanes.json`:
+Draw the lanes before any finder starts; the script writes `work/lanes.json`:
 
-```json
-{ "depth": "standard", "lanes": [
-  { "id": "session-routes", "entry_points": ["reports-api", "reports-page"],
-    "kinds": ["access-control", "sign-in-and-sessions", "untrusted-input", "webhooks-and-outbound",
-              "money", "agent-surfaces", "files-and-storage"] },
-  { "id": "secrets-and-config", "entry_points": ["*"], "kinds": ["secrets-and-config"] },
-  { "id": "dependencies", "entry_points": ["*"], "kinds": ["dependencies"] }
-] }
+```bash
+node <skill dir>/scripts/security-run.mjs draw-lanes <run folder> --depth standard \
+  --lane session-routes=reports-api,reports-page,export-job --lane agent-tools=tool-list,tool-export
 ```
 
-Map node ids and kind names only: no finding, no note. Only `depth` and `lanes`, and each
-lane only `id`, `entry_points` and `kinds`; a door lane lists door kinds and no `"*"`; a
-cross-cutting lane lists `["*"]` and its own kind. `join` reads it: without it a run is
-never full, and one in another shape (or for another depth) is refused.
+You name each door lane and its entry points; the script gives each lane the depth's kinds
+(standard: every door kind; quick: `access-control`), adds the `secrets-and-config` and
+`dependencies` lanes at the standard depth, and refuses an entry point not in the scope, one
+in two lanes, or (at the standard depth) one left out. It refuses to draw twice.
 
 ## 4. Finders
 
@@ -172,6 +191,7 @@ Entry points (map node id, kind, paths, one-line summary):
 Stores these reach: <list>
 Kinds to read on every one of these entry points, each marked in your coverage: <the lane's
 kinds from work/lanes.json>
+Mark only these entry points. Your marks for any other entry point are not counted.
 Read first: <output folder>/doors.md, then these kinds files: <absolute paths>, then
 <skill dir>/references/security/stacks.md for the sections that match this repo, then the
 shapes of a finding, coverage and a hardening note in
@@ -183,7 +203,8 @@ How to work
 2. Write down who can reach it and what proves who they are.
 3. Go through each kind's checks against that path.
 4. Compare doors: when the same store is reachable through another door, check that both
-   apply the same rule.
+   apply the same rule. Read the other door's code as you need to, but write no coverage
+   mark for it: it belongs to another lane. A flaw you find there is still a finding.
 
 What counts as a finding
 A finding names an attacker (a stranger; a signed-in member of another tenant; a member
@@ -204,12 +225,12 @@ Write
   this file: when you found nothing, write it empty. A lane with no findings file is not
   finished.
 - <output folder>/coverage/<lane name>.json: { "lane": "<lane name>", "entry_points": [...] },
-  every entry point in your lane, with every kind you were given marked "examined",
-  "partly" (say what was left), "not" (it applies and you did not read it; say why) or
-  "n/a" (it cannot apply here). Every "n/a" needs its reason in that entry point's "notes",
-  naming the kind ("money: no payment on this path."); an "n/a" without one counts as not
-  read. "access-control" and "sign-in-and-sessions" always apply: never "n/a". A kind you
-  leave out counts as not read. A lane across the whole repo writes one entry,
+  every entry point in your lane and no other, with every kind you were given marked
+  "examined", "partly" (say what was left), "not" (it applies and you did not read it; say
+  why) or "n/a" (it cannot apply here). Every "n/a" needs its reason in that entry point's
+  "notes", in the form "<kind>: <reason>" ("money: no payment on this path."); an "n/a"
+  without one counts as not read. "access-control" and "sign-in-and-sessions" always
+  apply: never "n/a". A kind or an entry point you leave out counts as not read. A lane across the whole repo writes one entry,
   { "node": "*", "kinds": { "<its kind>": … } }.
 - <output folder>/notes/<lane name>.jsonl: one line per hardening note.
 
@@ -225,18 +246,23 @@ Once every lane is done:
 node <skill dir>/scripts/security-run.mjs merge-lanes <run folder>
 ```
 
-Two findings are the same when they have the same kind and the same `sink`; the script keeps
-one, joins their evidence, credits every lane (`lanes`), gives it its `fingerprint`
-(`<kind>:<sink>`) and writes `work/merged.jsonl`, and `work/merge.json`: each lane's
-findings file, by hash. A findings file changed or added after the merge makes the merge
-stale, and a stale merge is never full: run `merge-lanes` again. It refuses (exit 1) a finding with no
-sink, naming the lane: send it back to that lane's finder, or fill the sink in from its
-evidence yourself. Its `across_lanes` lists the flaws several lanes reached through
-different doors: the strongest signal the audit produces; the summary says so.
+Two findings are the same when they have the same kind and the same `sink`: a finding's
+identity is its kind and its sink. The script keeps one, joins their evidence, credits every
+lane (`lanes`), gives it its `fingerprint` (`<kind>:<sink>`) and writes `work/merged.jsonl`
+and `work/merge.json`: each lane's findings file by hash with the ids it reported,
+`merged.jsonl`'s hash, and the reports each merged finding came from. It refuses (exit 1):
+- a finding with no sink, naming the lane: send it back to that lane's finder;
+- a drawn lane with no findings file (its finder has not finished);
+- a findings file from a lane not drawn.
 
-Read the merged list once yourself: two findings with different sinks may still be one flaw
-(a helper and its only caller). Fold such a pair by hand in `merged.jsonl`, keeping the sink
-where the fix goes.
+Its `across_lanes` lists the flaws several lanes reached through different doors: the
+strongest signal the audit produces; the summary says so.
+
+**Nobody edits `merged.jsonl`.** Two findings at different sinks stay two findings, even
+when they are one flaw (a helper and its only caller): their second readers say so in the
+verdict's `reason`, and step 5's plan closes both with one log (`closes`). A findings file
+changed after the merge means running `merge-lanes` again; `join` refuses a merge that no
+longer matches.
 
 Also merge what the lanes said `doors.md` got wrong back into it before the second readers
 read it: lanes usually correct it somewhere. Save the draft with `stage: "merged"`.
@@ -247,12 +273,16 @@ Every merged finding goes to a second reader, in **batches of at most eight**, g
 second reader reads one area (at the quick depth, one batch: one second reader reads them
 all). A second reader is a fresh worker that has not seen the lane, and should be the
 strongest model available: one wrong "confirmed" costs the person more than one missed
-finding. Name the batches (`batch-1`, `batch-2`, …) and write them down in
-`<run folder>/work/batches.json`, finding ids only:
+finding. Draw them; the script writes `work/batches.json`:
 
-```json
-{ "batches": [ { "id": "batch-1", "findings": ["reports-api/list-any", "tool-export/any-team"] } ] }
+```bash
+node <skill dir>/scripts/security-run.mjs draw-batches <run folder> \
+  [--batch batch-1=reports-api/list-any,tool-export/any-team --batch batch-2=…]
 ```
+
+Name batches to group by area; without `--batch` it makes batches of eight in order (one
+batch at the quick depth). It refuses a batch over eight at the standard depth, more than
+one at the quick depth, a finding left out or named twice, and drawing twice.
 
 Then save the draft with `stage: "second-readers"` and every batch listed (`done: false`),
 dispatch them as parallel `Agent` calls (at most four at once), and mark each `done` as it
@@ -284,6 +314,8 @@ Verdict
   each one.
 - "refuted": name the guard or the document, with file:line.
 - "unclear": say exactly what would settle it (usually: a request against the running app).
+If two findings in your batch are one flaw at two places, give each its own verdict and say
+so in its "reason".
 
 Grade only the confirmed ones, by the rubric in security-findings.md, and give a
 confidence. A refuted or unclear finding has no severity.
@@ -300,8 +332,10 @@ node <skill dir>/scripts/security-run.mjs join <run folder> --repo <owner/name> 
   --commit <sha> --depth quick|standard --started-at <time> [--partial "<one line>"]
 ```
 
-It joins every merged finding with its verdict (refusing one with no verdict, or a grade on
-anything but a confirmed finding), then writes, in the run folder:
+It first makes every file under the run folder 0600 and every folder 0700, then checks the
+structure and joins every merged finding with the verdict from its own batch (refusing one
+with no verdict, or a grade on anything but a confirmed finding), and writes, in the run
+folder:
 
 - `findings.jsonl`: confirmed first, worst first, then unclear, then refuted;
 - `coverage.json`: the lanes' coverage joined; `notes.jsonl`: the lanes' hardening notes;
@@ -318,41 +352,49 @@ anything but a confirmed finding), then writes, in the run folder:
   kept list, and never marks a finding as gone: a run that read one kind cannot make an
   earlier finding of another kind disappear.
 
-**The audit's rule for a full run** (`security-run.mjs join`). `scope.full` starts at
-`false`. `join` sets it to `true` only when every one of these signs is present, well
-formed and says yes; a sign that is missing or unreadable counts against it, and `join`
+**The audit's rule for a full run** (`security-run.mjs join`). Scripts write a run's
+structure: the scope, which lane owns which entry point and kind, what was merged from what,
+which batch reads which finding. Workers write only claims: findings, coverage marks, notes
+and verdicts, and a claim counts only from the lane or batch the structure assigned it to.
+
+`join` **refuses** a run whose structure is broken or whose merge would lose a finding,
+whatever its depth, and writes nothing:
+
+- a structure file missing (exit 3: run the step that writes it) or not in the shape its
+  script writes (exit 1): `scope.json`, `lanes.json`, `merge.json`, `batches.json`;
+- `lanes.json` drawn for another depth, or naming an entry point that is not in the scope
+  or that is in two lanes;
+- `merged.jsonl` changed since `merge-lanes` wrote it, a findings file changed, added or
+  removed since, or a reported finding that `merged.jsonl` does not hold;
+- `batches.json` that does not hold every merged finding exactly once, or a merged finding
+  with no verdict from its own batch;
+- a coverage file under another lane's name, or a link anywhere in the run folder.
+
+Otherwise `scope.full` starts at `false`, and `join` sets it to `true` only when every one of
+these signs says yes; a sign that is missing or unreadable counts against it, and `join`
 lists those as `missing_signs`:
 
 1. `standard-depth`: the depth is standard.
 2. `not-narrowed`: no `--partial`.
 3. `scope-has-entry-points`: `work/scope.json` lists at least one entry point.
-4. `lanes-recorded`: `work/lanes.json` exists and lists the lanes drawn.
-5. `every-entry-point-in-a-lane`: every entry point in the scope is in a door lane.
-6. `whole-repo-lanes-drawn`: the `secrets-and-config` and `dependencies` lanes are drawn.
-7. `every-lane-wrote-coverage`: every drawn lane wrote `coverage/<lane>.json`.
-8. `every-lane-wrote-findings`: every drawn lane wrote `findings/<lane>.jsonl`, empty when
-   it found nothing.
-9. `no-undrawn-lanes`: no coverage or findings file comes from a lane that was not drawn.
-10. `merge-is-current`: `work/merge.json` (written by `merge-lanes`) matches every findings
-    file as it is now.
-11. `every-entry-point-checked`: every entry point in the scope is checked (below).
-12. `whole-repo-kinds-examined`: each whole-repo kind is `examined` on the node `"*"` by
-    its own lane (the lane named after it); a door lane's `"*"` entry does not count.
+4. `scope-matches-map`: the map, read again at the repo root `work/scope.json` records,
+   gives the same entry points.
+5. `every-entry-point-checked`: every entry point in the scope is checked (below).
+6. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
+   `examined` on the node `"*"` by the lane named after the kind.
 
 An entry point is **checked** when, for every kind the depth reads (quick:
-`access-control`; standard: every kind but the two whole-repo ones), a lane marked it
-(only drawn lanes count once `lanes.json` exists): `access-control` and `sign-in-and-sessions` `examined`, every other kind `examined` or
-`n/a` with a reason (the entry point's `notes` name the kind). A kind no lane listed, an
-`n/a` with no reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not
-read. The coverage line ("Checked N of M") counts by the same rule.
-
-`join` **refuses** (exit 1, nothing written) a run whose own record is broken:
-`scope.json`, `lanes.json` or `merge.json` not in its documented shape, `lanes.json`
-drawn for another depth, or a coverage file whose `lane` is not its file name.
+`access-control`; standard: every kind but the two whole-repo ones), the lane that
+`lanes.json` drew with that entry point and kind marked it: `access-control` and
+`sign-in-and-sessions` `examined`; every other kind `examined`, or `n/a` with a reason in
+the entry point's `notes` in the form `<kind>: <reason>`. A mark from any other lane is
+ignored and listed in `marks_ignored`. A pair its lane did not list, an `n/a` without a
+reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not read. The
+coverage line ("Checked N of M") counts by the same rule.
 
 It prints the counts as JSON (`first_line`, `checked`, `total`, `partly`, `not_checked`, the
-counts by state and severity, `repo_kinds_not_read`, `lanes_without_coverage`,
-`lanes_without_findings`, `lanes_not_drawn`, `missing_signs` and `full`). Save the draft
+counts by state and severity, `marks_ignored`, `verdicts_ignored`, `notes_ignored`,
+`missing_signs` and `full`). Save the draft
 with `stage: "written"` and `coverage: { checked, total }`. Then keep the run:
 
 ```bash
@@ -379,14 +421,24 @@ are left out. A resumed triage runs it again and goes on with `to_decide`.
 
 When the person picks **Look closer** in triage, one finding goes to a fresh second reader
 with the person's note. A merged run never changes, so the new verdict is a small run of its
-own: `new-run` again; save `work/scope.json` from the first run; put that finding's line from
-the first run's `findings.jsonl`, without its verdict's keys (`state`, `severity`,
-`confidence`, `checked`, `reason`, `would_settle`), into `work/merged.jsonl` with `"state":
-"suspected"`; brief the second reader as above, with the person's note under **Findings**;
-then `join` with `--partial "a closer look at <id>"` and `merge`. Add the new run's id (the
-last part of its folder) to the draft's `audit.closer_runs` as soon as `new-run` prints it,
-so a resumed triage selects its finding too. The newest verdict speaks for the finding in
-`findings.json`. Ask about it again in the next round.
+own, through the same scripts:
+
+```bash
+node <skill dir>/../_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source logbook-audit
+node <skill dir>/scripts/security-scope.mjs <repo root> --into <closer run folder>
+node <skill dir>/scripts/security-run.mjs closer <closer run folder> --from <first run folder> --finding <id>
+node <skill dir>/scripts/security-run.mjs merge-lanes <closer run folder>
+node <skill dir>/scripts/security-run.mjs draw-batches <closer run folder>
+```
+
+`closer` copies the finding from the first run's `findings.jsonl` without its verdict, and
+draws one lane, `closer-look`, with no entry points. Brief the second reader as in step 6,
+for `batch-1`, with the person's note under **Findings**; then `join` with `--depth
+standard --partial "a closer look at <id>"`, and the store's `merge`. It reads no entry
+point, so it is never full. Add the new run's id (the last part of its folder) to the
+draft's `audit.closer_runs` as soon as `new-run` prints it, so a resumed triage selects its
+finding too. The newest verdict speaks for the finding in `findings.json`. Ask about it
+again in the next round.
 
 **A closer look cut short.** A session that stopped after `new-run` and before that run's
 `merge` resumes with an id in `closer_runs` that the store does not hold: `triage` names it
@@ -398,5 +450,7 @@ it, and the finding is asked about with the verdict it had.
 ## Running only part of it
 
 A person may ask for one door, one kind or one branch's changes. The steps are the same with
-a smaller scope; `join` gets `--partial` with a line naming that scope, the coverage line
-names it too, and the run is never full, so a partial audit can never read as a whole one.
+a smaller scope: `draw-lanes` gets `--partial`, with only the lanes for that part (and
+`--kinds <kind>,…` for one kind; a whole-repo kind there draws its lane), and `join` gets
+`--partial` with a line naming that scope. The coverage line names it too, and the run is
+never full, so a partial audit can never read as a whole one.

@@ -99,20 +99,8 @@ export function repoLaneCoverage(kind, status = "examined") {
   return { lane: kind, entry_points: [{ node: "*", kinds: { [kind]: status } }] };
 }
 
-/** The door lanes of a standard run over the invented app, and the two whole-repo lanes. */
+/** The door lanes of a standard run over the invented app; draw-lanes adds the two whole-repo lanes. */
 export const DOOR_LANES = {
   "session-routes": ["export-job", "payments-webhook", "reports-api", "reports-page"],
   "agent-tools": ["tool-export", "tool-list"],
 };
-export const REPO_KINDS = ["secrets-and-config", "dependencies"];
-
-/** work/lanes.json for a standard run: every door lane with every door kind, and both whole-repo lanes. */
-export function lanesRecord(depth = "standard") {
-  return {
-    depth,
-    lanes: [
-      ...Object.entries(DOOR_LANES).map(([id, eps]) => ({ id, entry_points: eps, kinds: DOOR_KINDS })),
-      ...REPO_KINDS.map((k) => ({ id: k, entry_points: ["*"], kinds: [k] })),
-    ],
-  };
-}

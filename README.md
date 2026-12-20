@@ -215,37 +215,45 @@ on the doors that reach your most important data; `standard` is the default; `de
 (trying findings against the running app) is not available yet. The audit reads code only,
 and its workers never write to the board.
 
-**The audit's rule for a full run** (`security-run.mjs join`). `scope.full` starts at
-`false`. `join` sets it to `true` only when every one of these signs is present, well
-formed and says yes; a sign that is missing or unreadable counts against it, and `join`
+**The audit's rule for a full run** (`security-run.mjs join`). Scripts write a run's
+structure: the scope, which lane owns which entry point and kind, what was merged from what,
+which batch reads which finding. Workers write only claims: findings, coverage marks, notes
+and verdicts, and a claim counts only from the lane or batch the structure assigned it to.
+
+`join` **refuses** a run whose structure is broken or whose merge would lose a finding,
+whatever its depth, and writes nothing:
+
+- a structure file missing (exit 3: run the step that writes it) or not in the shape its
+  script writes (exit 1): `scope.json`, `lanes.json`, `merge.json`, `batches.json`;
+- `lanes.json` drawn for another depth, or naming an entry point that is not in the scope
+  or that is in two lanes;
+- `merged.jsonl` changed since `merge-lanes` wrote it, a findings file changed, added or
+  removed since, or a reported finding that `merged.jsonl` does not hold;
+- `batches.json` that does not hold every merged finding exactly once, or a merged finding
+  with no verdict from its own batch;
+- a coverage file under another lane's name, or a link anywhere in the run folder.
+
+Otherwise `scope.full` starts at `false`, and `join` sets it to `true` only when every one of
+these signs says yes; a sign that is missing or unreadable counts against it, and `join`
 lists those as `missing_signs`:
 
 1. `standard-depth`: the depth is standard.
 2. `not-narrowed`: no `--partial`.
 3. `scope-has-entry-points`: `work/scope.json` lists at least one entry point.
-4. `lanes-recorded`: `work/lanes.json` exists and lists the lanes drawn.
-5. `every-entry-point-in-a-lane`: every entry point in the scope is in a door lane.
-6. `whole-repo-lanes-drawn`: the `secrets-and-config` and `dependencies` lanes are drawn.
-7. `every-lane-wrote-coverage`: every drawn lane wrote `coverage/<lane>.json`.
-8. `every-lane-wrote-findings`: every drawn lane wrote `findings/<lane>.jsonl`, empty when
-   it found nothing.
-9. `no-undrawn-lanes`: no coverage or findings file comes from a lane that was not drawn.
-10. `merge-is-current`: `work/merge.json` (written by `merge-lanes`) matches every findings
-    file as it is now.
-11. `every-entry-point-checked`: every entry point in the scope is checked (below).
-12. `whole-repo-kinds-examined`: each whole-repo kind is `examined` on the node `"*"` by
-    its own lane (the lane named after it); a door lane's `"*"` entry does not count.
+4. `scope-matches-map`: the map, read again at the repo root `work/scope.json` records,
+   gives the same entry points.
+5. `every-entry-point-checked`: every entry point in the scope is checked (below).
+6. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
+   `examined` on the node `"*"` by the lane named after the kind.
 
 An entry point is **checked** when, for every kind the depth reads (quick:
-`access-control`; standard: every kind but the two whole-repo ones), a lane marked it
-(only drawn lanes count once `lanes.json` exists): `access-control` and `sign-in-and-sessions` `examined`, every other kind `examined` or
-`n/a` with a reason (the entry point's `notes` name the kind). A kind no lane listed, an
-`n/a` with no reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not
-read. The coverage line ("Checked N of M") counts by the same rule.
-
-`join` **refuses** (exit 1, nothing written) a run whose own record is broken:
-`scope.json`, `lanes.json` or `merge.json` not in its documented shape, `lanes.json`
-drawn for another depth, or a coverage file whose `lane` is not its file name.
+`access-control`; standard: every kind but the two whole-repo ones), the lane that
+`lanes.json` drew with that entry point and kind marked it: `access-control` and
+`sign-in-and-sessions` `examined`; every other kind `examined`, or `n/a` with a reason in
+the entry point's `notes` in the form `<kind>: <reason>`. A mark from any other lane is
+ignored and listed in `marks_ignored`. A pair its lane did not list, an `n/a` without a
+reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not read. The
+coverage line ("Checked N of M") counts by the same rule.
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.

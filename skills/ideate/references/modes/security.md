@@ -178,7 +178,8 @@ are offered as one log.
   must not say which request reads another tenant's rows. Details live in the findings
   folder and in the logs.
 - **Workers never write to the board.** Finders and second readers read code and write only
-  under the run folder's `work/`; the director files the logs.
+  their claims under the run folder's `work/`; the scripts write the run's structure, and
+  the director files the logs.
 - A kind of finding that appears three times or more is offered as a proposed harness rule.
 
 ## Done well looks like
