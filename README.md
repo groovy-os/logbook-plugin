@@ -207,15 +207,45 @@ entry points are what it checks, and in a repo without one it says so and points
 `/logbook:map init`. Finders read one door (or one cross-cutting concern) each, a fresh
 second reader tries to disprove every finding from the code, and only what survives is
 graded. Step 3 shows what was found, starting with "Checked N of M entry points" and what was
-only partly read (an entry point counts only when every kind was read on it, so the line
-never overstates); it never calls the app secure. Only a standard run that checked every
-entry point and the whole-repo lanes can mark an earlier finding gone. Step 4 goes through the confirmed findings
-with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
+only partly read; it never calls the app secure. Only a full run can mark an earlier finding
+gone, by the rule below. Step 4 goes through the confirmed findings with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
 reason), or **Look closer**. Your decisions are kept in the findings folder (below); the
 logs you approve are filed as usual, one per fix. `--depth quick` reads only access control
 on the doors that reach your most important data; `standard` is the default; `deep`
 (trying findings against the running app) is not available yet. The audit reads code only,
 and its workers never write to the board.
+
+**The audit's rule for a full run** (`security-run.mjs join`). `scope.full` starts at
+`false`. `join` sets it to `true` only when every one of these signs is present, well
+formed and says yes; a sign that is missing or unreadable counts against it, and `join`
+lists those as `missing_signs`:
+
+1. `standard-depth`: the depth is standard.
+2. `not-narrowed`: no `--partial`.
+3. `scope-has-entry-points`: `work/scope.json` lists at least one entry point.
+4. `lanes-recorded`: `work/lanes.json` exists and lists the lanes drawn.
+5. `every-entry-point-in-a-lane`: every entry point in the scope is in a door lane.
+6. `whole-repo-lanes-drawn`: the `secrets-and-config` and `dependencies` lanes are drawn.
+7. `every-lane-wrote-coverage`: every drawn lane wrote `coverage/<lane>.json`.
+8. `every-lane-wrote-findings`: every drawn lane wrote `findings/<lane>.jsonl`, empty when
+   it found nothing.
+9. `no-undrawn-lanes`: no coverage or findings file comes from a lane that was not drawn.
+10. `merge-is-current`: `work/merge.json` (written by `merge-lanes`) matches every findings
+    file as it is now.
+11. `every-entry-point-checked`: every entry point in the scope is checked (below).
+12. `whole-repo-kinds-examined`: each whole-repo kind is `examined` on the node `"*"` by
+    its own lane (the lane named after it); a door lane's `"*"` entry does not count.
+
+An entry point is **checked** when, for every kind the depth reads (quick:
+`access-control`; standard: every kind but the two whole-repo ones), a lane marked it
+(only drawn lanes count once `lanes.json` exists): `access-control` and `sign-in-and-sessions` `examined`, every other kind `examined` or
+`n/a` with a reason (the entry point's `notes` name the kind). A kind no lane listed, an
+`n/a` with no reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not
+read. The coverage line ("Checked N of M") counts by the same rule.
+
+`join` **refuses** (exit 1, nothing written) a run whose own record is broken:
+`scope.json`, `lanes.json` or `merge.json` not in its documented shape, `lanes.json`
+drawn for another depth, or a coverage file whose `lane` is not its file name.
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.

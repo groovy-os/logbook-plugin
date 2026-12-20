@@ -879,7 +879,10 @@ its mode file. Everything above applies except where this section says otherwise
 
   Which findings to ask about comes from `security-run.mjs triage` (`references/security/
   audit.md`, the end of section 7), never from `last_run`: pass `--also` with each id in
-  `audit.closer_runs`. A resumed triage runs it again and goes on with `to_decide`.
+  `audit.closer_runs`. A resumed triage runs it again and goes on with `to_decide`. When
+  its `also_not_in_store` names a closer-look run (cut short before its merge), tell the
+  person that closer look did not finish and offer to look again (`references/security/
+  audit.md`, **A closer look cut short**); never drop it quietly.
 
   The person's name is the one Logbook shows (`whoami`, or `list_team`). **File a log** is
   recorded at filing (step 6.9). After each round, show the readiness list and what is left

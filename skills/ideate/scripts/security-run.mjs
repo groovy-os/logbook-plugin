@@ -4,37 +4,40 @@
 // rule rather than by hand. No dependencies.
 //
 //   node security-run.mjs server
-//       the Logbook server whose folder the findings go under, by the harness
-//       loader's own rule (resolveServer); prints server=, from= and maybe note=
+//       the Logbook server whose folder the findings go under: the address in
+//       the person's logbook MCP entry (serverFor); prints server=, from= and
+//       maybe note=; never a key
 //   node security-run.mjs merge-lanes <run folder>
 //       work/findings/<lane>.jsonl -> work/merged.jsonl: one finding per kind and
-//       sink, crediting every lane that reached it; prints the counts as JSON
+//       sink, crediting every lane that reached it; also work/merge.json, each
+//       lane's findings file by hash, so join can tell the merge is current;
+//       prints the counts as JSON
 //   node security-run.mjs join <run folder> --repo <owner/name> --commit <sha>
 //       --depth quick|standard --started-at <time> [--partial <note>]
 //       work/merged.jsonl + work/verdicts/*.jsonl + work/coverage/*.json +
-//       work/notes/*.jsonl + work/scope.json (+ work/lanes.json) -> run.json,
+//       work/notes/*.jsonl + work/scope.json + work/lanes.json + work/merge.json -> run.json,
 //       findings.jsonl, coverage.json, notes.jsonl and summary.md; prints the
 //       counts as JSON
 //   node security-run.mjs triage <run folder> [--also <run id>]...
 //       the findings to triage, from the board's findings.json and triage.json:
 //       every entry whose runs hold this run (or an --also run), whoever
-//       reported it last; prints JSON
+//       reported it last; prints JSON, naming any --also run not in the store
 //
 // What "checked" and "full" mean (the coverage line and run.json's
-// scope.full follow the same rule, so neither can overstate):
-//   - an entry point is checked when a lane marked access-control "examined"
-//     and every other kind the depth reads "examined" or "n/a" (quick reads
-//     access-control only; standard reads DOOR_KINDS). A kind no lane listed
-//     for it counts as not read; "n/a" counts only when a finder wrote it.
-//   - a run is full only at the standard depth, not narrowed (--partial), with
-//     every entry point checked, both whole-repo kinds (REPO_KINDS) marked
-//     "examined" on the whole repo (node "*") by their lanes, and, when
-//     work/lanes.json lists the lanes drawn, a coverage file from each.
-//
-// The run folder is the one `security-store.mjs new-run` made; the workers
-// write only under its work/ folder. After `join`, `security-store.mjs merge
-// <run folder>` merges it into the board's kept list. The formats are in
-// skills/_shared/references/security-findings.md.
+// scope.full follow the same rule, so neither can overstate). Both start from
+// "no" and need proof; a missing or unreadable sign counts against them.
+//   - an entry point is checked when every kind the depth reads (quick:
+//     access-control; standard: DOOR_KINDS) is marked for it by a drawn lane:
+//     access-control and sign-in-and-sessions "examined", every other kind
+//     "examined" or "n/a" with a reason (the entry point's notes name the
+//     kind). A kind no lane listed is not read; an n/a with no reason, or on a
+//     kind that always applies, is not read.
+//   - a run is full when every sign in FULL_SIGNS holds (see SIGNS below).
+//     join prints the missing ones as missing_signs.
+//   - join refuses (exit 1, nothing written) a run whose own record is
+//     broken: scope.json, lanes.json or merge.json not in its documented
+//     shape, lanes.json for another depth, a coverage file under another
+//     lane's name.
 //
 // Exit codes: 0 done, 1 refused (a finding with no sink, a merged finding with
 // no verdict, a grade on a finding that is not confirmed, a file the store would
@@ -42,6 +45,7 @@
 // nothing written), 3 could not run (a missing or bad argument, a missing input
 // file, deep asked for).
 
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +59,7 @@ import {
   checkRun,
   checkTriage,
   KEPT_FILE,
+  RUN_ID_RE,
   TRIAGE_FILE,
   fingerprintOf,
   isTime,
@@ -84,8 +89,17 @@ export const REPO_KINDS = ["secrets-and-config", "dependencies"];
 export const WHOLE_REPO = "*";
 /** What each depth reads on an entry point. Quick: access control only. */
 export const DEPTH_KINDS = { quick: ["access-control"], standard: DOOR_KINDS };
-/** How a kind's statuses combine across lanes that list the same entry point: the best reading counts. */
-const STATUS_RANK = { examined: 3, "n/a": 2, partly: 1, not: 0 };
+/** Kinds that always apply to an entry point: never n/a. */
+export const NEVER_NA = ["access-control", "sign-in-and-sessions"];
+/** A lane's (and a batch's) id: kebab-case; it names the lane's files. */
+export const LANE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * How a kind's statuses combine across lanes that list the same entry point:
+ * the best reading counts. An n/a with no reason naming the kind, or on a kind
+ * that always applies, is not a reading.
+ */
+const STATUS_RANK = { examined: 4, "n/a": 3, partly: 2, not: 1, "n/a without a reason": 0, "n/a, but it always applies": 0 };
+const READ = new Set(["examined", "n/a"]);
 
 class CannotRun extends Error {}
 class Refused extends Error {}
@@ -150,23 +164,40 @@ export function mergeLanes(lanes) {
   return { merged, errors, across, reported };
 }
 
+/** A finder's mark for one kind on one entry point, with its reason checked. */
+function markOf(kind, status, notes) {
+  if (status !== "n/a") return status;
+  if (NEVER_NA.includes(kind)) return "n/a, but it always applies";
+  return typeof notes === "string" && notes.includes(kind) ? "n/a" : "n/a without a reason";
+}
+
 /**
  * The coverage line's numbers, against the scope's entry points, by the rule
  * at the top of this file. Never rounded up: an entry point no lane mentions,
- * or a kind no lane listed for it, is not read. Returns { checked, partly,
- * partlyWhat, notChecked, extra, repoKinds } (repoKinds: each whole-repo
- * kind's best status, or "not listed").
+ * or a kind no lane listed for it, is not read. `lanes` is the coverage files'
+ * content ({ lane, entry_points }), from drawn lanes only when lanes were
+ * drawn. A whole-repo kind counts only from its own lane (the lane named after
+ * it), on the node "*". Returns { checked, partly, partlyWhat, notChecked,
+ * extra, repoKinds } (repoKinds: each whole-repo kind's mark, or "not listed").
  */
 export function countCoverage(entryPoints, lanes, depth = "standard") {
   const kinds = DEPTH_KINDS[depth] || DOOR_KINDS;
-  const best = new Map(); // node -> { kind: status }
-  for (const lane of lanes) {
-    for (const ep of lane.entry_points || []) {
-      const have = best.get(ep.node) || {};
-      for (const [k, st] of Object.entries(ep.kinds || {})) {
-        if (!(st in STATUS_RANK)) continue;
-        if (!(k in have) || STATUS_RANK[st] > STATUS_RANK[have[k]]) have[k] = st;
+  const best = new Map(); // node -> { kind: mark }
+  const repo = {};
+  const better = (have, k, m) => {
+    if (!(m in STATUS_RANK)) return;
+    if (!(k in have) || STATUS_RANK[m] > STATUS_RANK[have[k]]) have[k] = m;
+  };
+  for (const lane of Array.isArray(lanes) ? lanes : []) {
+    for (const ep of Array.isArray(lane?.entry_points) ? lane.entry_points : []) {
+      if (typeof ep?.node !== "string") continue;
+      const marks = ep.kinds && typeof ep.kinds === "object" ? Object.entries(ep.kinds) : [];
+      if (ep.node === WHOLE_REPO) {
+        for (const [k, st] of marks) if (REPO_KINDS.includes(k) && lane.lane === k) better(repo, k, markOf(k, st, ep.notes));
+        continue;
       }
+      const have = best.get(ep.node) || {};
+      for (const [k, st] of marks) better(have, k, markOf(k, st, ep.notes));
       best.set(ep.node, have);
     }
   }
@@ -176,33 +207,114 @@ export function countCoverage(entryPoints, lanes, depth = "standard") {
   const partlyWhat = {};
   for (const id of entryPoints) {
     const have = best.get(id) || {};
-    const read = (k) => (k === "access-control" ? have[k] === "examined" : have[k] === "examined" || have[k] === "n/a");
+    const read = (k) => READ.has(have[k]) && !(NEVER_NA.includes(k) && have[k] !== "examined");
     if (kinds.every(read)) checked.push(id);
-    else if (Object.values(have).some((st) => st === "examined" || st === "partly")) {
+    else if (Object.values(have).some((m) => m === "examined" || m === "partly")) {
       partly.push(id);
       partlyWhat[id] = kinds.filter((k) => !read(k)).map((k) => `${k} ${have[k] ?? "not listed"}`);
     } else notChecked.push(id);
   }
-  const whole = best.get(WHOLE_REPO) || {};
-  const repoKinds = Object.fromEntries(REPO_KINDS.map((k) => [k, whole[k] ?? "not listed"]));
-  const extra = [...best.keys()].filter((id) => id !== WHOLE_REPO && !entryPoints.includes(id)).sort();
+  const repoKinds = Object.fromEntries(REPO_KINDS.map((k) => [k, repo[k] ?? "not listed"]));
+  const extra = [...best.keys()].filter((id) => !entryPoints.includes(id)).sort();
   return { checked, partly, partlyWhat, notChecked, extra, repoKinds };
 }
 
 /**
- * Whether a run is full: standard, not narrowed, every entry point checked,
- * every whole-repo kind examined, and every lane drawn (lanes.json) reported.
+ * The signs of a full run, in order. Each reads the evidence `join` gathered
+ * and says yes only when the sign is there and right; anything missing,
+ * unreadable or throwing is a no. Evidence: { depth, partial, entryPoints,
+ * cov, lanes (lanes.json's lanes, or null when there is none), coverageLanes,
+ * findingsLanes (the lane names of the files in work/coverage and
+ * work/findings), mergeCurrent }.
  */
-export function isFull({ depth, partial, entryPoints, cov, lanesWithoutCoverage = [] }) {
-  return (
-    depth === "standard" &&
-    partial === undefined &&
-    entryPoints.length > 0 &&
-    cov.checked.length === entryPoints.length &&
-    REPO_KINDS.every((k) => cov.repoKinds[k] === "examined") &&
-    lanesWithoutCoverage.length === 0
-  );
+const SIGNS = [
+  ["standard-depth", (e) => e.depth === "standard"],
+  ["not-narrowed", (e) => "partial" in e && e.partial === undefined],
+  ["scope-has-entry-points", (e) => Array.isArray(e.entryPoints) && e.entryPoints.length > 0],
+  ["lanes-recorded", (e) => Array.isArray(e.lanes) && e.lanes.length > 0],
+  ["every-entry-point-in-a-lane", (e) => e.entryPoints.length > 0 && e.entryPoints.every((ep) => e.lanes.some((l) => !REPO_KINDS.includes(l.id) && l.entry_points.includes(ep)))],
+  ["whole-repo-lanes-drawn", (e) => REPO_KINDS.every((k) => e.lanes.some((l) => l.id === k))],
+  ["every-lane-wrote-coverage", (e) => e.lanes.length > 0 && e.lanes.every((l) => e.coverageLanes.includes(l.id))],
+  ["every-lane-wrote-findings", (e) => e.lanes.length > 0 && e.lanes.every((l) => e.findingsLanes.includes(l.id))],
+  ["no-undrawn-lanes", (e) => [...e.coverageLanes, ...e.findingsLanes].every((id) => e.lanes.some((l) => l.id === id))],
+  ["merge-is-current", (e) => e.mergeCurrent === true],
+  ["every-entry-point-checked", (e) => e.entryPoints.length > 0 && e.cov.checked.length === e.entryPoints.length && e.entryPoints.every((ep) => e.cov.checked.includes(ep))],
+  ["whole-repo-kinds-examined", (e) => REPO_KINDS.every((k) => e.cov.repoKinds[k] === "examined")],
+];
+export const FULL_SIGNS = SIGNS.map(([id]) => id);
+
+/** Whether a run is full: every sign says yes. Returns { full, missing }. */
+export function isFull(evidence) {
+  const missing = [];
+  for (const [id, holds] of SIGNS) {
+    let yes = false;
+    try {
+      yes = holds(evidence || {}) === true;
+    } catch {
+      yes = false;
+    }
+    if (!yes) missing.push(id);
+  }
+  return { full: missing.length === 0, missing };
 }
+
+/**
+ * work/lanes.json, checked: { depth, lanes: [{ id, entry_points, kinds }] },
+ * no other keys. Door lanes: entry points by map node id (not "*"), kinds from
+ * DOOR_KINDS. Whole-repo lanes: id one of REPO_KINDS, entry_points ["*"],
+ * kinds [their id]. Returns { errors, depth, lanes }.
+ */
+export function checkLanesRecord(v) {
+  const errors = [];
+  const bad = (m) => errors.push(`work/lanes.json ${m}`);
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { errors: ["work/lanes.json: must be an object { depth, lanes }"] };
+  for (const k of Object.keys(v)) if (!["depth", "lanes"].includes(k)) bad(`${k}: not a key of lanes.json (depth, lanes)`);
+  if (!["quick", "standard"].includes(v.depth)) bad("depth: must be quick or standard");
+  if (!Array.isArray(v.lanes)) {
+    bad("lanes: must be a list");
+    return { errors };
+  }
+  const ids = new Set();
+  const strings = (x) => Array.isArray(x) && x.length > 0 && x.every((s) => typeof s === "string" && s.length > 0);
+  v.lanes.forEach((l, i) => {
+    const at = `lanes[${i}]`;
+    if (!l || typeof l !== "object" || Array.isArray(l)) return bad(`${at}: must be an object { id, entry_points, kinds }`);
+    for (const k of Object.keys(l)) if (!["id", "entry_points", "kinds"].includes(k)) bad(`${at}.${k}: not a key of a lane (id, entry_points, kinds)`);
+    if (typeof l.id !== "string" || !LANE_ID_RE.test(l.id)) return bad(`${at}.id: a lane's name, kebab-case`);
+    if (ids.has(l.id)) bad(`${at}.id: ${l.id} is listed twice`);
+    ids.add(l.id);
+    if (!strings(l.entry_points)) bad(`${at}.entry_points: a list of map node ids`);
+    if (!strings(l.kinds)) bad(`${at}.kinds: a list of kinds`);
+    if (!strings(l.entry_points) || !strings(l.kinds)) return;
+    if (REPO_KINDS.includes(l.id)) {
+      if (l.entry_points.length !== 1 || l.entry_points[0] !== WHOLE_REPO) bad(`${at}.entry_points: the ${l.id} lane reads the whole repo, ["*"]`);
+      if (l.kinds.length !== 1 || l.kinds[0] !== l.id) bad(`${at}.kinds: the ${l.id} lane reads its own kind, ["${l.id}"]`);
+    } else {
+      if (l.entry_points.includes(WHOLE_REPO)) bad(`${at}.entry_points: "*" belongs to the whole-repo lanes (${REPO_KINDS.join(", ")})`);
+      for (const k of l.kinds) if (!DOOR_KINDS.includes(k)) bad(`${at}.kinds: ${k} is not a door kind (${DOOR_KINDS.join(", ")})`);
+    }
+  });
+  return errors.length ? { errors } : { errors, depth: v.depth, lanes: v.lanes };
+}
+
+/** work/merge.json, checked: { lanes: { <lane>: <sha256 of its findings file> } }. */
+function checkMergeRecord(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).some((k) => k !== "lanes") || !v.lanes || typeof v.lanes !== "object" || Array.isArray(v.lanes))
+    return { errors: ["work/merge.json: must be { lanes: { <lane>: <sha256> } }, as merge-lanes writes it; run merge-lanes again"] };
+  for (const [k, h] of Object.entries(v.lanes)) if (typeof h !== "string" || !/^[0-9a-f]{64}$/.test(h)) return { errors: [`work/merge.json lanes.${k}: must be a sha256; run merge-lanes again`] };
+  return { errors: [], lanes: v.lanes };
+}
+
+/** scope.json, checked: entry_points a list of { id } with unique string ids. Returns { errors, entryPoints }. */
+function checkScope(v) {
+  if (!v || typeof v !== "object" || !Array.isArray(v.entry_points)) return { errors: ["work/scope.json: must be security-scope.mjs's output, with a list entry_points"] };
+  const ids = v.entry_points.map((e) => e?.id);
+  if (!ids.every((id) => typeof id === "string" && id.length > 0)) return { errors: ["work/scope.json: every entry point has an id"] };
+  if (new Set(ids).size !== ids.length) return { errors: ["work/scope.json: an entry point is listed twice"] };
+  return { errors: [], entryPoints: ids };
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 /** Join merged findings with their verdicts. Returns { findings, errors }. */
 export function joinVerdicts(merged, verdicts, commit) {
@@ -378,11 +490,13 @@ function mergeLanesCmd(args) {
   if (opts._.length !== 1) throw new CannotRun(`merge-lanes needs one run folder\n${USAGE}`);
   const dir = runFolder(opts._[0]);
   const errors = [];
-  const lanes = filesIn(join(dir, "work", "findings"), ".jsonl").map(({ name, text }) => ({ lane: name, findings: parseLines(text, `${name}.jsonl`, errors) }));
+  const files = filesIn(join(dir, "work", "findings"), ".jsonl");
+  const lanes = files.map(({ name, text }) => ({ lane: name, findings: parseLines(text, `${name}.jsonl`, errors) }));
   if (errors.length) throw new Refused(`lanes not merged:\n  ${errors.join("\n  ")}`);
   const r = mergeLanes(lanes);
   if (r.errors.length) throw new Refused(`lanes not merged; nothing written:\n  ${r.errors.join("\n  ")}`);
   writeWhole(join(dir, "work", "merged.jsonl"), r.merged.map((f) => JSON.stringify(f)).join("\n") + (r.merged.length ? "\n" : ""));
+  writeWhole(join(dir, "work", "merge.json"), JSON.stringify({ lanes: Object.fromEntries(files.map(({ name, text }) => [name, sha256(text)])) }, null, 2) + "\n");
   process.stdout.write(JSON.stringify({ lanes: lanes.length, reported: r.reported, merged: r.merged.length, across_lanes: r.across }, null, 2) + "\n");
   return 0;
 }
@@ -403,18 +517,49 @@ function joinCmd(args) {
   const mergedPath = join(work, "merged.jsonl");
   if (!existsSync(scopePath)) throw new CannotRun(`no ${scopePath}: save security-scope.mjs's output there first`);
   if (!existsSync(mergedPath)) throw new CannotRun(`no ${mergedPath}: run merge-lanes first`);
-  const scope = JSON.parse(readFileSync(scopePath, "utf8"));
-  const entryPoints = (scope.entry_points || []).map((e) => e.id);
+  const readJson = (path, name) => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch (e) {
+      throw new Refused(`work/${name}: invalid JSON (${e.message}); nothing written`);
+    }
+  };
+  const sc = checkScope(readJson(scopePath, "scope.json"));
+  if (sc.errors.length) throw new Refused(`run not joined; nothing written:\n  ${sc.errors.join("\n  ")}`);
+  const entryPoints = sc.entryPoints;
   const merged = parseLines(readFileSync(mergedPath, "utf8"), "merged.jsonl", errors);
   const verdicts = filesIn(join(work, "verdicts"), ".jsonl").flatMap(({ name, text }) => parseLines(text, `verdicts/${name}.jsonl`, errors));
   const laneCov = filesIn(join(work, "coverage"), ".json").map(({ name, text }) => {
     try {
-      return JSON.parse(text);
+      const v = JSON.parse(text);
+      if (v?.lane !== name) errors.push(`coverage/${name}.json: its lane is ${JSON.stringify(v?.lane)}; a lane's coverage file is named after the lane`);
+      return v;
     } catch (e) {
       errors.push(`coverage/${name}.json: invalid JSON (${e.message})`);
       return { lane: name, entry_points: [] };
     }
   });
+  const findingsLanes = filesIn(join(work, "findings"), ".jsonl");
+  // The lanes drawn (work/lanes.json) and the merge (work/merge.json): absent
+  // is a missing sign; present but broken is a broken record, refused.
+  let drawn = null;
+  const lanesPath = join(work, "lanes.json");
+  if (existsSync(lanesPath)) {
+    const lr = checkLanesRecord(readJson(lanesPath, "lanes.json"));
+    if (lr.errors.length) throw new Refused(`run not joined; nothing written:\n  ${lr.errors.join("\n  ")}`);
+    if (lr.depth !== opts.depth) throw new Refused(`run not joined; nothing written: work/lanes.json was drawn for the ${lr.depth} depth, and join was given --depth ${opts.depth}`);
+    drawn = lr.lanes;
+  }
+  let mergeCurrent = false;
+  const mergeRecPath = join(work, "merge.json");
+  if (existsSync(mergeRecPath)) {
+    const mr = checkMergeRecord(readJson(mergeRecPath, "merge.json"));
+    if (mr.errors.length) throw new Refused(`run not joined; nothing written:\n  ${mr.errors.join("\n  ")}`);
+    const now = Object.fromEntries(findingsLanes.map(({ name, text }) => [name, sha256(text)]));
+    const a = Object.keys(mr.lanes).sort();
+    const b = Object.keys(now).sort();
+    mergeCurrent = a.length === b.length && a.every((k, i) => k === b[i] && mr.lanes[k] === now[k]);
+  }
   const notes = filesIn(join(work, "notes"), ".jsonl").flatMap(({ name, text }) => parseLines(text, `notes/${name}.jsonl`, errors));
   if (errors.length) throw new Refused(`run not joined; nothing written:\n  ${errors.join("\n  ")}`);
 
@@ -423,21 +568,24 @@ function joinCmd(args) {
   const coverage = { lanes: laneCov };
   const coverageText = JSON.stringify(coverage, null, 2) + "\n";
   const notesText = notes.map((x) => JSON.stringify(x)).join("\n") + (notes.length ? "\n" : "");
-  const cov = countCoverage(entryPoints, laneCov, opts.depth);
-  // The lanes drawn (work/lanes.json, when the director saved it): each must have reported.
-  let lanesWithoutCoverage = [];
-  const lanesPath = join(work, "lanes.json");
-  if (existsSync(lanesPath)) {
-    let drawn;
-    try {
-      drawn = JSON.parse(readFileSync(lanesPath, "utf8"));
-    } catch (e) {
-      throw new Refused(`work/lanes.json: invalid JSON (${e.message}); nothing written`);
-    }
-    const reported = new Set(laneCov.map((l) => l.lane));
-    lanesWithoutCoverage = (Array.isArray(drawn?.lanes) ? drawn.lanes : []).map((l) => l?.id).filter((id) => typeof id === "string" && !reported.has(id));
-  }
-  const full = isFull({ depth: opts.depth, partial: opts.partial, entryPoints, cov, lanesWithoutCoverage });
+  // Coverage from a lane not drawn is not counted, when lanes were drawn.
+  const coverageLanes = laneCov.map((l) => l.lane);
+  const drawnIds = drawn ? drawn.map((l) => l.id) : null;
+  const cov = countCoverage(entryPoints, drawnIds ? laneCov.filter((l) => drawnIds.includes(l.lane)) : laneCov, opts.depth);
+  const fullness = isFull({
+    depth: opts.depth,
+    partial: opts.partial,
+    entryPoints,
+    cov,
+    lanes: drawn,
+    coverageLanes,
+    findingsLanes: findingsLanes.map((f) => f.name),
+    mergeCurrent,
+  });
+  const full = fullness.full;
+  const lanesWithoutCoverage = drawnIds ? drawnIds.filter((id) => !coverageLanes.includes(id)) : [];
+  const lanesWithoutFindings = drawnIds ? drawnIds.filter((id) => !findingsLanes.some((f) => f.name === id)) : [];
+  const lanesNotDrawn = drawnIds ? [...new Set([...coverageLanes, ...findingsLanes.map((f) => f.name)])].filter((id) => !drawnIds.includes(id)).sort() : [];
 
   // A join run again before the store's merge keeps the run's end, so the run
   // stays the same run (the store refuses one id with two run.json files).
@@ -493,6 +641,9 @@ function joinCmd(args) {
     by_severity: bySeverity,
     repo_kinds_not_read: opts.depth === "standard" ? REPO_KINDS.filter((k) => cov.repoKinds[k] !== "examined") : [],
     lanes_without_coverage: lanesWithoutCoverage,
+    lanes_without_findings: lanesWithoutFindings,
+    lanes_not_drawn: lanesNotDrawn,
+    missing_signs: fullness.missing,
     full: run.scope.full,
   };
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
@@ -544,6 +695,7 @@ function triageCmd(args) {
     else if (args[i].startsWith("--")) throw new CannotRun(`unexpected argument ${JSON.stringify(args[i])}\n${USAGE}`);
     else rest.push(args[i]);
   }
+  for (const id of runIds) if (!RUN_ID_RE.test(id)) throw new CannotRun(`--also takes a run id, as new-run made it; got ${JSON.stringify(id)}`);
   if (rest.length !== 1) throw new CannotRun(`triage needs one run folder\n${USAGE}`);
   const dir = runFolder(rest[0]);
   const store = dirname(dirname(dir));
@@ -560,7 +712,12 @@ function triageCmd(args) {
     if (t.errors.length) throw new Refused(`${triagePath} cannot be read:\n  ${t.errors.join("\n  ")}`);
     triage = t.triage;
   }
-  process.stdout.write(JSON.stringify(triageList(k.kept, triage, runIds), null, 2) + "\n");
+  // A closer-look run cut short (never joined and merged) is not in the
+  // store: its finding is not lost silently, it is named.
+  const stored = new Set(k.kept.runs.map((r) => r.id));
+  const missing = runIds.slice(1).filter((id) => !stored.has(id));
+  for (const id of missing) process.stderr.write(`security-run: closer-look run ${id} is not in the store (cut short before join and merge); tell the person, and offer to look again\n`);
+  process.stdout.write(JSON.stringify({ ...triageList(k.kept, triage, runIds), also_not_in_store: missing }, null, 2) + "\n");
   return 0;
 }
 

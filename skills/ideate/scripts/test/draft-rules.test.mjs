@@ -793,6 +793,24 @@ describe("an audit-led mode: security", () => {
     assert.deepEqual(keys(run(cov).errors), ["findings-in-draft audit.coverage.partly"]);
   });
 
+  test("every value has a strict form, so no sentence fits in one: lane and batch ids, the server, the start time", () => {
+    const sentence = "A member can read another team's reports";
+    const d = auditDraft("second-readers");
+    d.audit.lanes[0].id = sentence;
+    d.audit.batches[0].id = "Batch One";
+    d.audit.server = sentence;
+    d.audit.started_at = sentence;
+    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value audit.batches[0].id", "invalid-value audit.lanes[0].id", "invalid-value audit.server", "invalid-value audit.started_at"]);
+    for (const server of ["https://www.example.test/api/mcp", "https://user:pw@www.example.test", "ftp://www.example.test", "https://www.example.test?k=1"]) {
+      const e = auditDraft("scope");
+      e.audit.server = server;
+      assert.deepEqual(keys(run(e).errors), ["invalid-value audit.server"], server);
+    }
+    const ok = auditDraft("scope");
+    ok.audit.server = "http://localhost:3000";
+    assert.deepEqual(run(ok).errors, []);
+  });
+
   test("closer_runs: the run ids of the Look closer runs made in this session, nothing else", () => {
     const d = auditDraft("stored");
     d.status = "asking";
@@ -880,6 +898,15 @@ describe("an audit-led mode: security", () => {
     const feature = readyDraft();
     feature.plan.logs[0].not_a_problem = ["access-control:lib/reports.ts#loadReports"];
     assert.deepEqual(keys(run(feature).errors), ["invalid-value plan.logs[0].not_a_problem"]);
+  });
+
+  test("at most one documentation log: a second log naming not-a-problem findings is refused", () => {
+    const d = auditReadyDraft();
+    const doc = (key, fp) => ({ ...structuredClone(d.plan.logs[0]), key, closes: [], not_a_problem: [fp] });
+    d.plan.logs.push(doc("note-public-share", "access-control:app/share/[token]/page.tsx#SharePage"));
+    assert.deepEqual(run(d).errors, []);
+    d.plan.logs.push(doc("note-public-feed", "access-control:app/feed/route.ts#GET"));
+    assert.deepEqual(keys(run(d).errors), ["duplicate-id plan.logs[2].not_a_problem"]);
   });
 });
 

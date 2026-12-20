@@ -297,7 +297,8 @@ what would go wrong, in this feature's terms.
   to the repo's docs. Filing records nothing for them; their decision is already
   `not-a-problem`. From `ready` on, every audit log names at least one finding in `closes`
   or `not_a_problem` (`incomplete` on `closes` otherwise), and a fingerprint is named by one
-  log only, across both lists (`duplicate-id`).
+  log only, across both lists (`duplicate-id`). Only one log in a plan carries
+  `not_a_problem` (a second is `duplicate-id`).
 - `superseded_tasks` (optional, on the plan): the source's old tasks, word for word, that
   no longer apply. An update leaves them on its task list, listed under "Tasks that no
   longer apply" in the brief and in a note, because the board's tools
@@ -333,14 +334,16 @@ live in the run folder (`work/lanes.json`, `work/batches.json`).
 
 - `run`: the run folder `security-store.mjs new-run` made, as an absolute path ending
   `.logbook/security/<server host>/<board>/runs/<run id>`.
-- `server`, `board`: the server origin and board slug the folder was made for. `commit`: the
-  commit read (hex), or `null`. `started_at`: when the run began.
+- `server`, `board`: the server origin (`https://host[:port]`, no path, query or
+  credentials) and board slug the folder was made for. `commit`: the commit read (hex), or
+  `null`. `started_at`: when the run began, a UTC time (`2026-12-19T09:40:00Z`). Every value
+  in `audit` has a strict form like these, so a sentence fits in none of them.
 - `stage`: what the run has done, in order: `scope` (the folder made and the scope saved),
   `doors` (`doors.md` written), `finders` (the finders sent out), `merged` (their findings
   merged by sink), `second-readers` (the second readers sent out), `written` (the run's
   files joined), `stored` (the run merged into the findings store).
-- `lanes`, `batches`: the finders' lanes and the second readers' batches, by name, each with
-  `done`. From `finders` on, `lanes` is not empty; from `merged` on, every lane is done; from
+- `lanes`, `batches`: the finders' lanes and the second readers' batches, by name
+  (kebab-case: `session-routes`, `batch-1`), each with `done`. From `finders` on, `lanes` is not empty; from `merged` on, every lane is done; from
   `written` on, every batch is done.
 - `coverage`: `{ "checked": N, "total": M }` once written (the summary's first line), else
   `null`.

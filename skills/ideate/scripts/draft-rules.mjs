@@ -4,7 +4,7 @@
 //
 // The format is defined in ../references/draft-format.md.
 
-import { BOARD_RE, RUN_ID_RE, parseFingerprint } from "../../_shared/scripts/security-rules.mjs";
+import { BOARD_RE, RUN_ID_RE, isTime, parseFingerprint } from "../../_shared/scripts/security-rules.mjs";
 
 export const VERSION = 1;
 export const STATUSES = ["understanding", "reading", "asking", "drafting", "ready", "filed"];
@@ -53,6 +53,19 @@ const FINDING_KEYS = ["findings", "verdicts", "merged"];
 // Findings, their text and the lanes' entry points stay in the run folder.
 export const AUDIT_KEYS = ["run", "server", "board", "commit", "started_at", "stage", "lanes", "batches", "coverage", "closer_runs"];
 const WORKER_KEYS = ["id", "done"];
+// A lane's or a batch's id: kebab-case, as security-run.mjs names their files.
+const WORKER_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** A server origin: http(s), a host, maybe a port; no path, query or credentials. */
+function isOrigin(x) {
+  if (!isString(x)) return false;
+  try {
+    const u = new URL(x);
+    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password && u.origin === x;
+  } catch {
+    return false;
+  }
+}
 const COVERAGE_KEYS = ["checked", "total"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -531,6 +544,7 @@ export function checkDraft(text, { folder } = {}) {
         // for them (their decision was recorded at triage). Every audit log
         // names at least one finding, and a finding is named by one log only.
         const named = new Map();
+        let docLog = null;
         const fingerprints = (l, key, k) => {
           if (!(key in l)) return [];
           if (!auditLed) {
@@ -550,6 +564,10 @@ export function checkDraft(text, { folder } = {}) {
           const k = `plan.logs[${i}]`;
           const closes = fingerprints(l, "closes", k);
           const safe = fingerprints(l, "not_a_problem", k);
+          if (auditLed && Array.isArray(l.not_a_problem) && l.not_a_problem.length > 0) {
+            if (docLog !== null) err("duplicate-id", `${k}.not_a_problem`, `${docLog} is already the documentation log; one log holds every not-a-problem line`);
+            else docLog = k;
+          }
           if (auditLed && status !== null && at(status, "ready") && closes.length === 0 && safe.length === 0 && !(Array.isArray(l.not_a_problem) && l.not_a_problem.length > 0)) {
             err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint (a log writing down why findings are not a problem names them in not_a_problem)");
           }
@@ -663,10 +681,10 @@ function checkAudit(a, v, err) {
   };
   closed(a, AUDIT_KEYS, "audit");
   if (v.has(a, "run", "audit") && !isRunFolder(a.run)) v.bad("audit.run", "the run folder security-store.mjs new-run made: ~/.logbook/security/<server host>/<board>/runs/<run id>, as an absolute path");
-  if (v.has(a, "server", "audit")) v.nonEmpty(a.server, "audit.server");
+  if (v.has(a, "server", "audit") && !isOrigin(a.server)) v.bad("audit.server", "the server's origin, https://host[:port], no path");
   if (v.has(a, "board", "audit") && !(isString(a.board) && BOARD_RE.test(a.board))) v.bad("audit.board", "the board's slug");
   if (v.has(a, "commit", "audit") && a.commit !== null && !(isString(a.commit) && /^[0-9a-f]{4,64}$/.test(a.commit))) v.bad("audit.commit", "the commit read, as hex, or null");
-  if (v.has(a, "started_at", "audit")) v.nonEmpty(a.started_at, "audit.started_at");
+  if (v.has(a, "started_at", "audit") && !isTime(a.started_at)) v.bad("audit.started_at", "a UTC time like 2026-12-19T09:40:00Z");
   const stage = v.has(a, "stage", "audit") && v.oneOf(a.stage, AUDIT_STAGES, "audit.stage") ? AUDIT_STAGES.indexOf(a.stage) : -1;
   const past = (name) => stage >= AUDIT_STAGES.indexOf(name);
   const workers = (key) => {
@@ -675,7 +693,7 @@ function checkAudit(a, v, err) {
     a[key].forEach((w, i) => {
       if (!v.object(w, `${k}[${i}]`)) return;
       closed(w, WORKER_KEYS, `${k}[${i}]`);
-      if (v.has(w, "id", `${k}[${i}]`)) v.nonEmpty(w.id, `${k}[${i}].id`);
+      if (v.has(w, "id", `${k}[${i}]`) && !(isString(w.id) && WORKER_ID_RE.test(w.id))) v.bad(`${k}[${i}].id`, "a lane's or batch's name, kebab-case (session-routes, batch-1)");
       if (v.has(w, "done", `${k}[${i}]`)) v.boolean(w.done, `${k}[${i}].done`);
     });
     return a[key];

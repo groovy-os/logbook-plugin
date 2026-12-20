@@ -69,9 +69,19 @@ export function verdict(id, state, { severity = state === "confirmed" ? "high" :
   };
 }
 
-/** A lane's coverage file. `kinds` per entry point: { node: { kind: status } }. */
-export function laneCoverage(lane, kinds) {
-  return { lane, entry_points: Object.entries(kinds).map(([node, k]) => ({ node, kinds: k })) };
+/**
+ * A lane's coverage file. `kinds` per entry point: { node: { kind: status } }.
+ * A finder gives a reason for every n/a, naming the kind in `notes`; pass
+ * { reasons: false } for a finder that did not.
+ */
+export function laneCoverage(lane, kinds, { reasons = true } = {}) {
+  return {
+    lane,
+    entry_points: Object.entries(kinds).map(([node, k]) => {
+      const na = Object.keys(k).filter((kind) => k[kind] === "n/a");
+      return reasons && na.length ? { node, kinds: k, notes: na.map((kind) => `${kind}: does not apply here, nothing of that kind on this path.`).join(" ") } : { node, kinds: k };
+    }),
+  };
 }
 
 export const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
@@ -87,4 +97,22 @@ export function allKinds(overrides = {}) {
 /** A cross-cutting lane's coverage: its kind across the whole repo ("*"). */
 export function repoLaneCoverage(kind, status = "examined") {
   return { lane: kind, entry_points: [{ node: "*", kinds: { [kind]: status } }] };
+}
+
+/** The door lanes of a standard run over the invented app, and the two whole-repo lanes. */
+export const DOOR_LANES = {
+  "session-routes": ["export-job", "payments-webhook", "reports-api", "reports-page"],
+  "agent-tools": ["tool-export", "tool-list"],
+};
+export const REPO_KINDS = ["secrets-and-config", "dependencies"];
+
+/** work/lanes.json for a standard run: every door lane with every door kind, and both whole-repo lanes. */
+export function lanesRecord(depth = "standard") {
+  return {
+    depth,
+    lanes: [
+      ...Object.entries(DOOR_LANES).map(([id, eps]) => ({ id, entry_points: eps, kinds: DOOR_KINDS })),
+      ...REPO_KINDS.map((k) => ({ id: k, entry_points: ["*"], kinds: [k] })),
+    ],
+  };
 }
