@@ -328,9 +328,9 @@ exposes, and collapse them if it exposes one.
 | **Board scout** | a fast, cheap model | Board search, related open and done logs, `history_for_files`. Returns refs and one-liners. |
 | **Area reader** | a mid-tier coding model | One area or one other repo: the code behind its touched nodes, which checklist items the code settles (with `file:line`), what the mode's Reading asks for. Read-only. |
 | **Brief writer** | a mid-tier coding model | Step 6, plans of more than three logs: one log's brief and overview, returned as text. See step 6. |
-| **Finder** | a mid-tier or better coding model | Audit-led modes, step 3: one lane of the audit (a door, or a cross-cutting kind). Reads code; writes only under the run folder's `work/`. See `references/security/audit.md`. |
-| **Second reader** | the strongest model available | Audit-led modes, step 3 (and Look closer in step 4): a fresh worker that tries to disprove a batch of at most eight findings from the code, and grades what it cannot. Writes only its verdicts file. |
-| **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing; in an audit, the scope, the lanes, the merge, the run's files and every decision. |
+| **Finder** | a mid-tier or better coding model | Audit-led modes, step 3: one lane of the audit (a door, or a cross-cutting kind). Reads code; writes only into its own slot folder under the run folder's `work/`. See `references/security/audit.md`. |
+| **Second reader** | the strongest model available | Audit-led modes, step 3 (and Look closer in step 4): a fresh worker that tries to disprove a batch of at most eight findings from the code, and grades what it cannot. Writes only its verdicts file, in its own slot folder. |
+| **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing; in an audit, the lanes, accepting or giving up each worker's work through `security-run.mjs`, and every decision. |
 
 Give each area reader its node ids and paths, the checklist items with their "settled when",
 the person's words (`said`), and the rule that every claim carries `file:line`. Ask it to end its report with a **reading
@@ -864,8 +864,8 @@ its mode file. Everything above applies except where this section says otherwise
   step 4 does.
 - **Step 3 · Findings** is the mode's step 3: `references/security/audit.md`, from the run
   folder to the store merge, then the findings shown. The draft's `audit` record keeps the
-  run folder and how far it got, saved after each stage; **the draft never holds a finding's
-  text**. Status stays `reading`. Once the run is stored, mark `coverage` (the summary's
+  run folder (`stage: "running"`, then `"stored"`); the run's own ledger keeps how far it
+  got; **the draft never holds a finding's text**. Status stays `reading`. Once the run is stored, mark `coverage` (the summary's
   first line) and `second-reader` (the batches read) `code` in `readiness`.
 - **Step 4 · Triage** is the mode's step 4, `status: "asking"`. Rounds of at most four, each
   with a recommendation, through the question tool. Record each decision the moment it is
@@ -952,12 +952,12 @@ Check it with `draft-check.mjs`, and continue from its `status`:
 | `filed` | Show the refs and the next command(s); nothing to do |
 
 `node <skill dir>/scripts/draft.mjs next "<path>"` prints where to go on (`next=`), from
-the table above. **For an audit-led draft** it reads how far the run got (`audit.stage`), so
-a session that stopped after the finders finished goes to the merge, not back to the start:
-`doors`, `finders` (with the `lanes=` still to run), `merge`, `second-readers` (with the
-`batches=` still to run), `join`, `store`, `findings`; and `triage` at `asking`. Each is a
-section of `references/security/audit.md` or of the mode file. Never start a second run for
-a draft that has one: the run folder is kept, and so is its id.
+the table above. **For an audit-led draft** still running (`audit.stage` `running`) it prints
+`next=audit`: run `node <skill dir>/scripts/security-run.mjs status <audit.run>` and do what
+its `next` says (`references/security/audit.md`, **Where the run stands**), so a session that
+stopped anywhere goes on from there, not back to the start. Once stored, `findings` (show
+them), and `triage` at `asking`. Never start a second run for a draft that has one: the run
+folder is kept, and so is its id.
 
 **Resuming at `ready`.** The draft does not record how far filing got: refs are saved at
 step 6.4, before the blockers, documents and source log (6.5 to 6.8), so a session that
@@ -1002,10 +1002,10 @@ so before going on.
   names its repo and the hand-off groups the commands by repo: `logbook:loop` builds in the
   repo it is run from.
 - **Workers writing.** Area readers and brief writers return text; finders and second
-  readers write only their claims (findings, coverage, notes, verdicts) under the run
-  folder's `work/`. The run's structure (scope, lanes, merge, batches) and its own files are
-  written by the scripts, never by hand: you run them. You are the only writer of the draft
-  and the only caller of board tools; `triage.json` changes only through `decide`.
+  readers write only their claims (findings, coverage, notes, verdicts), each into its own
+  slot folder under the run folder's `work/`. The run's ledger and its own files are
+  written by `security-run.mjs`, never by hand: you run it. You are the only writer of the
+  draft and the only caller of board tools; `triage.json` changes only through `decide`.
 - **A finding in the draft, the repo or the map.** Findings live in the findings folder; the
   draft names the run folder, never a finding's text. A fix log carries the details.
 - **"Secure".** An audit says what it checked and what it found. Never "secure", "passed" or

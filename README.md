@@ -208,52 +208,18 @@ entry points are what it checks, and in a repo without one it says so and points
 second reader tries to disprove every finding from the code, and only what survives is
 graded. Step 3 shows what was found, starting with "Checked N of M entry points" and what was
 only partly read; it never calls the app secure. Only a full run can mark an earlier finding
-gone, by the rule below. Step 4 goes through the confirmed findings with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
+gone, by the rule below. A worker that fails is sent again, split or given up through the
+run's own commands, and the summary says what was not read. Step 4 goes through the confirmed findings with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
 reason), or **Look closer**. Your decisions are kept in the findings folder (below); the
 logs you approve are filed as usual, one per fix. `--depth quick` reads only access control
 on the doors that reach your most important data; `standard` is the default; `deep`
 (trying findings against the running app) is not available yet. The audit reads code only,
 and its workers never write to the board.
 
-**The audit's rule for a full run** (`security-run.mjs join`). Scripts write a run's
-structure: the scope, which lane owns which entry point and kind, what was merged from what,
-which batch reads which finding. Workers write only claims: findings, coverage marks, notes
-and verdicts, and a claim counts only from the lane or batch the structure assigned it to.
-
-`join` **refuses** a run whose structure is broken or whose merge would lose a finding,
-whatever its depth, and writes nothing:
-
-- a structure file missing (exit 3: run the step that writes it) or not in the shape its
-  script writes (exit 1): `scope.json`, `lanes.json`, `merge.json`, `batches.json`;
-- `lanes.json` drawn for another depth, or naming an entry point that is not in the scope
-  or that is in two lanes;
-- `merged.jsonl` changed since `merge-lanes` wrote it, a findings file changed, added or
-  removed since, or a reported finding that `merged.jsonl` does not hold;
-- `batches.json` that does not hold every merged finding exactly once, or a merged finding
-  with no verdict from its own batch;
-- a coverage file under another lane's name, or a link anywhere in the run folder.
-
-Otherwise `scope.full` starts at `false`, and `join` sets it to `true` only when every one of
-these signs says yes; a sign that is missing or unreadable counts against it, and `join`
-lists those as `missing_signs`:
-
-1. `standard-depth`: the depth is standard.
-2. `not-narrowed`: no `--partial`.
-3. `scope-has-entry-points`: `work/scope.json` lists at least one entry point.
-4. `scope-matches-map`: the map, read again at the repo root `work/scope.json` records,
-   gives the same entry points.
-5. `every-entry-point-checked`: every entry point in the scope is checked (below).
-6. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
-   `examined` on the node `"*"` by the lane named after the kind.
-
-An entry point is **checked** when, for every kind the depth reads (quick:
-`access-control`; standard: every kind but the two whole-repo ones), the lane that
-`lanes.json` drew with that entry point and kind marked it: `access-control` and
-`sign-in-and-sessions` `examined`; every other kind `examined`, or `n/a` with a reason in
-the entry point's `notes` in the form `<kind>: <reason>`. A mark from any other lane is
-ignored and listed in `marks_ignored`. A pair its lane did not list, an `n/a` without a
-reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not read. The
-coverage line ("Checked N of M") counts by the same rule.
+**The audit's full runs.** An audit run (`source: logbook-audit`) is full only when it read
+every entry point of the map and every kind, each by the lane that owns it, with nothing
+given up and the map unchanged during the run: the rule, sign by sign, is in
+`skills/ideate/references/security/audit.md`, **The audit's rule for a full run**.
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.

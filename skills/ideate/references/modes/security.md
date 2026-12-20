@@ -95,10 +95,12 @@ draft and the filing around them.
 ### Step 3 of 6 · Findings
 
 Run the audit in `references/security/audit.md`. It makes a run folder through the findings
-store, hands lanes to finders, merges what they report by sink, gives every finding to a
-fresh second reader, joins what survives into the run's files and merges the run into the
-store (formats in `<skill dir>/../_shared/references/security-findings.md`). The draft
-records the run folder and how far it got (`audit`), never a finding.
+store, starts the run's ledger, hands lanes to finders and accepts what each writes, merges
+the findings by sink, gives every finding to a fresh second reader, joins what survives into
+the run's files and merges the run into the store (formats in
+`<skill dir>/../_shared/references/security-findings.md`). The draft records the run folder
+(`audit`), never a finding; the run's ledger records how far it got (`security-run.mjs
+status`).
 
 Then show, in at most about 30 lines. The first line is the first line of the run's
 `summary.md`, which `security-run.mjs join` wrote from the coverage files: never retype or
@@ -109,6 +111,7 @@ Step 3 of 6 · Findings
 
 Checked <N> of <M> entry points at <commit>, <depth> depth.
 Partly read: <the list, with what was left>. Not checked: <the list, or "none">.
+<Given up: the lanes and why, and Not challenged: the ids, when the summary has them>
 <a> confirmed · <b> unclear, would need the running app · <c> disproved and dropped
 
 Critical

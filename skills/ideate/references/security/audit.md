@@ -1,7 +1,7 @@
 # The security audit
 
 How the `security` mode finds, challenges and grades findings. You are the **director**: you
-set the scope, hand out lanes, merge the reports, write the run's files and talk to the
+set the scope, name the lanes, brief the workers, accept what they write and talk to the
 person. Workers read code and report; they never talk to the person, never write the run's
 own files, never write the draft and **never call a Logbook tool**: you are the only writer
 to the board.
@@ -9,6 +9,8 @@ to the board.
 `<skill dir>` is the ideate skill's base directory. The formats (a finding, a verdict,
 coverage, hardening notes, the run folder) are in
 `<skill dir>/../_shared/references/security-findings.md`; this file does not repeat them.
+Every command below is `node <skill dir>/scripts/security-run.mjs <command> <run folder> …`
+unless it names another script.
 
 ## Ground rules
 
@@ -29,46 +31,54 @@ These go, word for word, into every worker's brief.
 When the board the audit files to isn't the connection's (`<skill dir>/../_shared/board.md`),
 add that file's hard rule, word for word, with both slugs, after these.
 
-## The draft as the run goes
+## Where the run stands
 
-The draft's `audit` record says how far the run got (`<skill dir>/references/draft-format.md`,
-**`audit`**). Save the draft after each stage below, with `stage` set to the stage just done,
-so a session that stops anywhere resumes there: `node <skill dir>/scripts/draft.mjs next
-"<draft path>"` names the next stage, and the lanes or batches still to run. The draft holds
-the run folder's path, the lanes and batches by name, the coverage counts and the closer-look
-runs' ids, and nothing else: its `audit` record is a closed set of keys, so a finding's
-title, text, steps or evidence cannot be put in it. What a resumed session needs to redo a
-worker (a lane's entry points and kinds, a batch's finding ids) is in the run folder's
-`work/`, in `lanes.json` and `batches.json`, which the scripts wrote.
+A run has one record of its state, `<run folder>/work/ledger.json`, and only
+`security-run.mjs` writes it. It holds the scope, each lane's entry points and kinds, each
+batch's findings, every worker's state (`pending`, `accepted` or `given-up`) and its slot,
+and, once a worker's files are accepted, what that worker claimed, copied in. It carries a
+seal: a ledger changed by anything but the script is refused by every command, and that run
+cannot go on (start a new one). **Never write or edit a file the script writes**, and never
+write a worker's files yourself.
 
-**Resuming in the middle.** With `next=finders` and `lanes=…`, read `work/lanes.json` and
-brief again only the finders for those lanes, with the entry points and kinds recorded
-there; delete a half-written `findings/`, `coverage/` or `notes/` file of such a lane first.
-With `next=second-readers` and `batches=…`, read `work/batches.json` and brief again only
-those batches, with the finding ids recorded there; delete a half-written
-`verdicts/<batch>.jsonl` first. The lanes and batches are never drawn again on a resume:
-`draw-lanes` and `draw-batches` refuse once their file exists.
+At any point, and always when you resume, ask the run where it stands:
+
+```bash
+node <skill dir>/scripts/security-run.mjs status <run folder>
+```
+
+It prints the phase (`NEW`, `FINDING`, `SETTLED`, `READING`, `READY`, `JOINED`, `STORED` or
+`BROKEN`), each lane and batch with its state, attempts and slot folder, the map compared
+with the scope, whether a join now would be full and which signs are missing, and `next`:
+the step that gets the run moving. Do what `next` says. Every command that changes the run
+prints the same, and every refusal (exit 1) prints `next=` on its own line: the way forward
+from there. Exit 3 is a mistake in the command itself (a missing or unknown argument): fix
+it and run it again.
+
+**The draft.** The draft's `audit` record names the run and no more
+(`<skill dir>/references/draft-format.md`, **`audit`**): `run` (the run folder), `server`,
+`board`, `stage` (`running` until the run is in the store, then `stored`) and
+`closer_runs`. It never holds a finding, a lane or a count. `node <skill dir>/scripts/draft.mjs
+next "<draft path>"` prints `next=audit` while the run goes on: then run `status` on
+`audit.run` and follow its `next`. Never start a second run for a draft that has one.
 
 ## The run folder: who writes what
 
-Scripts own a run's structure; agents write only claims, and a claim counts only from the
-lane or batch the structure assigned it to. No step has an agent write or edit a file a
-script writes. Every file is under `<run folder>/`; `join` makes each 0600 and each folder
-0700 before it reads them, whoever wrote them, and refuses a link.
-
-| File | Written by | Checked by, and how | What a full run relies on from it |
+| File | Written by | Read by | What a full run relies on from it |
 |---|---|---|---|
-| `work/scope.json` | `security-scope.mjs <repo root> --into <run folder>` (it makes `work/`) | `draw-lanes`, `closer`, `join`: a list of entry points with unique ids, else refused. `join` reads the map again at the `root` it records and compares the entry points | The denominator; `scope-has-entry-points`, `scope-matches-map` |
-| `work/doors.md` | The director, by hand: a reading of the code, a claim | Nothing; no script reads it | Nothing. Workers read it as a starting point |
-| `work/lanes.json` | `draw-lanes` (or `closer`) | `merge-lanes`, `draw-batches`, `join`: closed keys, kebab-case ids once each, an entry point in one lane only, door kinds, whole-repo lanes `["*"]` with their own kind; `join` also: every entry point in the scope, and drawn for `--depth`. Else refused | Which lane owns each entry point and kind: only that lane's marks count |
-| `work/findings/<lane>.jsonl` | That lane's finder (claims); for a closer look, `closer` copies the one finding | `merge-lanes`: one from every drawn lane (empty when it found nothing), none from another, each finding with a sink. `join`: unchanged since the merge, by hash, else refused | That every reported finding reaches the run |
-| `work/coverage/<lane>.json` | That lane's finder (claims) | `join`: named after its lane, else refused; a mark counts only for a pair the lane was drawn with (others listed in `marks_ignored`); an `n/a` only with `<kind>: <reason>`; the store's coverage check | `every-entry-point-checked`, `whole-repo-kinds-examined` |
-| `work/notes/<lane>.jsonl` | That lane's finder (claims) | `join`: counted only from a drawn lane (others in `notes_ignored`); the store's notes check | Nothing |
-| `work/merged.jsonl` | `merge-lanes`; nobody edits it | `draw-batches`, `join`: its hash is the one in `merge.json`, else refused | That every reported finding is in the run |
-| `work/merge.json` | `merge-lanes` | `draw-batches`, `join`: its shape; every findings file's hash; every reported `<lane>/<id>` accounted for by a finding in `merged.jsonl`. Else refused | The same |
-| `work/batches.json` | `draw-batches` | `join`: its shape, and every merged finding in exactly one batch, else refused | Which batch's verdict counts for each finding |
-| `work/verdicts/<batch>.jsonl` | That batch's second reader (claims) | `join`: a verdict counts only for a finding in its batch (others in `verdicts_ignored`); every merged finding needs one; only a confirmed one is graded. Else refused | The states and grades in `findings.jsonl`; not fullness |
-| `findings.jsonl`, `coverage.json`, `notes.jsonl`, `summary.md`, `run.json` | `join` | The store's `merge` | `run.json` carries `scope.full` |
+| `work/ledger.json` | `security-run.mjs`, every command that changes the run, whole and sealed | Every command, which refuses it when its seal or shape is wrong | Everything: the scope, which lane owns which entry point and kind, which batch reads which finding, and the claims accepted |
+| `work/doors.md` | You, the director: a reading of the code | Workers, as a starting point; no script | Nothing |
+| `work/slots/<lane>.<n>/findings.jsonl`, `coverage.json`, `notes.jsonl` | That lane's finder, in the slot `status` names for that attempt | `accept --lane`, once: checked and copied into the ledger. Never read again | Only the copy in the ledger: `every-entry-point-checked`, `whole-repo-kinds-examined` |
+| `work/slots/<batch>.<n>/findings.jsonl` | `batches`, from the ledger | That batch's second reader; no script reads it back | Nothing |
+| `work/slots/<batch>.<n>/verdicts.jsonl` | That batch's second reader | `accept --batch`, once: checked against the ledger and copied in. Never read again | The states and grades in `findings.jsonl`; not fullness |
+| `work/.merge.lock` | The store's lock, held by each command while it runs | The next command | Nothing |
+| `run.json`, `findings.jsonl`, `coverage.json`, `notes.jsonl`, `summary.md` | `join`, from the ledger only | The store's `merge` | `run.json` carries `scope.full` |
+
+A slot is one worker's attempt: `<n>` is counted across the whole run, so a reopened lane or
+batch gets a slot no earlier attempt used, and a late write from an old attempt lands where
+nothing reads. Every command that changes the run refuses a link anywhere in the run folder
+and a run folder inside a git working tree, and makes every folder 0700 and every file 0600,
+whoever wrote it.
 
 ## 1. The run folder and the scope
 
@@ -92,17 +102,14 @@ script writes. Every file is under `<run folder>/`; `join` makes each 0600 and e
    node <skill dir>/../_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source logbook-audit
    ```
 
-   It prints the folder (`~/.logbook/security/<server host>/<board>/runs/<run id>/`). The
-   workers' output folder is its `work/` subfolder, which the scope script makes next. Note the time as the run's start
-   (`started_at`), and the commit (`git rev-parse --short HEAD`).
+   It prints the folder (`~/.logbook/security/<server host>/<board>/runs/<run id>/`). Save
+   the draft at once: `audit` with `run` (that folder), `server`, `board`, `stage:
+   "running"` and `closer_runs: []`.
 3. **The scope**, from the map:
 
    ```bash
-   node <skill dir>/scripts/security-scope.mjs <repo root> --into <run folder>
+   node <skill dir>/scripts/security-scope.mjs <repo root> --text
    ```
-
-   It makes `work/` (0700) and writes `work/scope.json` (0600) itself, with the repo root
-   it read, so `join` can read the map again at the end.
 
    - **Entry points**: `route`, `surface` and `job` nodes. A parent with no paths is a
      group; its children are the entry points.
@@ -111,17 +118,14 @@ script writes. Every file is under `<run folder>/`; `join` makes each 0600 and e
    - **Stores**: `table`, `store` and `data` nodes, with the nodes that read and write each.
 
    It leaves out every risk the map records, on purpose: a finder handed the map's risks is
-   no longer an independent reading. Do not hand them on yourself.
-
-   The number of entry points is the denominator of every coverage line. It is fixed here,
-   by the script. (Exit 1 means the repo has no map: SKILL.md stops before this point.)
-
-Save the draft: `audit` with `run`, `server`, `board`, `commit`, `started_at`, `stage:
-"scope"`, empty `lanes` and `batches`, `coverage: null`.
+   no longer an independent reading. Do not hand them on yourself. The number of entry
+   points is the denominator of every coverage line; `start` reads it from the map itself.
+   (Exit 1 means the repo has no map: SKILL.md stops before this point.)
 
 ## 2. The doors
 
-Before any lane, write `<run folder>/work/doors.md`, 20 to 40 lines:
+Read how each door identifies its caller, and note, for `doors.md` (20 to 40 lines, written
+once `start` has made `work/`, in step 3):
 
 - one entry per door: what proves who is calling (session, key, device token, signature),
   the helper that checks it with `file:line`, and what happens when the check is missing
@@ -131,58 +135,57 @@ Before any lane, write `<run folder>/work/doors.md`, 20 to 40 lines:
 - the stores that matter most.
 
 Workers treat it as a starting point: where the code disagrees, the code wins and the worker
-says so. Save the draft with `stage: "doors"`.
+says so.
 
-## 3. Lanes
+## 3. Lanes, and the start
 
 A lane is a set of entry points one worker can read properly in one sitting.
 
 - **One lane per door.** Entry points that share a way of identifying the caller go
   together, because the same mistake repeats across them. Split a door that is too big by
   area.
-- **Cross-cutting lanes**, each across the whole repo: *secrets and configuration*, and
-  *dependencies and build*.
 - Every entry point belongs to exactly one door lane.
-- A lane's name is kebab-case (`session-routes`, `agent-tools`); it names the lane's files.
+- A lane's name is kebab-case (`session-routes`, `agent-tools`).
+- **The whole-repo lanes**, *secrets and configuration* and *dependencies and build*, are
+  the script's: it adds `secrets-and-config` and `dependencies` itself at the standard
+  depth. Do not name them.
 
 Each door lane reads **every** door kind in `<skill dir>/references/security/kinds/` (all of
-them but `secrets-and-config` and `dependencies`, which are the cross-cutting lanes') on
-every one of its entry points, and marks each one in its coverage. A kind that cannot apply
-to an entry point is marked `n/a` by the finder, with the reason in that entry point's
-`notes`, naming the kind; a kind left out, or an `n/a` with no reason, is not read.
-`access-control` and `sign-in-and-sessions` always apply: never `n/a`. The two
-cross-cutting lanes are named after their kinds, `secrets-and-config` and `dependencies`.
+them but `secrets-and-config` and `dependencies`) on every one of its entry points.
 
 **At the quick depth**: the doors and access control only, on the entry points that reach
 the stores that matter most. One finder per door, reading only `access-control`, and no
-cross-cutting lanes; then one second reader for all the merged findings (step 6). Every
-other entry point stays in the scope and is counted as not checked; the coverage line says
-"(access control only)", and the run is never full.
+whole-repo lanes; then one second reader for all the findings (step 6). Every other entry
+point stays in the scope and is counted as not checked; the coverage line says "(access
+control only)", and the run is never full.
 
-Draw the lanes before any finder starts; the script writes `work/lanes.json`:
+Start the run; the script writes the ledger, with each lane's kinds and slot:
 
 ```bash
-node <skill dir>/scripts/security-run.mjs draw-lanes <run folder> --depth standard \
+node <skill dir>/scripts/security-run.mjs start <run folder> --root <repo root> \
+  --repo <owner/name> --commit <git rev-parse --short HEAD> --depth standard \
   --lane session-routes=reports-api,reports-page,export-job --lane agent-tools=tool-list,tool-export
 ```
 
-You name each door lane and its entry points; the script gives each lane the depth's kinds
-(standard: every door kind; quick: `access-control`), adds the `secrets-and-config` and
-`dependencies` lanes at the standard depth, and refuses an entry point not in the scope, one
-in two lanes, or (at the standard depth) one left out. It refuses to draw twice.
+It reads the map at `--root` and refuses (exit 1, nothing written) an entry point not in the
+scope, one in two lanes, at the standard depth one left out, and a name of its own. It
+records the start time itself. Run with the same arguments again, it changes nothing; with
+others, it is refused: a run's lanes change only through `reopen` (below).
+
+Then write `<run folder>/work/doors.md` from your notes of step 2.
 
 ## 4. Finders
 
-One finder per lane, dispatched as parallel `Agent` calls, **at most four at once**; start
-the next as one returns. A mid-tier or better coding model (the Agent tool's `model:`
-option). Save the draft with `stage: "finders"` and every lane listed (`done: false`) before
-the first one starts, and mark each lane `done` as its finder returns. The brief:
+`status` lists each lane with its `slot`: that folder is the finder's output folder. One
+finder per lane, dispatched as parallel `Agent` calls, **at most four at once**; start the
+next as one returns. A mid-tier or better coding model (the Agent tool's `model:` option).
+The brief:
 
 ```
 You are checking one part of an app for ways someone could misuse it. You report what you
 can show from the code; a second reader will try to disprove every finding you make.
 
-Repo: <absolute path>, at commit <sha>. Output folder: <run folder>/work.
+Repo: <absolute path>, at commit <sha>. Output folder: <the lane's slot>.
 <the ground rules, word for word>
 
 Your lane: <lane name>
@@ -190,9 +193,10 @@ Entry points (map node id, kind, paths, one-line summary):
   <list>
 Stores these reach: <list>
 Kinds to read on every one of these entry points, each marked in your coverage: <the lane's
-kinds from work/lanes.json>
-Mark only these entry points. Your marks for any other entry point are not counted.
-Read first: <output folder>/doors.md, then these kinds files: <absolute paths>, then
+kinds, as status lists them>
+Write only into your output folder, and mark only these entry points: a mark for any other
+entry point or kind is not counted.
+Read first: <run folder>/work/doors.md, then these kinds files: <absolute paths>, then
 <skill dir>/references/security/stacks.md for the sections that match this repo, then the
 shapes of a finding, coverage and a hardening note in
 <skill dir>/../_shared/references/security-findings.md.
@@ -217,86 +221,79 @@ repo's docs describe.
 Do not give a severity or a confidence. Do say what would disprove the finding: where a
 check could live that you did not find.
 
-Write
-- <output folder>/findings/<lane name>.jsonl: one finding per line, in the shape in
-  security-findings.md, with "state": "suspected" and "lanes": ["<lane name>"]. Every
+Write, in your output folder
+- findings.jsonl: one finding per line, in the shape in security-findings.md. Every
   finding names its "sink": "<repo path>#<function>", the one place where the check is
-  missing or wrong and a fix would go. A finding with no sink is sent back. Always write
-  this file: when you found nothing, write it empty. A lane with no findings file is not
-  finished.
-- <output folder>/coverage/<lane name>.json: { "lane": "<lane name>", "entry_points": [...] },
-  every entry point in your lane and no other, with every kind you were given marked
-  "examined", "partly" (say what was left), "not" (it applies and you did not read it; say
-  why) or "n/a" (it cannot apply here). Every "n/a" needs its reason in that entry point's
-  "notes", in the form "<kind>: <reason>" ("money: no payment on this path."); an "n/a"
-  without one counts as not read. "access-control" and "sign-in-and-sessions" always
-  apply: never "n/a". A kind or an entry point you leave out counts as not read. A lane across the whole repo writes one entry,
-  { "node": "*", "kinds": { "<its kind>": … } }.
-- <output folder>/notes/<lane name>.jsonl: one line per hardening note.
+  missing or wrong and a fix would go. Always write this file: when you found nothing,
+  write it empty.
+- coverage.json: { "lane": "<lane name>", "entry_points": [...] }, every entry point in
+  your lane and no other, with every kind you were given marked "examined", "partly" (say
+  what was left), "not" (it applies and you did not read it; say why) or "n/a" (it cannot
+  apply here). Every "n/a" needs its reason in that entry point's "notes", in the form
+  "<kind>: <reason>" ("money: no payment on this path."); an "n/a" without one counts as
+  not read. "access-control" and "sign-in-and-sessions" always apply: never "n/a". A kind
+  or an entry point you leave out counts as not read. A lane across the whole repo writes
+  one entry, { "node": "*", "kinds": { "<its kind>": … } }.
+- notes.jsonl: one line per hardening note.
 
 Report back, in at most 300 words: how many findings, the three you are surest of in one
 line each, the hardening notes, and anything in doors.md the code contradicts.
 ```
 
-## 5. Merge
-
-Once every lane is done:
+As each finder returns, accept its lane:
 
 ```bash
-node <skill dir>/scripts/security-run.mjs merge-lanes <run folder>
+node <skill dir>/scripts/security-run.mjs accept <run folder> --lane <lane name>
 ```
 
-Two findings are the same when they have the same kind and the same `sink`: a finding's
-identity is its kind and its sink. The script keeps one, joins their evidence, credits every
-lane (`lanes`), gives it its `fingerprint` (`<kind>:<sink>`) and writes `work/merged.jsonl`
-and `work/merge.json`: each lane's findings file by hash with the ids it reported,
-`merged.jsonl`'s hash, and the reports each merged finding came from. It refuses (exit 1):
-- a finding with no sink, naming the lane: send it back to that lane's finder;
-- a drawn lane with no findings file (its finder has not finished);
-- a findings file from a lane not drawn.
+It reads the slot once, checks every file and copies the lane's claims into the ledger: its
+findings (each with a kind and a sink), its marks for its own entry points and kinds (any
+other mark is left out and listed in `marks_ignored`), and its notes. Nothing reads the slot
+again. A refusal says what is wrong with the files: go to **When a worker fails**.
 
-Its `across_lanes` lists the flaws several lanes reached through different doors: the
-strongest signal the audit produces; the summary says so.
+## 5. Batches
 
-**Nobody edits `merged.jsonl`.** Two findings at different sinks stay two findings, even
-when they are one flaw (a helper and its only caller): their second readers say so in the
-verdict's `reason`, and step 5's plan closes both with one log (`closes`). A findings file
-changed after the merge means running `merge-lanes` again; `join` refuses a merge that no
-longer matches.
-
-Also merge what the lanes said `doors.md` got wrong back into it before the second readers
-read it: lanes usually correct it somewhere. Save the draft with `stage: "merged"`.
-
-## 6. Second readers
-
-Every merged finding goes to a second reader, in **batches of at most eight**, grouped so a
-second reader reads one area (at the quick depth, one batch: one second reader reads them
-all). A second reader is a fresh worker that has not seen the lane, and should be the
-strongest model available: one wrong "confirmed" costs the person more than one missed
-finding. Draw them; the script writes `work/batches.json`:
+Once every lane is accepted or given up (`status` says `SETTLED`, `next=batches`), fold in
+what the lanes said `doors.md` got wrong (lanes usually correct it somewhere), then draw the
+second readers' batches:
 
 ```bash
-node <skill dir>/scripts/security-run.mjs draw-batches <run folder> \
+node <skill dir>/scripts/security-run.mjs batches <run folder> \
   [--batch batch-1=reports-api/list-any,tool-export/any-team --batch batch-2=…]
 ```
 
-Name batches to group by area; without `--batch` it makes batches of eight in order (one
-batch at the quick depth). It refuses a batch over eight at the standard depth, more than
-one at the quick depth, a finding left out or named twice, and drawing twice.
+It works out the merge from the accepted lanes: two findings are the same when they have the
+same kind and the same `sink`, so it keeps one, joins their evidence, credits every lane
+(`lanes`) and gives it its `fingerprint` (`<kind>:<sink>`). Two findings at different sinks
+stay two, even when they are one flaw (a helper and its only caller): their second reader
+says so in the verdicts' `reason`, and step 5's plan closes both with one log (`closes`).
+Its `across_lanes` lists the flaws several lanes reached through different doors: the
+strongest signal the audit produces; the summary says so.
 
-Then save the draft with `stage: "second-readers"` and every batch listed (`done: false`),
-dispatch them as parallel `Agent` calls (at most four at once), and mark each `done` as it
-returns. The brief:
+Every finding goes to a second reader, in **batches of at most eight**, grouped so a second
+reader reads one area (at the quick depth, one batch). Name batches with `--batch` to group
+by area; without it, the script makes batches of eight in order. It refuses a batch over
+eight at the standard depth, more than one at the quick depth, and a finding left out or
+named twice. Each batch records, for each finding, the digest of the text its reader is
+given, so a verdict can only stand for that text. It writes each reader's input,
+`<slot>/findings.jsonl`. With no findings it draws no batch, and the run is ready to join.
+
+## 6. Second readers
+
+A second reader is a fresh worker that has not seen the lane, and should be the strongest
+model available: one wrong "confirmed" costs the person more than one missed finding.
+Dispatch one per batch as parallel `Agent` calls (at most four at once). The brief:
 
 ```
 Your job is to disprove each of these findings from the code. Work from the code, not from
 the finding's description: open every file it cites and read around it.
 
-Repo: <absolute path>, at commit <sha>. Output folder: <run folder>/work.
+Repo: <absolute path>, at commit <sha>. Output folder: <the batch's slot>.
 <the ground rules, word for word>
-Read first: <output folder>/doors.md, and the shapes of a verdict and the severity rubric
+Read first: <run folder>/work/doors.md, and the shapes of a verdict and the severity rubric
 in <skill dir>/../_shared/references/security-findings.md.
-Findings: <output folder>/merged.jsonl, ids: <list>
+Findings: <output folder>/findings.jsonl
+<for a closer look: the person's note>
 
 For each finding, try in this order
 1. Can the attacker reach it? Find the entry point and every guard on the way in: a proxy
@@ -320,90 +317,61 @@ so in its "reason".
 Grade only the confirmed ones, by the rubric in security-findings.md, and give a
 confidence. A refuted or unclear finding has no severity.
 
-Write <output folder>/verdicts/<batch name>.jsonl, one verdict per line, in the shape in
-security-findings.md. Report back in at most 200 words: the counts, and one line per
-confirmed finding.
+Write only into your output folder: verdicts.jsonl, one verdict per line, in the shape in
+security-findings.md, with each finding's "id" and "fingerprint". Report back in at most
+200 words: the counts, and one line per confirmed finding.
 ```
 
-## 7. Write the run's files, and keep them
+As each returns, accept its batch:
 
 ```bash
-node <skill dir>/scripts/security-run.mjs join <run folder> --repo <owner/name> \
-  --commit <sha> --depth quick|standard --started-at <time> [--partial "<one line>"]
+node <skill dir>/scripts/security-run.mjs accept <run folder> --batch <batch name>
 ```
 
-It first makes every file under the run folder 0600 and every folder 0700, then checks the
-structure and joins every merged finding with the verdict from its own batch (refusing one
-with no verdict, or a grade on anything but a confirmed finding), and writes, in the run
-folder:
+It needs one valid verdict for every finding in the batch: a state of `confirmed`,
+`unclear` or `refuted`, a severity on a confirmed one and on no other, and the finding's own
+fingerprint when it names one. A verdict for a finding outside the batch is left out and
+listed. A refusal: **When a worker fails**.
 
-- `findings.jsonl`: confirmed first, worst first, then unclear, then refuted;
-- `coverage.json`: the lanes' coverage joined; `notes.jsonl`: the lanes' hardening notes;
-- `summary.md`: first the line **"Checked N of M entry points at <commit>, <depth> depth."**,
-  counted from the coverage against the scope by the rule below (at the quick depth only
-  `access-control` is read, and the line says "(access control only)"). Then what was
-  only partly read, kind by kind (a kind left out shows as "not listed", an `n/a` with no
-  reason as "n/a without a reason"), and what was not checked; at the standard depth, how
-  the whole-repo lanes went; the counts by state; one line per confirmed finding; the
-  unclear ones with what would settle each; the flaws reached through more than one door;
-  the number of hardening notes; and the closing line that nothing here says the app is
-  safe. It never says "secure", "passed" or "no issues".
+## 7. Join, and keep the run
+
+Once every batch is accepted or given up (`READY`, `next=join`):
+
+```bash
+node <skill dir>/scripts/security-run.mjs join <run folder>
+```
+
+It checks the ledger once more, then writes, in the run folder, made from the ledger only:
+
+- `findings.jsonl`: confirmed first, worst first, then unclear, then any not challenged
+  (below), then refuted;
+- `coverage.json`: each lane's accepted marks; `notes.jsonl`: the lanes' hardening notes;
+- `summary.md`: first the line **"Checked N of M entry points at <commit>, <depth>
+  depth."**, counted by the rule below (at the quick depth the line says "(access control
+  only)"; a narrowed run names what it read). Then what was only partly read, kind by kind
+  (a kind left out shows as "not listed", an `n/a` with no reason as "n/a without a
+  reason"), and what was not checked; at the standard depth, how the whole-repo lanes went;
+  any lane given up, with its reason; whether the map changed during the run; the counts by
+  state; one line per confirmed finding; the unclear ones with what would settle each; any
+  not challenged; the flaws reached through more than one door; the number of hardening
+  notes; and the closing line that nothing here says the app is safe. It never says
+  "secure", "passed" or "no issues".
 - `run.json`: `scope.full`, by the rule below. Anything less than full only adds to the
   kept list, and never marks a finding as gone: a run that read one kind cannot make an
   earlier finding of another kind disappear.
 
-**The audit's rule for a full run** (`security-run.mjs join`). Scripts write a run's
-structure: the scope, which lane owns which entry point and kind, what was merged from what,
-which batch reads which finding. Workers write only claims: findings, coverage marks, notes
-and verdicts, and a claim counts only from the lane or batch the structure assigned it to.
-
-`join` **refuses** a run whose structure is broken or whose merge would lose a finding,
-whatever its depth, and writes nothing:
-
-- a structure file missing (exit 3: run the step that writes it) or not in the shape its
-  script writes (exit 1): `scope.json`, `lanes.json`, `merge.json`, `batches.json`;
-- `lanes.json` drawn for another depth, or naming an entry point that is not in the scope
-  or that is in two lanes;
-- `merged.jsonl` changed since `merge-lanes` wrote it, a findings file changed, added or
-  removed since, or a reported finding that `merged.jsonl` does not hold;
-- `batches.json` that does not hold every merged finding exactly once, or a merged finding
-  with no verdict from its own batch;
-- a coverage file under another lane's name, or a link anywhere in the run folder.
-
-Otherwise `scope.full` starts at `false`, and `join` sets it to `true` only when every one of
-these signs says yes; a sign that is missing or unreadable counts against it, and `join`
-lists those as `missing_signs`:
-
-1. `standard-depth`: the depth is standard.
-2. `not-narrowed`: no `--partial`.
-3. `scope-has-entry-points`: `work/scope.json` lists at least one entry point.
-4. `scope-matches-map`: the map, read again at the repo root `work/scope.json` records,
-   gives the same entry points.
-5. `every-entry-point-checked`: every entry point in the scope is checked (below).
-6. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
-   `examined` on the node `"*"` by the lane named after the kind.
-
-An entry point is **checked** when, for every kind the depth reads (quick:
-`access-control`; standard: every kind but the two whole-repo ones), the lane that
-`lanes.json` drew with that entry point and kind marked it: `access-control` and
-`sign-in-and-sessions` `examined`; every other kind `examined`, or `n/a` with a reason in
-the entry point's `notes` in the form `<kind>: <reason>`. A mark from any other lane is
-ignored and listed in `marks_ignored`. A pair its lane did not list, an `n/a` without a
-reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not read. The
-coverage line ("Checked N of M") counts by the same rule.
-
 It prints the counts as JSON (`first_line`, `checked`, `total`, `partly`, `not_checked`, the
-counts by state and severity, `marks_ignored`, `verdicts_ignored`, `notes_ignored`,
-`missing_signs` and `full`). Save the draft
-with `stage: "written"` and `coverage: { checked, total }`. Then keep the run:
+counts by state and severity, `not_challenged`, `marks_ignored`, `verdicts_ignored`,
+`missing_signs` and `full`). Joining again gives the same files, byte for byte; a file
+deleted or edited after the join is written again. Then keep the run:
 
 ```bash
 node <skill dir>/../_shared/scripts/security-store.mjs merge <run folder>
 ```
 
-and save the draft with `stage: "stored"`. Running `join` again before the merge keeps the
-same run; merging the same run again changes nothing. Triage reads the findings from the
-store from here on, through
+and save the draft with `stage: "stored"`. From then on the run does not change: every
+command that would change it is refused with `next=triage`. Merging the same run again
+changes nothing. Triage reads the findings from the store, through
 
 ```bash
 node <skill dir>/scripts/security-run.mjs triage <run folder> [--also <closer run id>]...
@@ -414,43 +382,93 @@ with one `--also` per id in `audit.closer_runs`. It selects every finding in the
 last**: an importer or a later scan that reports the same finding becomes its `last_run`,
 and the finding stays in this triage. It prints `to_decide` (confirmed, with no decision or
 `open`, worst first, each with its state and severity as the store has them now),
-`decided` (with their decision) and `unclear` (with what would settle each); refuted ones
+`decided` (with their decision), `unclear` (with what would settle each) and `unchallenged`
+(findings no second reader read, with why; recommend **Look closer** for each); refuted ones
 are left out. A resumed triage runs it again and goes on with `to_decide`.
+
+**The audit's rule for a full run.** `scope.full` is `true` only when all seven signs hold;
+otherwise `join` names those that failed in `missing_signs`:
+
+1. `standard-depth`: the run read at the standard depth.
+2. `not-narrowed`: it was not started with `--narrow`, and it is not a closer look.
+3. `scope-has-entry-points`: the map gave at least one entry point.
+4. `scope-matches-map`: the map, read again at `--root` when the run is joined, gives the
+   same entry points, by id and paths, as it did at the start. Wording (a summary, a title)
+   does not count.
+5. `nothing-given-up`: no lane or batch was given up, and the run was not ended with
+   `join --end`.
+6. `every-entry-point-checked`: every entry point in the scope is checked (below).
+7. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
+   `examined` on the node `"*"` by the lane named after the kind.
+
+An entry point is **checked** when, for every kind the run reads on it (quick:
+`access-control`; standard: every kind but the two whole-repo ones), the lane that owns that
+entry point marked it, in the files `accept` took: `access-control` and
+`sign-in-and-sessions` `examined`; every other kind `examined`, or `n/a` with a reason in
+the entry point's `notes` in the form `<kind>: <reason>`. A mark from any other lane was
+left out at `accept` and is listed in `marks_ignored`. A kind its lane did not mark, an
+`n/a` without a reason, and an `n/a` on `access-control` or `sign-in-and-sessions` are not
+read. The coverage line ("Checked N of M") counts by the same rule.
+
+## When a worker fails
+
+A worker can come back with nothing, with broken files, with half its work, or not at all.
+Never write or fix a worker's files yourself, and never edit the ledger: each case below has
+a command.
+
+| What happened | What you see | What to do |
+|---|---|---|
+| A finder returned, and its files are well formed but cover only part of its lane | `accept --lane` exit 0 | Nothing more: what it did not mark counts as not read, and the summary says so. To read the rest, `reopen --lane <lane>` (below) |
+| A finder returned without its files, or with a broken one (a half-written line, a finding with no sink) | `accept --lane` exit 1, naming the file and line | `reopen --lane <lane>`, then brief a new finder for the new slot `status` shows |
+| A lane is too big to finish in one sitting | its finder ran out of room, or failed twice | `reopen --lane <lane> --split <new lane>=<entry point>,... --split <new lane>=...`: every one of its entry points in exactly one new lane. Brief a finder for each new slot |
+| A finder failed twice on the same lane | a second refusal for that lane | Split it as above, or give it up: `give-up --lane <lane> --reason "<one line>"`. Tell the person in one line which you did and why |
+| A second reader returned without its file, or with a broken one (a verdict missing, a grade on an unclear finding) | `accept --batch` exit 1 | `reopen --batch <batch>`, then brief a fresh reader for the new slot |
+| A second reader failed twice on the same batch | a second refusal for that batch | `give-up --batch <batch> --reason "<one line>"`, and tell the person in one line |
+| A lane must be read again after the batches are drawn, or after the join | you or the person want it re-read | `reopen --lane <lane>`. It clears the batches, every verdict and the run's files: after the lane is accepted again, run `batches` and send the second readers again |
+| The person wants to stop here and keep what there is | — | `join --end "<one line>"`: every lane and batch still pending is given up with that reason, and findings no second reader read are kept as not challenged |
+| The session stopped part-way | — | `status`, and do what `next` says |
+| `status` says `BROKEN` | the ledger was changed by something other than the script, or is half-written | That run cannot go on. Start a new one: `new-run`, `start`, and replace `audit.run` in the draft with the new folder |
+
+`reopen` always makes a new slot; the old one is removed, and anything an old worker writes
+later is never read. `give-up --lane` drops whatever that lane wrote: its entry points count
+as not checked, and the summary names the lane and the reason. A batch given up, or a
+finding left unread by `join --end`, is stored as `suspected`, "not challenged: <reason>":
+never a finding, never graded, and never over an earlier verdict on it; triage lists it
+under `unchallenged`. Any of these makes the run not full. After two failures of the same
+lane or batch, do not try a third time without splitting or giving up.
 
 ## Look closer
 
 When the person picks **Look closer** in triage, one finding goes to a fresh second reader
-with the person's note. A merged run never changes, so the new verdict is a small run of its
-own, through the same scripts:
+with the person's note. A stored run never changes, so the new verdict is a small run of its
+own:
 
 ```bash
 node <skill dir>/../_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source logbook-audit
-node <skill dir>/scripts/security-scope.mjs <repo root> --into <closer run folder>
-node <skill dir>/scripts/security-run.mjs closer <closer run folder> --from <first run folder> --finding <id>
-node <skill dir>/scripts/security-run.mjs merge-lanes <closer run folder>
-node <skill dir>/scripts/security-run.mjs draw-batches <closer run folder>
+node <skill dir>/scripts/security-run.mjs start <closer run folder> --closer "<fingerprint>" --repo <owner/name> --commit <sha>
+node <skill dir>/scripts/security-run.mjs batches <closer run folder>
 ```
 
-`closer` copies the finding from the first run's `findings.jsonl` without its verdict, and
-draws one lane, `closer-look`, with no entry points. Brief the second reader as in step 6,
-for `batch-1`, with the person's note under **Findings**; then `join` with `--depth
-standard --partial "a closer look at <id>"`, and the store's `merge`. It reads no entry
-point, so it is never full. Add the new run's id (the last part of its folder) to the
-draft's `audit.closer_runs` as soon as `new-run` prints it, so a resumed triage selects its
-finding too. The newest verdict speaks for the finding in `findings.json`. Ask about it
-again in the next round.
+Add the new run's id (the last part of its folder) to the draft's `audit.closer_runs` as
+soon as `new-run` prints it, so a resumed triage selects its finding too. `start --closer`
+copies the finding from the board's `findings.json` without its verdict; it refuses a
+fingerprint the store does not hold for that repo. Brief the second reader as in step 6 for
+`batch-1`, with the person's note; `accept --batch batch-1`; `join`; and the store's
+`merge`. Its summary starts "A closer look at <id> (<fingerprint>) at <commit>: <state>." It
+reads no entry point, so it is never full. The newest verdict speaks for the finding in
+`findings.json`. Ask about it again in the next round.
 
-**A closer look cut short.** A session that stopped after `new-run` and before that run's
-`merge` resumes with an id in `closer_runs` that the store does not hold: `triage` names it
-in `also_not_in_store` (and on stderr). Never drop it quietly: tell the person, in one
-line, that the closer look at that finding did not finish, and offer to look again. On yes,
-run the closer look again from `new-run` and replace the id in `closer_runs`; on no, remove
-it, and the finding is asked about with the verdict it had.
+**A closer look cut short.** A session that stopped before that run's `merge` resumes with an
+id in `closer_runs` that the store does not hold: `triage` names it in `also_not_in_store`
+(and on stderr). Never drop it quietly: run `status` on that run's folder (the board's
+`runs/<id>`) and follow its `next` to finish it, or, if the person would rather not, remove
+the id from `closer_runs` and tell them in one line that the closer look did not finish;
+the finding is asked about with the verdict it had.
 
 ## Running only part of it
 
-A person may ask for one door, one kind or one branch's changes. The steps are the same with
-a smaller scope: `draw-lanes` gets `--partial`, with only the lanes for that part (and
-`--kinds <kind>,…` for one kind; a whole-repo kind there draws its lane), and `join` gets
-`--partial` with a line naming that scope. The coverage line names it too, and the run is
-never full, so a partial audit can never read as a whole one.
+A person may ask for one door, one kind or one branch's changes. The steps are the same
+with a smaller scope: `start` gets `--narrow "<what this run reads>"`, only the lanes for
+that part, and `--kinds <kind>,…` for one kind (a whole-repo kind there draws its lane; with
+only whole-repo kinds, name no lane). The coverage line names it, and the run is never full,
+so a partial audit can never read as a whole one.

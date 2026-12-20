@@ -109,15 +109,15 @@ Every key is required unless marked optional. Keys in this order.
 | `readiness` | array | The mode's readiness checklist, item by item. |
 | `assumptions` | array | What was assumed instead of asked. |
 | `risks` | array | Recorded map risks the idea touches, and new ones it brings. |
-| `audit` | object or null | **Optional; only in an audit-led mode (`security`), and required there from `asking` on.** The audit's run: where its folder is and how far it got. Never a finding. See below. |
+| `audit` | object or null | **Optional; only in an audit-led mode (`security`), and required there from `asking` on.** The audit's run: where its folder is, and whether it is in the store yet. Never a finding. See below. |
 | `plan` | object or null | The proposed epic and logs; `null` until step 5. |
 | `filed` | object or null | The board refs once filed; `null` until then. |
 
 **Status follows the steps**: `understanding` (step 1, including the opener), `reading` (steps 2 and 3),
 `asking` (step 4), `drafting` (step 5, the plan is shown), `ready` (the person approved
 the plan), `filed` (the items exist). In an audit-led mode, `reading` covers step 2 and the
-audit itself (step 3, Findings) and `asking` is triage (step 4); `audit.stage` says how far
-the run got. At `ready` and `filed` the check requires a plan with
+audit itself (step 3, Findings) and `asking` is triage (step 4); `audit.stage` says whether
+the run is still going (`running`: its own ledger says where) or in the store (`stored`). At `ready` and `filed` the check requires a plan with
 at least one log, acceptance criteria on every log, and **no readiness item left `open`**
 — anything still open when the person says "file it" is turned into an assumption first.
 At `filed` it requires a ref for every log, and for the epic when the plan has one.
@@ -312,12 +312,7 @@ what would go wrong, in this feature's terms.
   "run": "/Users/sam/.logbook/security/www.logbk.dev/reports/runs/20261219T094000Z-logbook-audit-3f2a",
   "server": "https://www.logbk.dev",
   "board": "reports",
-  "commit": "1a2b3c4",
-  "started_at": "2026-12-19T09:40:00Z",
-  "stage": "finders",
-  "lanes": [{ "id": "session-routes", "done": true }, { "id": "agent-tools", "done": false }],
-  "batches": [],
-  "coverage": null,
+  "stage": "running",
   "closer_runs": []
 }
 ```
@@ -326,27 +321,19 @@ The audit's findings live in its run folder, under the findings store
 (`skills/_shared/references/security-findings.md`), and nowhere else: **the draft records
 where they are, never what they say**. A draft carrying `findings`, `verdicts` or `merged` at
 the top level is refused (`findings-in-draft`). **`audit` is a closed set of keys**: `run`,
-`server`, `board`, `commit`, `started_at`, `stage`, `lanes`, `batches`, `coverage` and
-`closer_runs`, each lane and batch only `id` and `done`, and `coverage` only `checked` and
-`total`. Any other key, anywhere in it, is refused (`findings-in-draft`), so no title, note
-or finding text can be put in the draft. A lane's entry points and a batch's finding ids
-live in the run folder (`work/lanes.json`, `work/batches.json`).
+`server`, `board`, `stage` and `closer_runs`. Any other key is refused (`findings-in-draft`),
+so no title, note or finding text can be put in the draft. Everything else about the run (its
+scope, lanes, batches, workers and coverage) is in the run's own ledger
+(`<run folder>/work/ledger.json`, written only by `security-run.mjs`; `security-run.mjs
+status <run folder>` reads it).
 
 - `run`: the run folder `security-store.mjs new-run` made, as an absolute path ending
   `.logbook/security/<server host>/<board>/runs/<run id>`.
 - `server`, `board`: the server origin (`https://host[:port]`, no path, query or
-  credentials) and board slug the folder was made for. `commit`: the commit read (hex), or
-  `null`. `started_at`: when the run began, a UTC time (`2026-12-19T09:40:00Z`). Every value
-  in `audit` has a strict form like these, so a sentence fits in none of them.
-- `stage`: what the run has done, in order: `scope` (the folder made and the scope saved),
-  `doors` (`doors.md` written), `finders` (the finders sent out), `merged` (their findings
-  merged by sink), `second-readers` (the second readers sent out), `written` (the run's
-  files joined), `stored` (the run merged into the findings store).
-- `lanes`, `batches`: the finders' lanes and the second readers' batches, by name
-  (kebab-case: `session-routes`, `batch-1`), each with `done`. From `finders` on, `lanes` is not empty; from `merged` on, every lane is done; from
-  `written` on, every batch is done.
-- `coverage`: `{ "checked": N, "total": M }` once written (the summary's first line), else
-  `null`.
+  credentials) and board slug the folder was made for. Every value in `audit` has a strict
+  form like these, so a sentence fits in none of them.
+- `stage`: `running` from the moment `new-run` made the folder, `stored` once the run is
+  merged into the findings store.
 - `closer_runs` (optional): the run ids (the run folder's last part) of the Look closer runs
   made in this session, each once. Triage selects their findings too
   (`security-run.mjs triage --also`), so a resumed triage finds them again.
@@ -356,13 +343,11 @@ reads the findings from the store. The person's decisions are kept in the store'
 `triage.json`, not here.
 
 **Where a resumed session goes on**: `node <skill dir>/scripts/draft.mjs next "<path>"`
-prints `next=` (and, for an audit, `run=`, the `lanes=` or `batches=` still to run, and
-`closer_runs=` when there are any). For
-an audit at `reading`, it follows `stage`: `scope` → `doors`, `doors` → `finders`, `finders`
-→ the lanes not done, or `merge` once every finder finished, `merged` → `second-readers`,
-`second-readers` → the batches not done, or `join`, `written` → `store`, `stored` →
-`findings` (show them, then triage). Otherwise it follows `status`, as SKILL.md's resume
-table does (`asking` is `triage` for an audit, `questions` otherwise).
+prints `next=` (and, for an audit, `run=`, and `closer_runs=` when there are any). For an
+audit at `reading` it prints `next=audit` while `stage` is `running` (run `security-run.mjs
+status` on `run` and follow its `next`), and `next=findings` once `stored` (show them, then
+triage). Otherwise it follows `status`, as SKILL.md's resume table does (`asking` is
+`triage` for an audit, `questions` otherwise).
 
 ### `source_seen`
 
