@@ -6,7 +6,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkMap, checkStitch, mergeFindings, matchGlob, globProblem, exitCodeFor, selectMapFiles } from "../map-rules.mjs";
+import { checkMap, checkStitch, mergeFindings, matchGlob, globProblem, exitCodeFor, selectMapFiles, RISK_KINDS } from "../map-rules.mjs";
 import { baseMap, toInput, node, featuredMap, remoteMap, tag } from "./fixtures.mjs";
 
 const run = (map) => checkMap(toInput(map));
@@ -945,6 +945,43 @@ describe("risk ids, data nodes, edge contracts, high-risk inflation", () => {
     assert.deepEqual(r.errors, []);
     assert.deepEqual(r.info.map((i) => `${i.code} ${i.file} ${i.key}`), ["risk-no-id nodes/items-api.json risks[0]"]);
     assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("a risk may carry each of the five kinds", () => {
+    const m = baseMap();
+    m.nodes["items-api"].risks = RISK_KINDS.map((kind) => ({ id: `r-${kind}`, level: "watch", kind, note: `a ${kind} risk` }));
+    assert.deepEqual(RISK_KINDS, ["security", "data", "failure", "performance", "upkeep"]);
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.info, []);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("a risk with no kind is valid: it is unsorted", () => {
+    const m = baseMap();
+    assert.equal("kind" in m.nodes["items-api"].risks[0], false);
+    const r = run(m);
+    assert.deepEqual([r.errors, r.drift, r.info], [[], [], []]);
+  });
+
+  test("an unknown risk kind is info (unknown-risk-kind), never an error", () => {
+    const m = baseMap();
+    m.nodes["items-api"].risks[0].kind = "safety";
+    m.nodes["items-api"].risks.push({ id: "odd", level: "info", kind: 3, note: "x" });
+    const r = run(m);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(
+      r.info.map((i) => `${i.code} ${i.file} ${i.key} ${i.node} ${JSON.stringify(i.kind)}`),
+      ['unknown-risk-kind nodes/items-api.json risks[0].kind items-api "safety"', "unknown-risk-kind nodes/items-api.json risks[1].kind items-api 3"],
+    );
+    assert.match(r.info[0].message, /"safety" is not one of security, data, failure, performance, upkeep/);
+    assert.equal(exitCodeFor(r), 0);
+  });
+
+  test("a risk kind is not a node kind: a node kind on a risk is unknown, and the node-kind code is not used", () => {
+    const m = baseMap();
+    m.nodes["items-api"].risks[0].kind = "route";
+    assert.deepEqual(codes(run(m).info), ["unknown-risk-kind"]);
   });
 
   test("data is a known kind", () => {
