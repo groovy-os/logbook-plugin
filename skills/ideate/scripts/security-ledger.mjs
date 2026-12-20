@@ -847,6 +847,7 @@ function joinedLine(f, v, commit) {
  * outside it are left out and listed.
  */
 export function acceptBatch(l0, id, text) {
+  refuseIn(l0, ["READING", "READY", "JOINED"], "accept --batch");
   const b0 = batchOf(l0, id);
   if (b0.state === "accepted") return unchanged(l0);
   if (b0.state === "given-up") throw new Refusal(`batch ${id} was given up (${b0.reason})`, `reopen --batch ${id}, to read it again`);

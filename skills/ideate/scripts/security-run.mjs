@@ -152,14 +152,33 @@ function runFolder(arg) {
  * whoever wrote it.
  */
 function walk(dir, { tighten }) {
+  // Another command may remove a file of its own (its lock, a temporary
+  // ledger) while this walk runs: a file gone in between is skipped.
+  const gone = (e) => e && e.code === "ENOENT";
   const visit = (d) => {
-    if (tighten) chmodSync(d, 0o700);
+    try {
+      if (tighten) chmodSync(d, 0o700);
+    } catch (e) {
+      if (gone(e)) return;
+      throw e;
+    }
     for (const name of readdirSync(d)) {
       const p = join(d, name);
-      const st = lstatSync(p);
+      let st;
+      try {
+        st = lstatSync(p);
+      } catch (e) {
+        if (gone(e)) continue;
+        throw e;
+      }
       if (st.isSymbolicLink()) throw new Refusal(`${p} is a link; the run folder holds plain files only. Nothing changed.`, "remove that link, then run the command again");
       if (st.isDirectory()) visit(p);
-      else if (tighten) chmodSync(p, 0o600);
+      else if (tighten)
+        try {
+          chmodSync(p, 0o600);
+        } catch (e) {
+          if (!gone(e)) throw e;
+        }
     }
   };
   visit(dir);
@@ -449,6 +468,7 @@ function joinCmd(args) {
     },
     {
       stored: (l) => {
+        if (opts.end !== undefined) throw new Refusal(`run ${basename(dir)} is in the store already; it cannot be ended`, STORED_NEXT);
         const { files, counts } = outputsOf(l);
         const same = OUTPUTS.every((f) => readIf(join(dir, f)) === files[f]);
         if (!same) throw new Refusal(`run ${basename(dir)} is in the store already, and its files differ from its ledger`, STORED_NEXT);
