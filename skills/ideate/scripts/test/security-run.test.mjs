@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSy
 import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { REPO, COMMIT, ENTRY_POINTS, writeMap, suspected, verdict, laneCoverage, jsonl } from "./security-fixtures.mjs";
+import { REPO, COMMIT, ENTRY_POINTS, writeMap, suspected, verdict, laneCoverage, jsonl, allKinds, repoLaneCoverage } from "./security-fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN = join(HERE, "..", "security-run.mjs");
@@ -168,9 +168,11 @@ describe("join: the run's files, the coverage line and the summary", () => {
     const id = (sink) => merged.find((f) => f.sink === sink).id;
     put(dir, "verdicts/batch-1.jsonl", jsonl([verdict(id(A), "confirmed", { severity: "high" }), verdict(id(B), "unclear", { would_settle: "a request against the running app as a second team" })]));
     put(dir, "verdicts/batch-2.jsonl", jsonl([verdict(id(C), "refuted")]));
-    const all = { "access-control": "examined", "sign-in-and-sessions": "examined", "untrusted-input": "examined" };
+    const all = allKinds();
     put(dir, "coverage/session-routes.json", laneCoverage("session-routes", { "reports-api": all, "reports-page": all, "export-job": { ...all, "untrusted-input": "partly" } }));
     put(dir, "coverage/agent-tools.json", laneCoverage("agent-tools", { "tool-list": all, "tool-export": { ...all, "files-and-storage": "n/a" } }));
+    put(dir, "coverage/secrets-and-config.json", repoLaneCoverage("secrets-and-config"));
+    put(dir, "coverage/dependencies.json", repoLaneCoverage("dependencies"));
     put(dir, "notes/session-routes.jsonl", jsonl([{ lane: "session-routes", note: "Any member may delete a report shared with their team", path: "lib/reports.ts", line: 120, owner_decision: true }]));
     return { home, dir, id };
   }
@@ -229,20 +231,67 @@ describe("join: the run's files, the coverage line and the summary", () => {
     assert.doesNotMatch(summary, /\bsecure\b|\bpassed\b|no issues/i);
   });
 
-  test("full only when every entry point was checked at standard depth; quick and partial runs only add", () => {
+  test("full only when every entry point has every door kind read, and both whole-repo lanes ran", () => {
     const { dir } = readied();
+    const full = () => JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).scope.full;
     assert.equal(run(joinArgs(dir)).code, 0);
-    assert.equal(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).scope.full, false, "two entry points were not fully read");
-    const all = { "access-control": "examined", "sign-in-and-sessions": "examined" };
-    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", { "reports-api": all, "reports-page": all, "export-job": all, "payments-webhook": all }));
+    assert.equal(full(), false, "two entry points were not fully read");
+    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", { "reports-api": allKinds(), "reports-page": allKinds(), "export-job": allKinds(), "payments-webhook": allKinds() }));
     assert.equal(run(joinArgs(dir)).code, 0);
-    assert.equal(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).scope.full, true);
+    assert.equal(full(), true);
+    rmSync(join(dir, "work", "coverage", "dependencies.json"));
+    const out = JSON.parse(run(joinArgs(dir)).stdout);
+    assert.equal(full(), false, "a whole-repo lane did not run");
+    assert.deepEqual(out.repo_kinds_not_read, ["dependencies"]);
+    put(dir, "coverage/dependencies.json", repoLaneCoverage("dependencies", "partly"));
+    assert.equal(run(joinArgs(dir)).code, 0);
+    assert.equal(full(), false, "a whole-repo lane only partly read");
+    put(dir, "coverage/dependencies.json", repoLaneCoverage("dependencies"));
     assert.equal(run(["join", dir, "--repo", REPO, "--commit", COMMIT, "--depth", "quick", "--started-at", "2026-12-19T09:40:00Z"]).code, 0);
-    assert.equal(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).scope.full, false);
+    assert.equal(full(), false, "quick is never full");
     assert.equal(run(joinArgs(dir, ["--partial", "only the reports door"])).code, 0);
     const partial = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
     assert.deepEqual(partial.scope, { full: false, note: "only the reports door" });
     assert.match(readFileSync(join(dir, "summary.md"), "utf8").split("\n")[0], /^Checked 6 of 6 entry points at 1a2b3c4, standard depth \(only the reports door\)\.$/);
+  });
+
+  test("a kind a finder did not mention is not read: one kind at every door checks nothing and is not full", () => {
+    const { dir } = readied();
+    const one = { "access-control": "examined" };
+    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", Object.fromEntries(ENTRY_POINTS.map((e) => [e, one]))));
+    rmSync(join(dir, "work", "coverage", "agent-tools.json"));
+    const out = JSON.parse(run(joinArgs(dir)).stdout);
+    assert.equal(out.checked, 0);
+    assert.equal(out.full, false);
+    assert.match(out.first_line, /^Checked 0 of 6 entry points/);
+    assert.match(readFileSync(join(dir, "summary.md"), "utf8"), /reports-api \(.*sign-in-and-sessions not listed/);
+  });
+
+  test("n/a counts as read only when the finder wrote it, and never for access control", () => {
+    const { dir } = readied();
+    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", Object.fromEntries(ENTRY_POINTS.map((e) => [e, allKinds({ "access-control": "n/a" })]))));
+    rmSync(join(dir, "work", "coverage", "agent-tools.json"));
+    const out = JSON.parse(run(joinArgs(dir)).stdout);
+    assert.equal(out.checked, 0);
+  });
+
+  test("quick depth: an entry point counts as checked when access control was examined, and the line says so", () => {
+    const { dir } = readied();
+    const ac = { "access-control": "examined" };
+    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", { "reports-api": ac, "reports-page": ac }));
+    rmSync(join(dir, "work", "coverage", "agent-tools.json"));
+    const out = JSON.parse(run(["join", dir, "--repo", REPO, "--commit", COMMIT, "--depth", "quick", "--started-at", "2026-12-19T09:40:00Z"]).stdout);
+    assert.equal(out.first_line, `Checked 2 of 6 entry points at ${COMMIT}, quick depth (access control only).`);
+    assert.equal(out.full, false);
+  });
+
+  test("a lane drawn in work/lanes.json with no coverage file keeps the run from being full", () => {
+    const { dir } = readied();
+    put(dir, "coverage/session-routes.json", laneCoverage("session-routes", { "reports-api": allKinds(), "reports-page": allKinds(), "export-job": allKinds(), "payments-webhook": allKinds() }));
+    put(dir, "lanes.json", { lanes: [{ id: "session-routes" }, { id: "agent-tools" }, { id: "billing-hooks" }, { id: "secrets-and-config" }, { id: "dependencies" }] });
+    const out = JSON.parse(run(joinArgs(dir)).stdout);
+    assert.equal(out.full, false);
+    assert.deepEqual(out.lanes_without_coverage, ["billing-hooks"]);
   });
 
   test("every merged finding needs a second reader's verdict; only confirmed ones carry a grade", () => {
@@ -306,5 +355,138 @@ describe("the whole run, as the director drives it", () => {
     assert.equal(d.code, 0, d.stderr);
     const triage = JSON.parse(readFileSync(join(dirname(dirname(dir)), "triage.json"), "utf8"));
     assert.equal(triage.decisions[0].log, "LOG-7");
+  });
+});
+
+describe("a later, narrower run never marks a finding gone", () => {
+  test("run 1 confirms a finding; run 2 reads one kind and finds nothing; the finding is still seen", () => {
+    const home = freshHome();
+    const fp = "untrusted-input:lib/reports.ts#sortBy";
+    const one = newRun(home);
+    putScope(one);
+    put(one, "findings/session-routes.jsonl", jsonl([suspected("lib/reports.ts#sortBy", { kind: "untrusted-input" })]));
+    assert.equal(run(["merge-lanes", one]).code, 0);
+    const [f] = readFileSync(join(one, "work", "merged.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    put(one, "verdicts/batch-1.jsonl", jsonl([verdict(f.id, "confirmed", { severity: "medium" })]));
+    put(one, "coverage/doors.json", laneCoverage("doors", Object.fromEntries(ENTRY_POINTS.map((e) => [e, allKinds()]))));
+    put(one, "coverage/secrets-and-config.json", repoLaneCoverage("secrets-and-config"));
+    put(one, "coverage/dependencies.json", repoLaneCoverage("dependencies"));
+    const r1 = run(["join", one, "--repo", REPO, "--commit", COMMIT, "--depth", "standard", "--started-at", "2026-12-18T09:40:00Z"]);
+    assert.equal(r1.code, 0, r1.stderr);
+    assert.equal(JSON.parse(r1.stdout).full, true);
+    assert.equal(node(STORE, ["merge", one], { home }).code, 0);
+
+    const two = newRun(home);
+    putScope(two);
+    put(two, "findings/doors.jsonl", "");
+    assert.equal(run(["merge-lanes", two]).code, 0);
+    put(two, "coverage/doors.json", laneCoverage("doors", Object.fromEntries(ENTRY_POINTS.map((e) => [e, { "access-control": "examined" }]))));
+    const r2 = run(["join", two, "--repo", REPO, "--commit", COMMIT, "--depth", "standard", "--started-at", "2026-12-18T10:00:00Z"]);
+    assert.equal(r2.code, 0, r2.stderr);
+    const j2 = JSON.parse(r2.stdout);
+    assert.equal(j2.full, false);
+    assert.match(j2.first_line, /^Checked 0 of 6/);
+    assert.equal(node(STORE, ["merge", two], { home }).code, 0);
+    const kept = JSON.parse(readFileSync(join(dirname(dirname(two)), "findings.json"), "utf8"));
+    assert.equal(kept.findings.find((e) => e.fingerprint === fp).seen, true);
+  });
+});
+
+describe("triage: the findings this audit reported, whoever reported them last", () => {
+  /** An audit run that confirmed A (high) and B (low), refuted C, left D unclear; stored. */
+  function stored() {
+    const home = freshHome();
+    const dir = newRun(home);
+    putScope(dir);
+    const D = "lib/tools/list.ts#listReports";
+    putLanes(dir);
+    put(dir, "findings/extra.jsonl", jsonl([suspected(D, { lane: "extra", id: "tool-list/list-any" })]));
+    assert.equal(run(["merge-lanes", dir]).code, 0);
+    const merged = readFileSync(join(dir, "work", "merged.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const id = (sink) => merged.find((f) => f.sink === sink).id;
+    put(dir, "verdicts/b.jsonl", jsonl([verdict(id(A), "confirmed", { severity: "high" }), verdict(id(B), "confirmed", { severity: "low" }), verdict(id(C), "refuted"), verdict(id(D), "unclear", { would_settle: "a request as another team" })]));
+    assert.equal(run(["join", dir, "--repo", REPO, "--commit", COMMIT, "--depth", "standard", "--started-at", "2026-12-19T09:40:00Z"]).code, 0);
+    assert.equal(node(STORE, ["merge", dir], { home }).code, 0);
+    return { home, dir, merged, id, D };
+  }
+  const fps = (list) => list.map((f) => f.fingerprint);
+
+  test("confirmed findings worst first; unclear listed apart; refuted left out", () => {
+    const { dir } = stored();
+    const r = run(["triage", dir]);
+    assert.equal(r.code, 0, r.stderr);
+    const t = JSON.parse(r.stdout);
+    assert.deepEqual(fps(t.to_decide), [`access-control:${A}`, `access-control:${B}`]);
+    assert.deepEqual(t.to_decide.map((f) => f.severity), ["high", "low"]);
+    assert.deepEqual(fps(t.unclear), ["access-control:lib/tools/list.ts#listReports"]);
+    assert.equal(t.unclear[0].would_settle, "a request as another team");
+  });
+
+  test("a finding a later run reports again (an import, a closer look) stays in triage, with its newest verdict", () => {
+    const { home, dir, merged } = stored();
+    // A later run of another source reports B again, as suspected: it becomes B's last_run.
+    const other = node(STORE, ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner"], { home }).stdout.trim();
+    const b = merged.find((f) => f.sink === B);
+    writeFileSync(join(other, "run.json"), JSON.stringify({ version: 1, id: basename(other), source: "example-scanner", repo: REPO, commit: COMMIT, depth: null, scope: { full: false }, started_at: "2026-12-18T10:00:00Z", ended_at: new Date(Date.now() + 1000).toISOString().replace(/\.\d+Z$/, "Z") }));
+    writeFileSync(join(other, "findings.jsonl"), jsonl([{ id: "x/1", kind: b.kind, title: "Imported", state: "suspected", fingerprint: b.fingerprint }]));
+    assert.equal(node(STORE, ["merge", other], { home }).code, 0);
+    const kept = JSON.parse(readFileSync(join(dirname(dirname(dir)), "findings.json"), "utf8"));
+    assert.equal(kept.findings.find((e) => e.fingerprint === b.fingerprint).last_run, basename(other));
+    const t = JSON.parse(run(["triage", dir]).stdout);
+    assert.deepEqual(fps(t.to_decide), [`access-control:${A}`, `access-control:${B}`]);
+  });
+
+  test("a closer-look run named with --also brings its finding back with the new verdict", () => {
+    const { home, dir, D } = stored();
+    const closer = newRun(home);
+    const line = JSON.parse(readFileSync(join(dir, "findings.jsonl"), "utf8").trim().split("\n").find((l) => l.includes(D)));
+    for (const k of ["state", "severity", "confidence", "checked", "reason", "would_settle"]) delete line[k];
+    put(closer, "scope.json", readFileSync(join(dir, "work", "scope.json"), "utf8"));
+    put(closer, "merged.jsonl", jsonl([{ ...line, state: "suspected" }]));
+    put(closer, "verdicts/closer.jsonl", jsonl([verdict(line.id, "confirmed", { severity: "medium" })]));
+    const rj = run(["join", closer, "--repo", REPO, "--commit", COMMIT, "--depth", "standard", "--started-at", "2026-12-18T10:30:00Z", "--partial", `a closer look at ${line.id}`]);
+    assert.equal(rj.code, 0, rj.stderr);
+    assert.equal(node(STORE, ["merge", closer], { home }).code, 0);
+    const t = JSON.parse(run(["triage", dir, "--also", basename(closer)]).stdout);
+    assert.ok(fps(t.to_decide).includes(line.fingerprint));
+    assert.deepEqual(fps(t.unclear), []);
+  });
+
+  test("decided findings are left out, an open one is asked again: a resumed triage goes on where it stopped", () => {
+    const { home, dir } = stored();
+    const decide = (fp, args) => node(STORE, ["decide", "--server", SERVER, "--board", "reports", "--repo", REPO, "--fingerprint", fp, "--by", "Sam", ...args], { home });
+    assert.equal(decide(`access-control:${A}`, ["--decision", "accepted", "--reason", "internal only"]).code, 0);
+    assert.equal(decide(`access-control:${B}`, ["--decision", "open"]).code, 0);
+    const t = JSON.parse(run(["triage", dir]).stdout);
+    assert.deepEqual(fps(t.to_decide), [`access-control:${B}`]);
+    assert.deepEqual(t.decided.map((d) => [d.fingerprint, d.decision]), [[`access-control:${A}`, "accepted"]]);
+  });
+
+  test("a run not yet in the store is refused", () => {
+    const home = freshHome();
+    const dir = newRun(home);
+    const r = run(["triage", dir]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /not in the store/);
+  });
+});
+
+describe("server: more cases", () => {
+  test("an entry whose key cannot be read still gives its server's address", () => {
+    const home = freshHome();
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://logbook.example.test/api/mcp", headers: { Authorization: "Bearer ${LOGBOOK_KEY}" } } } }));
+    const r = run(["server"], { home });
+    assert.match(r.stdout, /^server=https:\/\/logbook\.example\.test$/m);
+    assert.match(r.stdout, /^from=config$/m);
+    assert.doesNotMatch(r.stdout, /^note=.*no .*entry/m);
+  });
+
+  test("an entry whose address carries a key: the address is not used, the note says why, the key is never printed", () => {
+    const home = freshHome();
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://user:lb_test_in_url@logbook.example.test/api/mcp?key=lb_test_in_query" } } }));
+    const r = run(["server"], { home });
+    assert.match(r.stdout, /^from=default$/m);
+    assert.match(r.stdout, /^note=.*logbook entry.*address/m);
+    assert.doesNotMatch(r.stdout + r.stderr, /lb_test_in_url|lb_test_in_query/);
   });
 });

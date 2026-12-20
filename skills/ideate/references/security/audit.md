@@ -35,8 +35,19 @@ The draft's `audit` record says how far the run got (`<skill dir>/references/dra
 **`audit`**). Save the draft after each stage below, with `stage` set to the stage just done,
 so a session that stops anywhere resumes there: `node <skill dir>/scripts/draft.mjs next
 "<draft path>"` names the next stage, and the lanes or batches still to run. The draft holds
-the run folder's path, the lanes and batches by name, and the coverage counts: never a
-finding's text, steps or evidence.
+the run folder's path, the lanes and batches by name, the coverage counts and the closer-look
+runs' ids, and nothing else: its `audit` record is a closed set of keys, so a finding's
+title, text, steps or evidence cannot be put in it. What a resumed session needs to redo a
+worker (a lane's entry points, a batch's finding ids) is in the run folder's `work/`
+(`lanes.json`, `batches.json`).
+
+**Resuming in the middle.** With `next=finders` and `lanes=…`, read `work/lanes.json` and
+brief again only the finders for those lanes, with the entry points and kinds recorded
+there; delete a half-written `findings/`, `coverage/` or `notes/` file of such a lane first.
+With `next=second-readers` and `batches=…`, read `work/batches.json` and brief again only
+those batches, with the finding ids recorded there; delete a half-written
+`verdicts/<batch>.jsonl` first. Never draw the lanes or batches again on a resume: the scope
+and the merge they came from have not changed.
 
 ## 1. The run folder and the scope
 
@@ -46,9 +57,12 @@ finding's text, steps or evidence.
    node <skill dir>/scripts/security-run.mjs server
    ```
 
-   It prints `server=<origin>` by the same rule the harness loader uses for the person's
-   Logbook (`LOGBOOK_API_KEY`, then the `logbook` entry in their own Claude Code config);
-   never a key. With `from=default`, relay its `note=` once. The board is the one resolved
+   It prints `server=<origin>`: the address in the person's own `logbook` MCP entry (local
+   scope, then user scope, as the harness loader reads them), whether or not its key can be
+   read, since only the address is needed; with no entry but `LOGBOOK_API_KEY` set, the
+   hosted Logbook, as the loader does; with neither, the hosted Logbook as an assumption. It
+   never prints a key, and refuses an address that carries one. With `from=default`, relay
+   its `note=` once: it says which case it was. The board is the one resolved
    in step 2 (`<skill dir>/../_shared/board.md`); with only the connection's default, its
    slug from `list_boards`.
 2. **The run folder**, made by the findings store, outside every repo:
@@ -107,12 +121,28 @@ A lane is a set of entry points one worker can read properly in one sitting.
 - Every entry point belongs to exactly one door lane.
 - A lane's name is kebab-case (`session-routes`, `agent-tools`); it names the lane's files.
 
-Each door lane checks every kind in `<skill dir>/references/security/kinds/` that can apply
-to its entry points. `access-control` and `sign-in-and-sessions` always apply.
+Each door lane reads **every** door kind in `<skill dir>/references/security/kinds/` (all of
+them but `secrets-and-config` and `dependencies`, which are the cross-cutting lanes') on
+every one of its entry points, and marks each one in its coverage. A kind that cannot apply
+to an entry point is marked `n/a` by the finder, in writing; a kind left out is not read.
 
-**At the quick depth**, only the door lanes whose entry points reach the stores that matter
-most, and only the `access-control` and `sign-in-and-sessions` kinds; no cross-cutting
-lanes. Every other entry point stays in the scope and is counted as not checked.
+**At the quick depth**: the doors and access control only, on the entry points that reach
+the stores that matter most. One finder per door, reading only `access-control`, and no
+cross-cutting lanes; then one second reader for all the merged findings (step 6). Every
+other entry point stays in the scope and is counted as not checked; the coverage line says
+"(access control only)", and the run is never full.
+
+Write the lanes down before any finder starts, in `<run folder>/work/lanes.json`:
+
+```json
+{ "depth": "standard", "lanes": [
+  { "id": "session-routes", "entry_points": ["reports-api", "reports-page"], "kinds": ["access-control", "…"] },
+  { "id": "secrets-and-config", "entry_points": ["*"], "kinds": ["secrets-and-config"] }
+] }
+```
+
+Map node ids and kind names only: no finding, no note. `join` reads it too: a lane listed
+here with no coverage file keeps the run from being full.
 
 ## 4. Finders
 
@@ -132,6 +162,8 @@ Your lane: <lane name>
 Entry points (map node id, kind, paths, one-line summary):
   <list>
 Stores these reach: <list>
+Kinds to read on every one of these entry points, each marked in your coverage: <the lane's
+kinds from work/lanes.json>
 Read first: <output folder>/doors.md, then these kinds files: <absolute paths>, then
 <skill dir>/references/security/stacks.md for the sections that match this repo, then the
 shapes of a finding, coverage and a hardening note in
@@ -163,8 +195,10 @@ Write
   missing or wrong and a fix would go. A finding with no sink is sent back. An empty file
   means you found nothing.
 - <output folder>/coverage/<lane name>.json: { "lane": "<lane name>", "entry_points": [...] },
-  every entry point in your lane, each kind marked "examined", "partly" (say what was
-  left), "not" (it applies and you did not read it; say why) or "n/a" (it cannot apply here).
+  every entry point in your lane, with every kind you were given marked "examined",
+  "partly" (say what was left), "not" (it applies and you did not read it; say why) or
+  "n/a" (it cannot apply here; say why). A kind you leave out counts as not read. A lane
+  across the whole repo writes one entry, { "node": "*", "kinds": { "<its kind>": … } }.
 - <output folder>/notes/<lane name>.jsonl: one line per hardening note.
 
 Report back, in at most 300 words: how many findings, the three you are surest of in one
@@ -196,11 +230,19 @@ read it: lanes usually correct it somewhere. Save the draft with `stage: "merged
 ## 6. Second readers
 
 Every merged finding goes to a second reader, in **batches of at most eight**, grouped so a
-second reader reads one area. A second reader is a fresh worker that has not seen the lane,
-and should be the strongest model available: one wrong "confirmed" costs the person more
-than one missed finding. Name the batches (`batch-1`, `batch-2`, …), save the draft with
-`stage: "second-readers"` and every batch listed (`done: false`), dispatch them as parallel
-`Agent` calls (at most four at once), and mark each `done` as it returns. The brief:
+second reader reads one area (at the quick depth, one batch: one second reader reads them
+all). A second reader is a fresh worker that has not seen the lane, and should be the
+strongest model available: one wrong "confirmed" costs the person more than one missed
+finding. Name the batches (`batch-1`, `batch-2`, …) and write them down in
+`<run folder>/work/batches.json`, finding ids only:
+
+```json
+{ "batches": [ { "id": "batch-1", "findings": ["reports-api/list-any", "tool-export/any-team"] } ] }
+```
+
+Then save the draft with `stage: "second-readers"` and every batch listed (`done: false`),
+dispatch them as parallel `Agent` calls (at most four at once), and mark each `done` as it
+returns. The brief:
 
 ```
 Your job is to disprove each of these findings from the code. Work from the code, not from
@@ -250,18 +292,26 @@ anything but a confirmed finding), then writes, in the run folder:
 - `findings.jsonl`: confirmed first, worst first, then unclear, then refuted;
 - `coverage.json`: the lanes' coverage joined; `notes.jsonl`: the lanes' hardening notes;
 - `summary.md`: first the line **"Checked N of M entry points at <commit>, <depth> depth."**,
-  counted from the coverage against the scope (an entry point counts as checked when
-  `access-control` was examined and no kind was `not` or `partly`); then what was only partly
-  read and what was not checked; the counts by state; one line per confirmed finding; the
+  counted from the coverage against the scope. An entry point counts as **checked** only
+  when every kind the depth reads is marked for it: `access-control` `examined`, and every
+  other door kind `examined` or `n/a` (the finder said it cannot apply). A kind no lane
+  listed for it is not read; at the quick depth only `access-control` is read, and the line
+  says "(access control only)". Then what was only partly read, kind by kind (a kind left
+  out shows as "not listed"), and what was not checked; at the standard depth, how the
+  whole-repo lanes went; the counts by state; one line per confirmed finding; the
   unclear ones with what would settle each; the flaws reached through more than one door;
   the number of hardening notes; and the closing line that nothing here says the app is
   safe. It never says "secure", "passed" or "no issues".
-- `run.json`: `scope.full` is `true` only for a standard run, not narrowed, that checked
-  every entry point; anything less only adds to the kept list, and never marks a finding
-  as gone.
+- `run.json`: `scope.full` is `true` only when **all** of these hold: the depth is standard
+  and the run was not narrowed (`--partial`); every entry point in the scope is checked, by
+  the rule above; both whole-repo kinds (`secrets-and-config`, `dependencies`) are
+  `examined` on the node `"*"`; and every lane in `work/lanes.json` wrote its coverage.
+  Anything less only adds to the kept list, and never marks a finding as gone: a run that
+  read one kind cannot make an earlier finding of another kind disappear.
 
-It prints the counts as JSON (`first_line`, `checked`, `total`, `partly`, `not_checked`, and
-the counts by state and severity). Save the draft with `stage: "written"` and
+It prints the counts as JSON (`first_line`, `checked`, `total`, `partly`, `not_checked`, the
+counts by state and severity, `repo_kinds_not_read`, `lanes_without_coverage` and
+`full`). Save the draft with `stage: "written"` and
 `coverage: { checked, total }`. Then keep the run:
 
 ```bash
@@ -270,7 +320,19 @@ node <skill dir>/../_shared/scripts/security-store.mjs merge <run folder>
 
 and save the draft with `stage: "stored"`. Running `join` again before the merge keeps the
 same run; merging the same run again changes nothing. Triage reads the findings from the
-store from here on.
+store from here on, through
+
+```bash
+node <skill dir>/scripts/security-run.mjs triage <run folder> [--also <closer run id>]...
+```
+
+with one `--also` per id in `audit.closer_runs`. It selects every finding in the board's
+`findings.json` whose `runs` hold this run or a closer-look run, **whoever reported it
+last**: an importer or a later scan that reports the same finding becomes its `last_run`,
+and the finding stays in this triage. It prints `to_decide` (confirmed, with no decision or
+`open`, worst first, each with its state and severity as the store has them now),
+`decided` (with their decision) and `unclear` (with what would settle each); refuted ones
+are left out. A resumed triage runs it again and goes on with `to_decide`.
 
 ## Look closer
 
@@ -280,8 +342,10 @@ own: `new-run` again; save `work/scope.json` from the first run; put that findin
 the first run's `findings.jsonl`, without its verdict's keys (`state`, `severity`,
 `confidence`, `checked`, `reason`, `would_settle`), into `work/merged.jsonl` with `"state":
 "suspected"`; brief the second reader as above, with the person's note under **Findings**;
-then `join` with `--partial "a closer look at <id>"` and `merge`. The newest verdict speaks
-for the finding in `findings.json`. Ask about it again in the next round.
+then `join` with `--partial "a closer look at <id>"` and `merge`. Add the new run's id (the
+last part of its folder) to the draft's `audit.closer_runs` as soon as `new-run` prints it,
+so a resumed triage selects its finding too. The newest verdict speaks for the finding in
+`findings.json`. Ask about it again in the next round.
 
 ## Running only part of it
 

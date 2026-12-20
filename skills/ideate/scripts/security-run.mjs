@@ -12,8 +12,24 @@
 //   node security-run.mjs join <run folder> --repo <owner/name> --commit <sha>
 //       --depth quick|standard --started-at <time> [--partial <note>]
 //       work/merged.jsonl + work/verdicts/*.jsonl + work/coverage/*.json +
-//       work/notes/*.jsonl + work/scope.json -> run.json, findings.jsonl,
-//       coverage.json, notes.jsonl and summary.md; prints the counts as JSON
+//       work/notes/*.jsonl + work/scope.json (+ work/lanes.json) -> run.json,
+//       findings.jsonl, coverage.json, notes.jsonl and summary.md; prints the
+//       counts as JSON
+//   node security-run.mjs triage <run folder> [--also <run id>]...
+//       the findings to triage, from the board's findings.json and triage.json:
+//       every entry whose runs hold this run (or an --also run), whoever
+//       reported it last; prints JSON
+//
+// What "checked" and "full" mean (the coverage line and run.json's
+// scope.full follow the same rule, so neither can overstate):
+//   - an entry point is checked when a lane marked access-control "examined"
+//     and every other kind the depth reads "examined" or "n/a" (quick reads
+//     access-control only; standard reads DOOR_KINDS). A kind no lane listed
+//     for it counts as not read; "n/a" counts only when a finder wrote it.
+//   - a run is full only at the standard depth, not narrowed (--partial), with
+//     every entry point checked, both whole-repo kinds (REPO_KINDS) marked
+//     "examined" on the whole repo (node "*") by their lanes, and, when
+//     work/lanes.json lists the lanes drawn, a coverage file from each.
 //
 // The run folder is the one `security-store.mjs new-run` made; the workers
 // write only under its work/ folder. After `join`, `security-store.mjs merge
@@ -22,8 +38,9 @@
 //
 // Exit codes: 0 done, 1 refused (a finding with no sink, a merged finding with
 // no verdict, a grade on a finding that is not confirmed, a file the store would
-// refuse, a folder inside a git working tree; nothing written), 3 could not run
-// (a missing or bad argument, a missing input file, deep asked for).
+// refuse, a folder inside a git working tree, triage on a run not in the store;
+// nothing written), 3 could not run (a missing or bad argument, a missing input
+// file, deep asked for).
 
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -33,20 +50,25 @@ import {
   SEVERITIES,
   checkCoverage,
   checkFinding,
+  checkKept,
   checkNotes,
   checkRun,
+  checkTriage,
+  KEPT_FILE,
+  TRIAGE_FILE,
   fingerprintOf,
   isTime,
   parseSink,
 } from "../../_shared/scripts/security-rules.mjs";
 import { writeWhole } from "../../_shared/scripts/security-store.mjs";
-import { DEFAULT_ORIGIN, resolveServer } from "../../harness/scripts/harness-rules.mjs";
+import { DEFAULT_ORIGIN, originOf, validKey } from "../../harness/scripts/harness-rules.mjs";
 import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
 
 const USAGE = `usage:
   node security-run.mjs server
   node security-run.mjs merge-lanes <run folder>
-  node security-run.mjs join <run folder> --repo <owner/name> --commit <sha> --depth quick|standard --started-at <time> [--partial <note>]`;
+  node security-run.mjs join <run folder> --repo <owner/name> --commit <sha> --depth quick|standard --started-at <time> [--partial <note>]
+  node security-run.mjs triage <run folder> [--also <run id>]...`;
 
 export const SOURCE = "logbook-audit";
 /** The verdicts a second reader gives. `proven` needs the running app: not this audit. */
@@ -55,6 +77,15 @@ const VERDICTS = ["confirmed", "unclear", "refuted"];
 const RANK = { confirmed: 0, unclear: 1, refuted: 2 };
 /** Keys a finder may not set: a grade is the second reader's. */
 const GRADE_KEYS = ["severity", "confidence"];
+/** The kinds a door lane reads on each of its entry points (references/security/kinds/). */
+export const DOOR_KINDS = ["access-control", "sign-in-and-sessions", "untrusted-input", "webhooks-and-outbound", "money", "agent-surfaces", "files-and-storage"];
+/** The kinds a cross-cutting lane reads across the whole repo, recorded on the node "*". */
+export const REPO_KINDS = ["secrets-and-config", "dependencies"];
+export const WHOLE_REPO = "*";
+/** What each depth reads on an entry point. Quick: access control only. */
+export const DEPTH_KINDS = { quick: ["access-control"], standard: DOOR_KINDS };
+/** How a kind's statuses combine across lanes that list the same entry point: the best reading counts. */
+const STATUS_RANK = { examined: 3, "n/a": 2, partly: 1, not: 0 };
 
 class CannotRun extends Error {}
 class Refused extends Error {}
@@ -120,29 +151,57 @@ export function mergeLanes(lanes) {
 }
 
 /**
- * The coverage line's numbers, against the scope's entry points. An entry point
- * is checked when a lane marked access-control examined and no kind not or
- * partly; partly read when a lane read some of it; not checked otherwise.
- * Never rounded up: an entry point no lane mentions is not checked.
+ * The coverage line's numbers, against the scope's entry points, by the rule
+ * at the top of this file. Never rounded up: an entry point no lane mentions,
+ * or a kind no lane listed for it, is not read. Returns { checked, partly,
+ * partlyWhat, notChecked, extra, repoKinds } (repoKinds: each whole-repo
+ * kind's best status, or "not listed").
  */
-export function countCoverage(entryPoints, lanes) {
-  const listed = new Map();
-  for (const lane of lanes) for (const ep of lane.entry_points || []) listed.set(ep.node, [...(listed.get(ep.node) || []), ep]);
+export function countCoverage(entryPoints, lanes, depth = "standard") {
+  const kinds = DEPTH_KINDS[depth] || DOOR_KINDS;
+  const best = new Map(); // node -> { kind: status }
+  for (const lane of lanes) {
+    for (const ep of lane.entry_points || []) {
+      const have = best.get(ep.node) || {};
+      for (const [k, st] of Object.entries(ep.kinds || {})) {
+        if (!(st in STATUS_RANK)) continue;
+        if (!(k in have) || STATUS_RANK[st] > STATUS_RANK[have[k]]) have[k] = st;
+      }
+      best.set(ep.node, have);
+    }
+  }
   const checked = [];
   const partly = [];
   const notChecked = [];
   const partlyWhat = {};
   for (const id of entryPoints) {
-    const eps = listed.get(id) || [];
-    const full = eps.some((ep) => ep.kinds?.["access-control"] === "examined" && !Object.values(ep.kinds).some((s) => s === "not" || s === "partly"));
-    if (full) checked.push(id);
-    else if (eps.some((ep) => Object.values(ep.kinds || {}).some((s) => s === "examined" || s === "partly"))) {
+    const have = best.get(id) || {};
+    const read = (k) => (k === "access-control" ? have[k] === "examined" : have[k] === "examined" || have[k] === "n/a");
+    if (kinds.every(read)) checked.push(id);
+    else if (Object.values(have).some((st) => st === "examined" || st === "partly")) {
       partly.push(id);
-      partlyWhat[id] = eps.flatMap((ep) => Object.entries(ep.kinds || {}).filter(([, s]) => s === "not" || s === "partly").map(([k, s]) => `${k} ${s}`));
+      partlyWhat[id] = kinds.filter((k) => !read(k)).map((k) => `${k} ${have[k] ?? "not listed"}`);
     } else notChecked.push(id);
   }
-  const extra = [...listed.keys()].filter((id) => !entryPoints.includes(id)).sort();
-  return { checked, partly, partlyWhat, notChecked, extra };
+  const whole = best.get(WHOLE_REPO) || {};
+  const repoKinds = Object.fromEntries(REPO_KINDS.map((k) => [k, whole[k] ?? "not listed"]));
+  const extra = [...best.keys()].filter((id) => id !== WHOLE_REPO && !entryPoints.includes(id)).sort();
+  return { checked, partly, partlyWhat, notChecked, extra, repoKinds };
+}
+
+/**
+ * Whether a run is full: standard, not narrowed, every entry point checked,
+ * every whole-repo kind examined, and every lane drawn (lanes.json) reported.
+ */
+export function isFull({ depth, partial, entryPoints, cov, lanesWithoutCoverage = [] }) {
+  return (
+    depth === "standard" &&
+    partial === undefined &&
+    entryPoints.length > 0 &&
+    cov.checked.length === entryPoints.length &&
+    REPO_KINDS.every((k) => cov.repoKinds[k] === "examined") &&
+    lanesWithoutCoverage.length === 0
+  );
 }
 
 /** Join merged findings with their verdicts. Returns { findings, errors }. */
@@ -188,10 +247,11 @@ export function summaryText({ cov, total, commit, depth, partial, findings, acro
   const confirmed = n("confirmed");
   const unclear = n("unclear");
   const lines = [
-    `Checked ${cov.checked.length} of ${total} entry points at ${commit || "an unknown commit"}, ${depth} depth${partial ? ` (${partial})` : ""}.`,
+    `Checked ${cov.checked.length} of ${total} entry points at ${commit || "an unknown commit"}, ${depth} depth${depth === "quick" ? " (access control only)" : ""}${partial ? ` (${partial})` : ""}.`,
     cov.partly.length ? `Partly read (${cov.partly.length}): ${cov.partly.map((id) => `${id} (${cov.partlyWhat[id].join(", ")})`).join("; ")}` : "Partly read: none",
     cov.notChecked.length ? `Not checked (${cov.notChecked.length}): ${cov.notChecked.join(", ")}` : "Not checked: none",
   ];
+  if (depth === "standard") lines.push(`Whole repo: ${REPO_KINDS.map((k) => `${k} ${cov.repoKinds[k]}`).join(", ")}`);
   if (cov.extra.length) lines.push(`Also read, not on the map: ${cov.extra.join(", ")}`);
   lines.push("", `${confirmed.length} confirmed · ${unclear.length} unclear, would need the running app · ${n("refuted").length} disproved and dropped`, "");
   if (confirmed.length === 0) lines.push("Nothing confirmed in what was checked.");
@@ -278,15 +338,38 @@ function parseLines(text, where, errors) {
   return out;
 }
 
+/**
+ * The server whose folder the findings go under. Only its address is needed,
+ * never the key: the person's own `logbook` MCP entry (local scope, then user
+ * scope, as the harness loader reads it) gives the address whether or not its
+ * key can be read; with no entry, LOGBOOK_API_KEY means the hosted Logbook, as
+ * it does for the loader; with neither, the hosted Logbook is assumed.
+ * Returns { origin, from, note? }. Never a key: originOf refuses an address
+ * that carries one, and nothing else of the entry is printed.
+ */
+export function serverFor({ envKey = "", mcp = {} }) {
+  const own = mcp.local || mcp.user || null;
+  if (own) {
+    const origin = originOf(own.url);
+    if (origin) return { origin, from: "config" };
+    return {
+      origin: DEFAULT_ORIGIN,
+      from: "default",
+      note: "The logbook entry in your Claude Code config has no address that can be used (it is missing, names a variable, or carries credentials), so the hosted Logbook's folder is assumed. Say so once; if the person's Logbook is elsewhere, use its address instead.",
+    };
+  }
+  if (validKey(envKey)) return { origin: DEFAULT_ORIGIN, from: "config" };
+  return {
+    origin: DEFAULT_ORIGIN,
+    from: "default",
+    note: "There is no logbook entry in your Claude Code config and no LOGBOOK_API_KEY, so the hosted Logbook's folder is assumed. Say so once; if the person's Logbook is elsewhere, use its address instead.",
+  };
+}
+
 function server() {
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  const s = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
-  // Only the origin is printed: never the key.
-  if (s.skip) {
-    process.stdout.write(
-      `server=${DEFAULT_ORIGIN}\nfrom=default\nnote=No Logbook key or logbook MCP entry was found (${s.skip}), so the hosted Logbook's folder is assumed. Say so once; if the person's Logbook is elsewhere, use its address instead.\n`,
-    );
-  } else process.stdout.write(`server=${s.origin}\nfrom=config\n`);
+  const s = serverFor({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
+  process.stdout.write(`server=${s.origin}\nfrom=${s.from}\n${s.note ? `note=${s.note}\n` : ""}`);
   return 0;
 }
 
@@ -340,8 +423,21 @@ function joinCmd(args) {
   const coverage = { lanes: laneCov };
   const coverageText = JSON.stringify(coverage, null, 2) + "\n";
   const notesText = notes.map((x) => JSON.stringify(x)).join("\n") + (notes.length ? "\n" : "");
-  const cov = countCoverage(entryPoints, laneCov);
-  const full = opts.depth === "standard" && opts.partial === undefined && entryPoints.length > 0 && cov.checked.length === entryPoints.length;
+  const cov = countCoverage(entryPoints, laneCov, opts.depth);
+  // The lanes drawn (work/lanes.json, when the director saved it): each must have reported.
+  let lanesWithoutCoverage = [];
+  const lanesPath = join(work, "lanes.json");
+  if (existsSync(lanesPath)) {
+    let drawn;
+    try {
+      drawn = JSON.parse(readFileSync(lanesPath, "utf8"));
+    } catch (e) {
+      throw new Refused(`work/lanes.json: invalid JSON (${e.message}); nothing written`);
+    }
+    const reported = new Set(laneCov.map((l) => l.lane));
+    lanesWithoutCoverage = (Array.isArray(drawn?.lanes) ? drawn.lanes : []).map((l) => l?.id).filter((id) => typeof id === "string" && !reported.has(id));
+  }
+  const full = isFull({ depth: opts.depth, partial: opts.partial, entryPoints, cov, lanesWithoutCoverage });
 
   // A join run again before the store's merge keeps the run's end, so the run
   // stays the same run (the store refuses one id with two run.json files).
@@ -395,9 +491,76 @@ function joinCmd(args) {
     unclear: count("unclear"),
     refuted: count("refuted"),
     by_severity: bySeverity,
+    repo_kinds_not_read: opts.depth === "standard" ? REPO_KINDS.filter((k) => cov.repoKinds[k] !== "examined") : [],
+    lanes_without_coverage: lanesWithoutCoverage,
     full: run.scope.full,
   };
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  return 0;
+}
+
+/**
+ * The findings to triage: every kept entry whose runs hold this audit's run
+ * or one of the --also runs (a closer look made in this session), read from
+ * findings.json as it stands, whoever reported it last. Its state and severity
+ * are the entry's (the newest verdict). Confirmed ones with no decision, or an
+ * open one, are to decide, worst first; decided ones are listed apart; unclear
+ * ones are listed with what would settle them; refuted ones are left out.
+ */
+export function triageList(kept, triage, runIds) {
+  const decisions = new Map((triage?.decisions || []).map((d) => [`${d.repo}\n${d.fingerprint}`, d]));
+  const mine = kept.findings.filter((e) => Array.isArray(e.runs) && e.runs.some((id) => runIds.includes(id)));
+  const row = (e) => ({
+    repo: e.repo,
+    fingerprint: e.fingerprint,
+    id: e.finding?.id ?? null,
+    kind: e.kind,
+    title: e.title,
+    state: e.state,
+    severity: e.severity ?? null,
+    ...(e.state === "unclear" ? { would_settle: e.finding?.would_settle ?? null } : {}),
+  });
+  const sev = (e) => SEVERITIES.indexOf(e.severity);
+  const byWorst = (a, b) => sev(a) - sev(b) || (a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0);
+  const toDecide = [];
+  const decided = [];
+  for (const e of mine.filter((x) => x.state === "confirmed" || x.state === "proven").sort(byWorst)) {
+    const d = decisions.get(`${e.repo}\n${e.fingerprint}`);
+    if (d && d.decision !== "open") decided.push({ ...row(e), decision: d.decision, ...(d.log ? { log: d.log } : {}) });
+    else toDecide.push(row(e));
+  }
+  const unclear = mine.filter((x) => x.state === "unclear").map(row);
+  return { to_decide: toDecide, decided, unclear };
+}
+
+function triageCmd(args) {
+  const runIds = [];
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--also") {
+      if (i + 1 >= args.length) throw new CannotRun(`--also needs a run id\n${USAGE}`);
+      runIds.push(args[++i]);
+    } else if (args[i].startsWith("--also=")) runIds.push(args[i].slice(7));
+    else if (args[i].startsWith("--")) throw new CannotRun(`unexpected argument ${JSON.stringify(args[i])}\n${USAGE}`);
+    else rest.push(args[i]);
+  }
+  if (rest.length !== 1) throw new CannotRun(`triage needs one run folder\n${USAGE}`);
+  const dir = runFolder(rest[0]);
+  const store = dirname(dirname(dir));
+  runIds.unshift(basename(dir));
+  const keptPath = join(store, KEPT_FILE);
+  if (!existsSync(keptPath)) throw new Refused(`run ${basename(dir)} is not in the store yet (no ${keptPath}): merge it first`);
+  const k = checkKept(readFileSync(keptPath, "utf8"));
+  if (k.errors.length) throw new Refused(`${keptPath} cannot be read:\n  ${k.errors.join("\n  ")}`);
+  if (!k.kept.runs.some((r) => r.id === basename(dir))) throw new Refused(`run ${basename(dir)} is not in the store yet: merge it first`);
+  const triagePath = join(store, TRIAGE_FILE);
+  let triage = null;
+  if (existsSync(triagePath)) {
+    const t = checkTriage(readFileSync(triagePath, "utf8"));
+    if (t.errors.length) throw new Refused(`${triagePath} cannot be read:\n  ${t.errors.join("\n  ")}`);
+    triage = t.triage;
+  }
+  process.stdout.write(JSON.stringify(triageList(k.kept, triage, runIds), null, 2) + "\n");
   return 0;
 }
 
@@ -407,6 +570,7 @@ function main(argv) {
     if (cmd === "server" && rest.length === 0) return server();
     if (cmd === "merge-lanes") return mergeLanesCmd(rest);
     if (cmd === "join") return joinCmd(rest);
+    if (cmd === "triage") return triageCmd(rest);
     throw new CannotRun(`unknown command\n${USAGE}`);
   } catch (e) {
     process.stderr.write(`security-run: ${e.message}\n`);

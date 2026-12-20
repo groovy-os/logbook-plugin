@@ -11,7 +11,7 @@ Apps that agents call, and apps that call models.
    request text, webhook payloads. Can it carry instructions to the reading agent? What can
    that agent do, with whose credentials? Does the server mark such text as third-party
    content when it returns it?
-3. **Run and session tokens** given to agents: scoped to one run or to the whole tenant?
+3. **Tokens given to agents**: scoped to one task or to the whole tenant?
    How long do they live? Where do they travel (environment, URL, logs, artifacts)?
 4. **What agents upload** (artifacts, screenshots, HTML, SVG) and how it is served: from the
    app's own origin with a type a browser will run?

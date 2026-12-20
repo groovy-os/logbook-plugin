@@ -780,6 +780,30 @@ describe("an audit-led mode: security", () => {
     assert.deepEqual(keys(run(top).errors), ["findings-in-draft findings"]);
   });
 
+  test("the audit record is a closed set of keys: nothing else, so no finding text, can be put in it", () => {
+    const d = auditDraft("stored");
+    d.audit.notes = "A member can read another team's reports";
+    assert.deepEqual(keys(run(d).errors), ["findings-in-draft audit.notes"]);
+    const lane = auditDraft("finders");
+    lane.audit.lanes[0].title = "reports-api lets any member export";
+    lane.audit.batches = [{ id: "batch-1", done: false, findings: ["reports-api/x"] }];
+    assert.deepEqual(keys(run(lane).errors).sort(), ["findings-in-draft audit.batches[0].findings", "findings-in-draft audit.lanes[0].title"]);
+    const cov = auditDraft("written");
+    cov.audit.coverage.partly = ["reports-api"];
+    assert.deepEqual(keys(run(cov).errors), ["findings-in-draft audit.coverage.partly"]);
+  });
+
+  test("closer_runs: the run ids of the Look closer runs made in this session, nothing else", () => {
+    const d = auditDraft("stored");
+    d.status = "asking";
+    d.audit.closer_runs = ["20261219T110000Z-logbook-audit-9c1d"];
+    assert.deepEqual(run(d).errors, []);
+    d.audit.closer_runs = ["a closer look at reports-api/x", "20261219T110000Z-logbook-audit-9c1d", "20261219T110000Z-logbook-audit-9c1d"];
+    assert.deepEqual(keys(run(d).errors).sort(), ["duplicate-id audit.closer_runs[2]", "invalid-value audit.closer_runs[0]"]);
+    d.audit.closer_runs = "20261219T110000Z-logbook-audit-9c1d";
+    assert.deepEqual(keys(run(d).errors), ["invalid-value audit.closer_runs"]);
+  });
+
   test("its shape: stage, lanes, batches, coverage, board, commit", () => {
     const d = auditDraft("written");
     d.audit.stage = "lanes";
@@ -838,6 +862,25 @@ describe("an audit-led mode: security", () => {
     feature.plan.logs[0].closes = ["access-control:lib/reports.ts#loadReports"];
     assert.deepEqual(keys(run(feature).errors), ["invalid-value plan.logs[0].closes"]);
   });
+
+  test("a log that writes down why findings are not a problem names them in not_a_problem, and closes nothing", () => {
+    const d = auditReadyDraft();
+    d.plan.logs.push({ ...structuredClone(d.plan.logs[0]), key: "note-public-share", closes: [], not_a_problem: ["access-control:app/share/[token]/page.tsx#SharePage"] });
+    assert.deepEqual(run(d).errors, []);
+    d.plan.logs[1].not_a_problem = [];
+    assert.deepEqual(keys(run(d).errors), ["incomplete plan.logs[1].closes"]);
+    d.plan.logs[1].not_a_problem = ["the share page"];
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.logs[1].not_a_problem[0]"]);
+    d.plan.logs[1].not_a_problem = [d.plan.logs[0].closes[0]];
+    assert.deepEqual(keys(run(d).errors), ["duplicate-id plan.logs[1].not_a_problem[0]"]);
+    const noCloses = auditReadyDraft();
+    noCloses.plan.logs.push({ ...structuredClone(noCloses.plan.logs[0]), key: "note-public-share", not_a_problem: ["access-control:app/share/[token]/page.tsx#SharePage"] });
+    delete noCloses.plan.logs[1].closes;
+    assert.deepEqual(run(noCloses).errors, []);
+    const feature = readyDraft();
+    feature.plan.logs[0].not_a_problem = ["access-control:lib/reports.ts#loadReports"];
+    assert.deepEqual(keys(run(feature).errors), ["invalid-value plan.logs[0].not_a_problem"]);
+  });
 });
 
 describe("resumePoint: where a session goes on", () => {
@@ -880,5 +923,14 @@ describe("resumePoint: where a session goes on", () => {
     assert.equal(next({ ...d, status: "drafting" }), "plan");
     assert.equal(next(auditReadyDraft()), "filing");
     assert.equal(resumePoint(auditDraft("finders")).run, AUDIT_RUN);
+  });
+
+  test("a resumed triage gets the closer-look runs back, to select its findings by", () => {
+    const d = auditDraft("stored");
+    d.status = "asking";
+    assert.deepEqual(resumePoint(d).closer_runs, []);
+    d.audit.closer_runs = ["20261219T110000Z-logbook-audit-9c1d"];
+    assert.deepEqual(resumePoint(d).closer_runs, ["20261219T110000Z-logbook-audit-9c1d"]);
+    assert.equal(resumePoint(readyDraft()).closer_runs, undefined);
   });
 });

@@ -75,3 +75,16 @@ export function laneCoverage(lane, kinds) {
 }
 
 export const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
+
+/** The kinds a door lane checks on every entry point at the standard depth. */
+export const DOOR_KINDS = ["access-control", "sign-in-and-sessions", "untrusted-input", "webhooks-and-outbound", "money", "agent-surfaces", "files-and-storage"];
+
+/** Every door kind examined, with some marked n/a by the finder: a fully read entry point. */
+export function allKinds(overrides = {}) {
+  return { ...Object.fromEntries(DOOR_KINDS.map((k) => [k, "examined"])), money: "n/a", ...overrides };
+}
+
+/** A cross-cutting lane's coverage: its kind across the whole repo ("*"). */
+export function repoLaneCoverage(kind, status = "examined") {
+  return { lane: kind, entry_points: [{ node: "*", kinds: { [kind]: status } }] };
+}

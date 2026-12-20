@@ -6,7 +6,7 @@ How a caller proves who they are, and how that proof is issued, kept and withdra
 
 1. **Tokens and keys.** Enough randomness; stored hashed, not readable back; shown once;
    an expiry; a way to revoke that every door honours; a scope no wider than its use (one
-   board, one run) rather than everything the person can reach.
+   workspace, one job) rather than everything the person can reach.
 2. **Comparing secrets** with a plain `===` where timing matters; comparing only a prefix.
 3. **Browser hand-offs** (OAuth, device and CLI sign-in, "connect this app"): the return
    address is checked against an allow-list, not a prefix or a substring; `state` and PKCE

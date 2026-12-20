@@ -185,7 +185,10 @@ they came to do. Choosing a planned mode: say in one line that it is not built y
 "Run it as a feature session" (Recommended) or "Stop here". Save the `mode` (`feature` when
 they run it as one; the planned id when they stop, so the draft records what they wanted).
 Choosing an audit-led mode (**A security audit**): read its mode file and go on as
-**Audit-led modes** says, from its map check.
+**Audit-led modes** says, from its map check. The draft already saved (`mode: null`) is
+kept, at its path and under its slug, whether that slug was made here or handed in with a
+path: with no map, it is left exactly as it was (nothing more is saved); with a map, it is
+saved with `mode: "security"` and the audit goes on in it.
 
 **b. The invitation.** In plain text, not the question tool, then wait:
 
@@ -762,7 +765,18 @@ Then, in this order:
      --log <its ref> --by "<the person's name>"
    ```
 
-   The same decision recorded again changes nothing, so this is safe to repeat.
+   The same decision recorded again changes nothing, so this is safe to repeat. A log's
+   `not_a_problem` fingerprints record nothing here: their decision was recorded at
+   triage.
+
+   **If a `decide` fails** (exit 1 or 3), the log is already filed: **never file it
+   again**. Run the other `decide` calls, then tell the person, one line per failure, which
+   decision was not recorded, why (the script's message), and the exact command that
+   records it once the cause is fixed, e.g. "Not recorded: LOG-51 closes
+   access-control:lib/reports.ts#loadReports (findings.json is locked by another merge).
+   To record it: node …/security-store.mjs decide … --decision filed --log LOG-51 --by
+   \"Sam\"". Until then the finding shows as `open` in the store; resuming this draft runs
+   step 9 again and records it.
 10. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
@@ -830,6 +844,9 @@ its mode file. Everything above applies except where this section says otherwise
   then run `/logbook:ideate security` again." Then stop, and **write nothing**: no draft
   save, no run folder, nothing on the board. (`/logbook:map` is its own session; do not
   start it from here.)
+- **The slug.** An audit session's slug is `security-audit-<YYYYMMDD>` (the day it starts,
+  e.g. `security-audit-20261219`), with `-2`, `-3` … added when that folder already holds a
+  draft the person does not resume. A path handed in keeps its own slug, as for any session.
 - **Step 1 · Understanding the idea.** The invitation, in plain text: "Anything I should
   know before I start? What worries you, what is public on purpose, what to leave out. Or
   just say go." Their words go to `said`, as always. The restatement says what will be
@@ -860,17 +877,28 @@ its mode file. Everything above applies except where this section says otherwise
     --decision accepted|not-a-problem --reason "<their words>" --by "<the person's name>"
   ```
 
+  Which findings to ask about comes from `security-run.mjs triage` (`references/security/
+  audit.md`, the end of section 7), never from `last_run`: pass `--also` with each id in
+  `audit.closer_runs`. A resumed triage runs it again and goes on with `to_decide`.
+
   The person's name is the one Logbook shows (`whoami`, or `list_team`). **File a log** is
   recorded at filing (step 6.9). After each round, show the readiness list and what is left
   ("6 decided, 2 to go"). Exit 0 is recorded or unchanged; exit 1 is refused: say why, in
   one line, and ask again.
 - **Step 5 · The plan** is built from the File a log choices (the mode's **What is filed**):
-  one log per fix, `closes` naming its findings, an epic over more than three. The touches
+  one log per fix, `closes` naming its findings, an epic over more than three. **A "Not a
+  problem" doc line enters here**: when the person accepted the offer to write the reason
+  into the repo's docs (step 4), the plan gets one more log, "Document what is public on
+  purpose" (or similar), that adds those lines to the doc the repo keeps for it. It names
+  the findings in `not_a_problem`, not `closes`, so filing records nothing new for them;
+  one log holds every such line of the session. When the person declined, there is no such
+  log. The touches
   are the map nodes the fixes change. The approval question is the same.
 - **Step 6 · Filing** runs as written. Each brief is written from the store's
   `findings.json` entries of its `closes` (who can do what, the steps, the evidence with
   `file:line`, the finding ids) and the mode's **What is filed**; never a secret's value.
-  Then step 6.9 records each `filed` decision.
+  A documentation log's brief is written from its `not_a_problem` findings and the reasons
+  `triage.json` holds for them. Then step 6.9 records each `filed` decision.
 - **Workers never write to the board.** Finders and second readers get the ground rules of
   `references/security/audit.md`, word for word, in every brief, and return text; they never
   call a Logbook tool. You are the only writer to the board, the draft, the run's files and
@@ -934,8 +962,9 @@ stopped anywhere after 6.3 resumes with some refs in `filed` and some of the res
 Run step 6 again from its step 1, refs or not; do not skip a step because its refs are
 there. Re-running `create_items` with the same `external_id`s reconciles: it hands back
 the items that exist (and files any the earlier run did not reach), so save the refs it
-returns over `filed`. Steps 5 to 8 then run in full; they are safe to repeat (**Steps 3 to 8
-are safe to run again**, in step 6), and where the board may have changed since (a document
+returns over `filed`. Steps 5 to 9 then run in full, step 9 included (an audit's `decide`
+calls, which a session that stopped before them never made); they are safe to repeat
+(**Steps 3 to 9 are safe to run again**, in step 6), and where the board may have changed since (a document
 refined, the source reopened or started) they compare it with the draft's record and ask
 before changing anything. Without `external_id`, reconcile by searching the board for the
 titles and the refs in `filed` first, as **If a call fails** says.

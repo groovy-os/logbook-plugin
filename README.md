@@ -207,7 +207,9 @@ entry points are what it checks, and in a repo without one it says so and points
 `/logbook:map init`. Finders read one door (or one cross-cutting concern) each, a fresh
 second reader tries to disprove every finding from the code, and only what survives is
 graded. Step 3 shows what was found, starting with "Checked N of M entry points" and what was
-only partly read; it never calls the app secure. Step 4 goes through the confirmed findings
+only partly read (an entry point counts only when every kind was read on it, so the line
+never overstates); it never calls the app secure. Only a standard run that checked every
+entry point and the whole-repo lanes can mark an earlier finding gone. Step 4 goes through the confirmed findings
 with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
 reason), or **Look closer**. Your decisions are kept in the findings folder (below); the
 logs you approve are filed as usual, one per fix. `--depth quick` reads only access control

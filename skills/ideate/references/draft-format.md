@@ -288,10 +288,16 @@ what would go wrong, in this feature's terms.
   pull request linked, or blocking another log. From `ready` on, `source: "close"` on a
   live source without it is an error (`unconfirmed-replace`; a warning before). `true`
   without `source: "close"` is an error.
-- `closes` (an audit-led mode's logs only; required on each from `ready` on): the
-  fingerprints (`<kind>:<path>#<symbol>`) of the findings the log fixes, each in one log
-  only. Filing records each one as `filed` in `triage.json`, with the log's ref. A
-  fingerprint is how the store names a finding; the finding's text stays in the run folder.
+- `closes` (an audit-led mode's logs only): the fingerprints (`<kind>:<path>#<symbol>`) of
+  the findings the log fixes. Filing records each one as `filed` in `triage.json`, with the
+  log's ref. A fingerprint is how the store names a finding; the finding's text stays in the
+  run folder.
+- `not_a_problem` (an audit-led mode's logs only): on the one documentation log, the
+  fingerprints of the findings decided "Not a problem" whose reason the person chose to add
+  to the repo's docs. Filing records nothing for them; their decision is already
+  `not-a-problem`. From `ready` on, every audit log names at least one finding in `closes`
+  or `not_a_problem` (`incomplete` on `closes` otherwise), and a fingerprint is named by one
+  log only, across both lists (`duplicate-id`).
 - `superseded_tasks` (optional, on the plan): the source's old tasks, word for word, that
   no longer apply. An update leaves them on its task list, listed under "Tasks that no
   longer apply" in the brief and in a note, because the board's tools
@@ -310,14 +316,20 @@ what would go wrong, in this feature's terms.
   "stage": "finders",
   "lanes": [{ "id": "session-routes", "done": true }, { "id": "agent-tools", "done": false }],
   "batches": [],
-  "coverage": null
+  "coverage": null,
+  "closer_runs": []
 }
 ```
 
 The audit's findings live in its run folder, under the findings store
 (`skills/_shared/references/security-findings.md`), and nowhere else: **the draft records
-where they are, never what they say**. A draft carrying `findings`, `verdicts` or `merged`
-(at the top level or in `audit`) is refused (`findings-in-draft`).
+where they are, never what they say**. A draft carrying `findings`, `verdicts` or `merged` at
+the top level is refused (`findings-in-draft`). **`audit` is a closed set of keys**: `run`,
+`server`, `board`, `commit`, `started_at`, `stage`, `lanes`, `batches`, `coverage` and
+`closer_runs`, each lane and batch only `id` and `done`, and `coverage` only `checked` and
+`total`. Any other key, anywhere in it, is refused (`findings-in-draft`), so no title, note
+or finding text can be put in the draft. A lane's entry points and a batch's finding ids
+live in the run folder (`work/lanes.json`, `work/batches.json`).
 
 - `run`: the run folder `security-store.mjs new-run` made, as an absolute path ending
   `.logbook/security/<server host>/<board>/runs/<run id>`.
@@ -332,13 +344,17 @@ where they are, never what they say**. A draft carrying `findings`, `verdicts` o
   `written` on, every batch is done.
 - `coverage`: `{ "checked": N, "total": M }` once written (the summary's first line), else
   `null`.
+- `closer_runs` (optional): the run ids (the run folder's last part) of the Look closer runs
+  made in this session, each once. Triage selects their findings too
+  (`security-run.mjs triage --also`), so a resumed triage finds them again.
 
 From `asking` on (triage), an audit-led draft has an `audit` at `stage: "stored"`: triage
 reads the findings from the store. The person's decisions are kept in the store's
 `triage.json`, not here.
 
 **Where a resumed session goes on**: `node <skill dir>/scripts/draft.mjs next "<path>"`
-prints `next=` (and, for an audit, `run=` and the `lanes=` or `batches=` still to run). For
+prints `next=` (and, for an audit, `run=`, the `lanes=` or `batches=` still to run, and
+`closer_runs=` when there are any). For
 an audit at `reading`, it follows `stage`: `scope` → `doors`, `doors` → `finders`, `finders`
 → the lanes not done, or `merge` once every finder finished, `merged` → `second-readers`,
 `second-readers` → the batches not done, or `join`, `written` → `store`, `stored` →

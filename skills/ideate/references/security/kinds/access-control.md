@@ -8,8 +8,9 @@ The question for every entry point that reads or changes something a person or t
 1. **An id from the request used without the caller's tenant in the query.** A path, query,
    body or tool argument names a record, and the query filters by that id alone. Follow the
    call into the data layer: is the tenant in the `where`, or assumed from an earlier check?
-2. **The check and the use are on different things.** The caller's access to the *board* is
-   checked, then a *task*, *note* or *file* is read or changed by its bare id.
+2. **The check and the use are on different things.** The caller's access to a container
+   (a workspace, a project, a folder) is checked, then a record inside it, or one from
+   another container, is read or changed by its bare id.
 3. **A tenant or user id taken from the request** instead of from the session or key.
 4. **Roles.** A destructive, billing or team action any member can call; a role checked in
    the page but not in the action behind it.

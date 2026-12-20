@@ -135,7 +135,10 @@ never stops an older one from merging. Adding a kind is not a version change.
 | `started_at`, `ended_at` | time | yes | `ended_at` orders runs; it is not before `started_at`. |
 
 **What "full" means.** `scope.full` is `true` only when the run covered every part of the
-repo **and** every kind. Only a full run can mark a finding no longer seen, so a run that
+repo **and** every kind. For the audit (`security-run.mjs join`) that is: the standard
+depth, not narrowed (`--partial`), every entry point in the scope **checked** (see
+**Coverage**), both whole-repo kinds `examined` on the node `"*"`, and every lane drawn in
+`work/lanes.json` reported its coverage. Only a full run can mark a finding no longer seen, so a run that
 skipped a folder or a kind must say `false`, or it would mark what it never looked at as
 gone. A quick audit is not full: it never marks anything not seen. A partial run (a pull
 request's changed files, a quick audit, an importer that scanned one folder) only adds.
@@ -297,9 +300,19 @@ and `n/a` apart: with one word for both, the count cannot tell an unread route f
 with no files to upload. `notes` is optional, and a non-empty
 string when present.
 
-An entry point counts as checked when `access-control` is `examined` and no kind is `not`
-or `partly`. The summary's first line is "Checked N of M entry points", followed by how
-many were only partly read.
+A lane that reads the whole repo rather than entry points (the audit's *secrets and
+configuration* and *dependencies and build* lanes) records it on the node `"*"`, with its
+kind: `{ "node": "*", "kinds": { "dependencies": "examined" } }`.
+
+An entry point counts as **checked** when every kind the run's depth reads on an entry
+point is marked for it by some lane (the best mark across lanes counts): `access-control`
+`examined`, and every other kind `examined` or `n/a`. The audit's standard depth reads
+every kind in `skills/ideate/references/security/kinds/` but the two whole-repo ones;
+quick reads `access-control` only. A kind no lane listed for an entry point is **not
+read**: silence never counts. `n/a` counts because the finder wrote it, saying the kind
+cannot apply there; `access-control` can never be `n/a`. The summary's first line is
+"Checked N of M entry points", followed by how many were only partly read; it never counts
+more than this rule allows.
 
 ## Hardening notes (`notes.jsonl`)
 
@@ -512,7 +525,11 @@ order. `<folder>` is the board's folder, `~/.logbook/security/<server host>/<boa
 1. **Check the decision** against the table above: `repo`, `fingerprint`, `decision`, `by`
    and `at` present and well formed, `log` with `filed` (and only with `filed`), `reason`
    with `accepted` and `not-a-problem`. If it fails, stop: write nothing.
-2. **Take the lock**, the same one `merge` takes: create `<folder>/.merge.lock` exclusively
+2. **Refuse a folder inside a git working tree.** Starting from `<folder>`'s real path (for
+   a folder not made yet, its nearest existing parent's), go up one directory at a time to
+   the root: if any of them holds a `.git` entry (a folder or a file), stop: write nothing.
+   Findings and decisions never go into a repo.
+3. **Take the lock**, the same one `merge` takes: create `<folder>/.merge.lock` exclusively
    (it must not exist; `O_CREAT | O_EXCL`), mode 0600, holding a token no other writer
    could hold (the process id, a `.`, 16 random hex digits, a newline). If it exists:
    - when its modification time is more than two minutes old, it was left by a writer that
@@ -522,26 +539,37 @@ order. `<folder>` is the board's folder, `~/.logbook/security/<server host>/<boa
      writer holds the lock now). Delete the renamed file either way, and try again;
    - otherwise wait 100 ms and try again, for at most ten seconds in all; then give up
      without writing anything.
-3. **Read `findings.json`.** It must exist, parse and be of version 1, and it must list an
-   entry with the decision's `repo` and `fingerprint`. A decision is only ever on a finding
-   the kept list holds. If not, stop: release the lock, write nothing.
-4. **Read `triage.json`.** Missing means `{ "version": 1, "decisions": [] }`. One that does
+4. **Read `findings.json`** and check all of it, as `merge` keeps it (`checkKept` in
+   `security-rules.mjs`):
+   - it exists, parses, and its `version` is 1;
+   - `runs` is a list; every run carries an `id` in the run-id form, a `source`, a `repo`,
+     `full` as a boolean, a real `ended_at`, and `run_sha256` and `findings_sha256` of 64
+     lowercase hex digits each; no `id` is listed twice;
+   - `findings` is a list; every entry carries a `repo`, a well-formed `fingerprint`, a
+     non-empty `runs` naming only runs in `runs` (`last_run` and `finding_run` among
+     them), an object `finding` and a well-formed `kind`; no `repo` and `fingerprint` is
+     listed twice;
+   - it lists an entry with the decision's `repo` and `fingerprint`: a decision is only
+     ever on a finding the kept list holds.
+
+   If any of it fails, stop: release the lock, write nothing.
+5. **Read `triage.json`.** Missing means `{ "version": 1, "decisions": [] }`. One that does
    not parse, has a `version` other than 1 (a higher one: "written by a newer version"), or
    breaks the table's rules (two entries for one finding, say) is left as it is: stop,
    release the lock, write nothing.
-5. **Change it.** If an entry has the same `repo` and `fingerprint` and the same
+6. **Change it.** If an entry has the same `repo` and `fingerprint` and the same
    `decision`, `log`, `reason` and `by` (a key absent on one side counts as equal only when
    it is absent or null on the other), nothing changes: keep its `at`, write nothing, go to
-   step 7. Otherwise remove that entry, if there is one (all of it, keys you do not know
+   step 8. Otherwise remove that entry, if there is one (all of it, keys you do not know
    included: the new decision replaces it whole), and add the new one. Keep every other
    entry exactly as read, unknown keys included, and every top-level key as read. Sort
    `decisions` by `repo`, then `fingerprint`, comparing strings by UTF-16 code units.
-6. **Write the whole file**: create `<folder>/.triage.json.<unique>.tmp` exclusively with
+7. **Write the whole file**: create `<folder>/.triage.json.<unique>.tmp` exclusively with
    mode 0600, write every byte of the JSON (`decide` writes two-space indentation and a
    final newline; readers must not depend on the layout), flush it to disk (`fsync`), close
    it, then rename it over `<folder>/triage.json`. If any write comes up short or fails,
    delete the temporary file and leave `triage.json` as it was.
-7. **Release the lock**: delete `.merge.lock` only if it still holds your token.
+8. **Release the lock**: delete `.merge.lock` only if it still holds your token.
 
 A writer that follows these steps never loses another's decision and never leaves half a
 file, whichever of `merge`, `decide` and the Security tab runs at the same moment.

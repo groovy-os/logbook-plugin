@@ -291,6 +291,16 @@ describe("draft next: where a resumed session goes on", () => {
     assert.match(run(DRAFT, ["next", path]).stdout, /^lanes=session-routes$/m);
   });
 
+  test("a triage resumed after a closer look names the closer-look runs, for triage --also", () => {
+    const d = auditDraft("stored");
+    d.status = "asking";
+    d.audit.closer_runs = ["20261219T110000Z-logbook-audit-9c1d", "20261219T113000Z-logbook-audit-0e7a"];
+    const path = save(d, "audit-closer");
+    const out = run(DRAFT, ["next", path]).stdout;
+    assert.match(out, /^next=triage$/m);
+    assert.match(out, /^closer_runs=20261219T110000Z-logbook-audit-9c1d,20261219T113000Z-logbook-audit-0e7a$/m);
+  });
+
   test("a feature draft follows its status, as before", () => {
     const path = save({ ...readyDraft(), status: "asking" }, "feature-asking");
     assert.match(run(DRAFT, ["next", path]).stdout, /^next=questions$/m);

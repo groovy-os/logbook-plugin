@@ -126,18 +126,24 @@ was confirmed, say "Nothing confirmed in what was checked", after the coverage l
 
 ### Step 4 of 6 · Triage
 
-Read the confirmed findings from the store's `findings.json` (this run's, by `last_run`) and
-the decisions already made from `triage.json`: a finding that already has a decision other
-than `open` is not asked again, so a resumed triage goes on where it stopped. Go through the
-rest worst first, at most four a round, one question each with the question tool, its title
+Select the findings with `security-run.mjs triage <run folder>`, with `--also <id>` for each
+closer-look run in the draft's `audit.closer_runs` (`references/security/audit.md`, section
+7). It takes every finding in the store's `findings.json` whose `runs` hold this audit's run
+or a closer-look run, whoever reported it last (an import or a later scan of the same
+finding does not drop it), with its state and severity as the store has them now, and the
+decisions already made from `triage.json`: a finding that already has a decision other than
+`open` is not asked again, so a resumed triage goes on where it stopped. Go through
+`to_decide` worst first, at most four a round, one question each with the question tool, its title
 as the question and one line of who can do what:
 
 - **File a log** (Recommended for critical and high; for medium and low, recommend what the
   finding's gain suggests, and say why in one line).
 - **Accept it**: the person gives a reason, in their words.
 - **Not a problem**: the person says why (an intended behaviour the docs did not state). The
-  reason is offered as a line for the repo's docs so the next audit does not raise it again;
-  writing it is a log like any other, never an edit made here.
+  reason is offered as a line for the repo's docs so the next audit does not raise it again:
+  one question, "Add it to the docs" (Recommended) or "No". Accepted lines go into one
+  documentation log in the step 5 plan, naming the findings in `not_a_problem`; never an
+  edit made here.
 - **Look closer**: a fresh second reader reads it again with the person's note
   (`references/security/audit.md`, **Look closer**); its verdict comes back in a later
   round.
@@ -156,6 +162,9 @@ are offered as one log.
 - **One log per fix**, not per finding: findings closed by the same change go in one log.
   An **epic** when there are more than three logs. Each log in the plan names the findings
   it closes by fingerprint (`closes`), so filing records each decision.
+- **At most one documentation log**, when the person accepted doc lines for findings that
+  are not a problem: it names them in `not_a_problem` instead of `closes`, and filing
+  records nothing for them (their decision is already `not-a-problem`).
 - Each log follows `references/log-template.md` and adds:
   - who can do what, in one sentence, and what they gain;
   - the evidence, each line with `file:line`;

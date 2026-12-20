@@ -48,6 +48,12 @@ export const AUDIT_STAGES = ["scope", "doors", "finders", "merged", "second-read
 // Keys that would put a finding's text into the draft. The draft points at the
 // run folder; the findings stay there.
 const FINDING_KEYS = ["findings", "verdicts", "merged"];
+// The audit record's keys, and its workers' and coverage's: a closed set, so
+// nothing else can be put in the draft (no title, no note, no finding text).
+// Findings, their text and the lanes' entry points stay in the run folder.
+export const AUDIT_KEYS = ["run", "server", "board", "commit", "started_at", "stage", "lanes", "batches", "coverage", "closer_runs"];
+const WORKER_KEYS = ["id", "done"];
+const COVERAGE_KEYS = ["checked", "total"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -520,22 +526,33 @@ export function checkDraft(text, { folder } = {}) {
         });
         // closes: an audit's fix log names the findings it closes, by
         // fingerprint, so filing records each decision in triage.json.
-        const closed = new Map();
+        // not_a_problem: a log that writes down why findings decided "Not a
+        // problem" are safe names them here instead; filing records nothing
+        // for them (their decision was recorded at triage). Every audit log
+        // names at least one finding, and a finding is named by one log only.
+        const named = new Map();
+        const fingerprints = (l, key, k) => {
+          if (!(key in l)) return [];
+          if (!auditLed) {
+            v.bad(`${k}.${key}`, "only an audit-led mode's logs name findings");
+            return [];
+          }
+          if (!v.array(l[key], `${k}.${key}`)) return [];
+          l[key].forEach((fp, j) => {
+            if (!parseFingerprint(fp)) return v.bad(`${k}.${key}[${j}]`, "a finding's fingerprint, <kind>:<path>#<symbol>");
+            if (named.has(fp)) err("duplicate-id", `${k}.${key}[${j}]`, `${fp} is already named by ${named.get(fp)}; one log per finding`);
+            else named.set(fp, k);
+          });
+          return l[key];
+        };
         p.logs.forEach((l, i) => {
           if (!isObject(l)) return;
           const k = `plan.logs[${i}]`;
-          if (!("closes" in l)) {
-            if (auditLed && status !== null && at(status, "ready")) err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint");
-            return;
+          const closes = fingerprints(l, "closes", k);
+          const safe = fingerprints(l, "not_a_problem", k);
+          if (auditLed && status !== null && at(status, "ready") && closes.length === 0 && safe.length === 0 && !(Array.isArray(l.not_a_problem) && l.not_a_problem.length > 0)) {
+            err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint (a log writing down why findings are not a problem names them in not_a_problem)");
           }
-          if (!auditLed) return v.bad(`${k}.closes`, "only an audit-led mode's fix logs close findings");
-          if (!v.array(l.closes, `${k}.closes`)) return;
-          if (l.closes.length === 0 && status !== null && at(status, "ready")) err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint");
-          l.closes.forEach((fp, j) => {
-            if (!parseFingerprint(fp)) return v.bad(`${k}.closes[${j}]`, "a finding's fingerprint, <kind>:<path>#<symbol>");
-            if (closed.has(fp)) err("duplicate-id", `${k}.closes[${j}]`, `${fp} is already closed by ${closed.get(fp)}; one log per fix`);
-            else closed.set(fp, k);
-          });
         });
         const cycle = findCycle(p.logs);
         if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.join(" → ")}`);
@@ -641,7 +658,10 @@ function isRunFolder(path) {
 }
 
 function checkAudit(a, v, err) {
-  for (const k of FINDING_KEYS) if (k in a) err("findings-in-draft", `audit.${k}`, "the draft holds no findings; they stay in the run folder (audit.run)");
+  const closed = (obj, allowed, at) => {
+    for (const k of Object.keys(obj)) if (!allowed.includes(k)) err("findings-in-draft", `${at}.${k}`, `${at} holds only ${allowed.join(", ")}; findings and their text stay in the run folder (audit.run)`);
+  };
+  closed(a, AUDIT_KEYS, "audit");
   if (v.has(a, "run", "audit") && !isRunFolder(a.run)) v.bad("audit.run", "the run folder security-store.mjs new-run made: ~/.logbook/security/<server host>/<board>/runs/<run id>, as an absolute path");
   if (v.has(a, "server", "audit")) v.nonEmpty(a.server, "audit.server");
   if (v.has(a, "board", "audit") && !(isString(a.board) && BOARD_RE.test(a.board))) v.bad("audit.board", "the board's slug");
@@ -654,6 +674,7 @@ function checkAudit(a, v, err) {
     if (!v.has(a, key, "audit") || !v.array(a[key], k)) return null;
     a[key].forEach((w, i) => {
       if (!v.object(w, `${k}[${i}]`)) return;
+      closed(w, WORKER_KEYS, `${k}[${i}]`);
       if (v.has(w, "id", `${k}[${i}]`)) v.nonEmpty(w.id, `${k}[${i}].id`);
       if (v.has(w, "done", `${k}[${i}]`)) v.boolean(w.done, `${k}[${i}].done`);
     });
@@ -669,7 +690,18 @@ function checkAudit(a, v, err) {
   if (v.has(a, "coverage", "audit") && a.coverage !== null) {
     const c = a.coverage;
     const n = (x) => Number.isInteger(x) && x >= 0;
+    if (isObject(c)) closed(c, COVERAGE_KEYS, "audit.coverage");
     if (!isObject(c) || !n(c.checked) || !n(c.total) || c.checked > c.total) v.bad("audit.coverage", "{ checked, total }: whole numbers, checked at most total; or null");
+  }
+  // closer_runs: the Look closer runs made in this session, by run id, so a
+  // resumed triage selects their findings too (security-run.mjs triage --also).
+  if ("closer_runs" in a && v.array(a.closer_runs, "audit.closer_runs")) {
+    const seen = new Set();
+    a.closer_runs.forEach((id, i) => {
+      if (!(isString(id) && RUN_ID_RE.test(id))) return v.bad(`audit.closer_runs[${i}]`, "a run id, as security-store.mjs new-run made it");
+      if (seen.has(id)) err("duplicate-id", `audit.closer_runs[${i}]`, `${id} is listed twice`);
+      seen.add(id);
+    });
   }
 }
 
@@ -686,7 +718,10 @@ export function resumePoint(d) {
   const out = { status: d.status, mode: d.mode ?? null };
   const auditLed = MODES_AUDIT.includes(d.mode);
   const a = auditLed && isObject(d.audit) ? d.audit : null;
-  if (a) out.run = a.run;
+  if (a) {
+    out.run = a.run;
+    out.closer_runs = Array.isArray(a.closer_runs) ? a.closer_runs.filter((id) => isString(id)) : [];
+  }
   const pending = (list) => (Array.isArray(list) ? list.filter((w) => isObject(w) && w.done !== true).map((w) => w.id) : []);
   switch (d.status) {
     case "understanding":

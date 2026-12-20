@@ -11,7 +11,8 @@
 //   node draft.mjs list [--json]        this repo's saved drafts, newest first
 //   node draft.mjs next <path> [--json] where a resumed session goes on: the step,
 //                                       and for an audit the stage its run reached
-//                                       (next=, then lanes= or batches= still to run)
+//                                       (next=, then lanes= or batches= still to run,
+//                                       and closer_runs= for triage --also)
 //
 // With LOGBOOK_DRAFT set, `path` behaves as if given `--draft $LOGBOOK_DRAFT`
 // (an explicit --draft wins). --json prints { "path", "slug", "given" }.
@@ -169,6 +170,7 @@ function next(args) {
     if (r.run) lines.push(`run=${r.run}`);
     if (r.lanes) lines.push(`lanes=${r.lanes.join(",")}`);
     if (r.batches) lines.push(`batches=${r.batches.join(",")}`);
+    if (r.closer_runs?.length) lines.push(`closer_runs=${r.closer_runs.join(",")}`);
     process.stdout.write(lines.join("\n") + "\n");
   }
   return 0;
