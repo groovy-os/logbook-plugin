@@ -439,6 +439,15 @@ export function namedList(value, what) {
 const START_NEXT = "run start again with the lanes fixed, as the message says";
 
 /**
+ * What a start was asked for, as a digest: start run again with the same
+ * arguments changes nothing; with others it is refused.
+ */
+export function startKey(a) {
+  if (a.kind === "closer") return digestOf({ kind: "closer", repo: a.repo, commit: a.commit, fingerprint: a.fingerprint });
+  return digestOf({ kind: "audit", root: a.root, repo: a.repo, commit: a.commit, depth: a.depth, narrow: a.narrow ?? null, kinds: a.kinds == null ? null : [...a.kinds].sort(sortStr), lanes: a.lanes.map((x) => ({ id: x.id, entry_points: x.entry_points })) });
+}
+
+/**
  * A new audit run. `scope` is scopeOf(the map's entry points); `lanes` the
  * door lanes the director named, [{ id, entry_points }]. The script adds the
  * whole-repo lanes itself.
@@ -462,7 +471,7 @@ export function startAudit({ run, root, repo, commit, depth, narrow = null, kind
     narrow,
     kinds: kinds === null ? null : allowed.filter((k) => kinds.includes(k)),
     started_at: startedAt,
-    start_key: digestOf({ kind: "audit", root, repo, commit, depth, narrow, kinds: kinds === null ? null : [...kinds].sort(sortStr), lanes: lanes.map((x) => ({ id: x.id, entry_points: x.entry_points })) }),
+    start_key: startKey({ kind: "audit", root, repo, commit, depth, narrow, kinds, lanes }),
     scope,
     closer: null,
     lanes: [],
@@ -508,7 +517,7 @@ export function startCloser({ run, repo, commit, fingerprint, finding, startedAt
     narrow: `a closer look at ${copy.id}`,
     kinds: null,
     started_at: startedAt,
-    start_key: digestOf({ kind: "closer", repo, commit, fingerprint }),
+    start_key: startKey({ kind: "closer", repo, commit, fingerprint }),
     scope: scopeOf([]),
     closer: { fingerprint, finding: copy },
     lanes: [],

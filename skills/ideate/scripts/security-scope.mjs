@@ -6,10 +6,10 @@
 // line, so it comes from the map and not from a model's reading. No dependencies.
 //
 //   node security-scope.mjs <repo root> [--text]
-//   node security-scope.mjs <repo root> --into <run folder>
-//       writes <run folder>/work/scope.json itself (work/ 0700, the file 0600),
-//       with the repo root it was read from, so join can read the map again
-//       and confirm the scope is the map's whole scope
+//
+// The audit's run reads the same scope through scopeFromMap: security-run.mjs
+// start keeps each entry point's id and paths in the run's ledger, and join
+// reads the map again to see whether it changed.
 //
 // Reads only `.logbook/map/`. Leaves out every risk note on purpose: a finder
 // that is handed the map's risks is no longer an independent reading.
@@ -18,9 +18,8 @@
 // printed on stdout), 3 could not run (no repo given, a node file that does not
 // parse).
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { writeWhole } from "../../_shared/scripts/security-store.mjs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ENTRY_KINDS = new Set(["route", "surface", "job"]);
@@ -162,36 +161,11 @@ function asText(scope) {
   return lines.join("\n");
 }
 
-/** The git working tree holding `dir`, or null: a run folder never sits in a repo. */
-function gitTree(dir) {
-  let d = realpathSync(dir);
-  for (;;) {
-    try {
-      lstatSync(join(d, ".git"));
-      return d;
-    } catch {
-      // not here
-    }
-    const up = dirname(d);
-    if (up === d) return null;
-    d = up;
-  }
-}
-
 function main(argv) {
-  const [root, flag, into] = argv;
-  const usage = "usage: node security-scope.mjs <repo root> [--text | --into <run folder>]\n";
-  if (!root || (flag !== undefined && flag !== "--text" && flag !== "--into") || (flag === "--into" ? argv.length !== 3 : argv.length > 2)) {
-    process.stderr.write(usage);
+  const [root, flag] = argv;
+  if (!root || (flag !== undefined && flag !== "--text") || argv.length > 2) {
+    process.stderr.write("usage: node security-scope.mjs <repo root> [--text]\n");
     return 3;
-  }
-  if (flag === "--into" && !(existsSync(into) && lstatSync(into).isDirectory())) {
-    process.stderr.write(`security-scope: no run folder at ${into}; make it with security-store.mjs new-run\n`);
-    return 3;
-  }
-  if (flag === "--into" && gitTree(into)) {
-    process.stderr.write(`security-scope: ${into} is inside a git working tree; findings never go into a repo. Nothing written.\n`);
-    return 1;
   }
   const mapDir = join(root, ".logbook", "map");
   if (!existsSync(join(mapDir, "nodes"))) {
@@ -207,15 +181,6 @@ function main(argv) {
   } catch (e) {
     process.stderr.write(`security-scope: cannot read the map: ${e.message}\n`);
     return 3;
-  }
-  if (flag === "--into") {
-    const work = join(realpathSync(into), "work");
-    mkdirSync(work, { recursive: true, mode: 0o700 });
-    chmodSync(work, 0o700);
-    const file = join(work, "scope.json");
-    writeWhole(file, JSON.stringify({ root: realpathSync(root), ...scope }, null, 2) + "\n");
-    process.stdout.write(`${file}\n`);
-    return 0;
   }
   process.stdout.write((flag === "--text" ? asText(scope) : JSON.stringify(scope, null, 2)) + "\n");
   return 0;
