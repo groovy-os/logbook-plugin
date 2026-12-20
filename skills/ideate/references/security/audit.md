@@ -52,8 +52,12 @@ It prints the phase (`NEW`, `FINDING`, `SETTLED`, `READING`, `READY`, `JOINED`, 
 with the scope, whether a join now would be full and which signs are missing, and `next`:
 the step that gets the run moving. Do what `next` says. Every command that changes the run
 prints the same, and every refusal (exit 1) prints `next=` on its own line: the way forward
-from there. Exit 3 is a mistake in the command itself (a missing or unknown argument): fix
-it and run it again.
+from there. Exit 3 means the command could not run: a missing or unknown argument (fix it
+and run it again), another command holding the run's lock (the message says how long to
+wait), or the store's `findings.json` unreadable (tell the person). Every command first
+checks that its folder is a run folder the findings store made, under
+`~/.logbook/security/<server host>/<board>/runs/`, and refuses any other folder with
+nothing read or changed: always give it `audit.run`, never a folder of your own.
 
 **The draft.** The draft's `audit` record names the run and no more
 (`<skill dir>/references/draft-format.md`, **`audit`**): `run` (the run folder), `server`,
@@ -72,7 +76,7 @@ next "<draft path>"` prints `next=audit` while the run goes on: then run `status
 | `work/slots/<batch>.<n>/findings.jsonl` | `batches`, from the ledger | That batch's second reader; no script reads it back | Nothing |
 | `work/slots/<batch>.<n>/verdicts.jsonl` | That batch's second reader | `accept --batch`, once: checked against the ledger and copied in. Never read again | The states and grades in `findings.jsonl`; not fullness |
 | `work/.merge.lock` | The store's lock, held by each command while it runs | The next command | Nothing |
-| `run.json`, `findings.jsonl`, `coverage.json`, `notes.jsonl`, `summary.md` | `join`, from the ledger only | The store's `merge` | `run.json` carries `scope.full` |
+| `run.json`, `findings.jsonl`, `coverage.json`, `notes.jsonl`, `summary.md` | `join`, from the ledger only; `store` writes them again from it if they changed | The store's `merge`, called by `store` | `run.json` carries `scope.full` |
 
 A slot is one worker's attempt: `<n>` is counted across the whole run, so a reopened lane or
 batch gets a slot no earlier attempt used, and a late write from an old attempt lands where
@@ -362,16 +366,20 @@ It checks the ledger once more, then writes, in the run folder, made from the le
 
 It prints the counts as JSON (`first_line`, `checked`, `total`, `partly`, `not_checked`, the
 counts by state and severity, `not_challenged`, `marks_ignored`, `verdicts_ignored`,
-`missing_signs` and `full`). Joining again gives the same files, byte for byte; a file
-deleted or edited after the join is written again. Then keep the run:
+`missing_signs` and `full`). Joining again gives the same files, byte for byte. Then keep
+the run:
 
 ```bash
-node <skill dir>/../_shared/scripts/security-store.mjs merge <run folder>
+node <skill dir>/scripts/security-run.mjs store <run folder>
 ```
 
-and save the draft with `stage: "stored"`. From then on the run does not change: every
-command that would change it is refused with `next=triage`. Merging the same run again
-changes nothing. Triage reads the findings from the store, through
+Under the run's lock, `store` works the five files out again from the ledger, writes again
+any that were changed or deleted since the join (and says which), then runs the findings
+store's `merge` on the folder and passes its answer through. **Never call the store's
+`merge` on an audit run yourself**: `store` is the only way a run reaches the store, so
+nothing edited after the join can. Save the draft with `stage: "stored"`. From then on the
+run does not change: every command that would change it is refused with `next=triage`.
+Running `store` again changes nothing. Triage reads the findings from the store, through
 
 ```bash
 node <skill dir>/scripts/security-run.mjs triage <run folder> [--also <closer run id>]...
@@ -395,8 +403,8 @@ otherwise `join` names those that failed in `missing_signs`:
 4. `scope-matches-map`: the map, read again at `--root` when the run is joined, gives the
    same entry points, by id and paths, as it did at the start. Wording (a summary, a title)
    does not count.
-5. `nothing-given-up`: no lane or batch was given up, and the run was not ended with
-   `join --end`.
+5. `nothing-given-up`: no lane or batch was given up (by `give-up`, or by a `join --end`
+   that had something pending to give up).
 6. `every-entry-point-checked`: every entry point in the scope is checked (below).
 7. `whole-repo-kinds-examined`: `secrets-and-config` and `dependencies` are each
    `examined` on the node `"*"` by the lane named after the kind.
@@ -427,6 +435,8 @@ a command.
 | A lane must be read again after the batches are drawn, or after the join | you or the person want it re-read | `reopen --lane <lane>`. It clears the batches, every verdict and the run's files: after the lane is accepted again, run `batches` and send the second readers again |
 | The person wants to stop here and keep what there is | — | `join --end "<one line>"`: every lane and batch still pending is given up with that reason, and findings no second reader read are kept as not challenged |
 | The session stopped part-way | — | `status`, and do what `next` says |
+| A command says another command holds the run's lock | exit 3, with how long ago it was taken | If no other command of yours is running (one was stopped part-way), wait the time it says, then run the command again |
+| `status` says the run's files differ from its ledger | they were edited or deleted after `join` | `store`: it writes them again from the ledger before the store merges them. Never fix them by hand |
 | `status` says `BROKEN` | the ledger was changed by something other than the script, or is half-written | That run cannot go on. Start a new one: `new-run`, `start`, and replace `audit.run` in the draft with the new folder |
 
 `reopen` always makes a new slot; the old one is removed, and anything an old worker writes
@@ -453,12 +463,12 @@ Add the new run's id (the last part of its folder) to the draft's `audit.closer_
 soon as `new-run` prints it, so a resumed triage selects its finding too. `start --closer`
 copies the finding from the board's `findings.json` without its verdict; it refuses a
 fingerprint the store does not hold for that repo. Brief the second reader as in step 6 for
-`batch-1`, with the person's note; `accept --batch batch-1`; `join`; and the store's
-`merge`. Its summary starts "A closer look at <id> (<fingerprint>) at <commit>: <state>." It
+`batch-1`, with the person's note; `accept --batch batch-1`; `join`; and `store`. Its
+summary starts "A closer look at <id> (<fingerprint>) at <commit>: <state>." It
 reads no entry point, so it is never full. The newest verdict speaks for the finding in
 `findings.json`. Ask about it again in the next round.
 
-**A closer look cut short.** A session that stopped before that run's `merge` resumes with an
+**A closer look cut short.** A session that stopped before that run's `store` resumes with an
 id in `closer_runs` that the store does not hold: `triage` names it in `also_not_in_store`
 (and on stderr). Never drop it quietly: run `status` on that run's folder (the board's
 `runs/<id>`) and follow its `next` to finish it, or, if the person would rather not, remove

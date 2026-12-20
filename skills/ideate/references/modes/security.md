@@ -97,13 +97,13 @@ draft and the filing around them.
 Run the audit in `references/security/audit.md`. It makes a run folder through the findings
 store, starts the run's ledger, hands lanes to finders and accepts what each writes, merges
 the findings by sink, gives every finding to a fresh second reader, joins what survives into
-the run's files and merges the run into the store (formats in
+the run's files and keeps the run in the store (`security-run.mjs store`) (formats in
 `<skill dir>/../_shared/references/security-findings.md`). The draft records the run folder
 (`audit`), never a finding; the run's ledger records how far it got (`security-run.mjs
 status`).
 
 Then show, in at most about 30 lines. The first line is the first line of the run's
-`summary.md`, which `security-run.mjs join` wrote from the coverage files: never retype or
+`summary.md`, which `security-run.mjs join` wrote from the run's ledger: never retype or
 round it.
 
 ```

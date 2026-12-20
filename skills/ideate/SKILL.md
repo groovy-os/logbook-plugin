@@ -863,7 +863,7 @@ its mode file. Everything above applies except where this section says otherwise
   the docs left open; the rest become assumptions. Show the readiness list after it, as
   step 4 does.
 - **Step 3 · Findings** is the mode's step 3: `references/security/audit.md`, from the run
-  folder to the store merge, then the findings shown. The draft's `audit` record keeps the
+  folder to `security-run.mjs store` (which keeps the run in the findings store), then the findings shown. The draft's `audit` record keeps the
   run folder (`stage: "running"`, then `"stored"`); the run's own ledger keeps how far it
   got; **the draft never holds a finding's text**. Status stays `reading`. Once the run is stored, mark `coverage` (the summary's
   first line) and `second-reader` (the batches read) `code` in `readiness`.
@@ -880,7 +880,7 @@ its mode file. Everything above applies except where this section says otherwise
   Which findings to ask about comes from `security-run.mjs triage` (`references/security/
   audit.md`, the end of section 7), never from `last_run`: pass `--also` with each id in
   `audit.closer_runs`. A resumed triage runs it again and goes on with `to_decide`. When
-  its `also_not_in_store` names a closer-look run (cut short before its merge), tell the
+  its `also_not_in_store` names a closer-look run (cut short before it was stored), tell the
   person that closer look did not finish and offer to look again (`references/security/
   audit.md`, **A closer look cut short**); never drop it quietly.
 

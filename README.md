@@ -362,8 +362,10 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 The security findings folder is private to you (folders 0700, files 0600), and its store
 script refuses to write inside a git working tree. A finding names a secret's file, line and
 variable, never its value. The files' shapes are in
-`skills/_shared/references/security-findings.md`. `/logbook:ideate security` fills it, and
-records your triage decisions through the store's `decide` command.
+`skills/_shared/references/security-findings.md`. `/logbook:ideate security` fills it (an
+audit run reaches it only through `security-run.mjs store`, which writes the run's files
+again from its ledger first), and records your triage decisions through the store's `decide`
+command.
 
 ---
 
