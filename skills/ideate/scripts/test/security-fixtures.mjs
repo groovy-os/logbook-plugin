@@ -104,3 +104,21 @@ export const DOOR_LANES = {
   "session-routes": ["export-job", "payments-webhook", "reports-api", "reports-page"],
   "agent-tools": ["tool-export", "tool-list"],
 };
+
+/** The invented app's entry points with their paths, as security-scope.mjs gives them. */
+export function scopeEntryPoints() {
+  const byId = new Map(mapNodes().map((n) => [n.id, n]));
+  return ENTRY_POINTS.map((id) => ({ id, paths: byId.get(id).paths }));
+}
+
+/**
+ * A finder's three slot files, as text: findings (a list), coverage marking
+ * `kinds` on each of `eps` (or the whole-repo kind on "*"), notes (a list).
+ */
+export function slotFiles({ lane, findings = [], marks, notes = [] }) {
+  return {
+    findings: jsonl(findings),
+    coverage: JSON.stringify(laneCoverage(lane, marks), null, 2),
+    notes: jsonl(notes.map((note) => ({ lane, note, owner_decision: false }))),
+  };
+}
