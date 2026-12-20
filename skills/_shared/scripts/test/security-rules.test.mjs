@@ -40,22 +40,23 @@ describe("paths", () => {
     assert.throws(() => storePath("https://www.logbk.dev", "../x"), /board/);
   });
 
-  test("a run folder is placed only at ~/.logbook/security/<host>/<board>/runs/<id>", () => {
-    const home = ["", "Users", "someone"];
-    const ok = [...home, ".logbook", "security", "www.logbk.dev", "logbook", "runs", "r1"];
-    assert.deepEqual(placeRun(ok, home), { host: "www.logbk.dev", board: "logbook", runId: "r1" });
-    assert.ok(placeRun([...home, "src", "app", "runs", "r1"], home).error);
-    assert.ok(placeRun(["", "tmp", ".logbook", "security", "h", "b", "runs", "r1"], home).error);
-    assert.ok(placeRun([...home, ".logbook", "security", "h", "Bad Board", "runs", "r1"], home).error);
+  test("a run folder is placed only at <security folder>/<host>/<board>/runs/<id>", () => {
+    const sec = ["", "Users", "someone", ".logbook", "security"];
+    assert.deepEqual(placeRun([...sec, "www.logbk.dev", "logbook", "runs", "r1"], sec), { host: "www.logbk.dev", board: "logbook", runId: "r1" });
+    assert.ok(placeRun(["", "Users", "someone", "src", "app", "runs", "r1"], sec).error);
+    assert.ok(placeRun(["", "tmp", ".logbook", "security", "h", "b", "runs", "r1"], sec).error);
+    assert.ok(placeRun([...sec, "h", "Bad Board", "runs", "r1"], sec).error);
+    assert.ok(placeRun([...sec, "h", "b", "runs", "r1", "deeper"], sec).error);
   });
 
   test("a new run's id is its time, its source and a suffix", () => {
     assert.equal(newRunId("2026-12-19T10:15:00.123Z", "logbook-audit", "3f2a"), "20261219T101500Z-logbook-audit-3f2a");
   });
 
-  test("a fingerprint is kind:path#symbol, with a known kind and a repo path", () => {
+  test("a fingerprint is kind:path#symbol, with a kind-shaped kind (known or not) and a repo path", () => {
     assert.deepEqual(parseFingerprint("access-control:lib/reports.ts#loadReports"), { kind: "access-control", path: "lib/reports.ts", symbol: "loadReports" });
-    for (const bad of ["lib/reports.ts#loadReports", "made-up:lib/a.ts#f", "access-control:/abs/a.ts#f", "access-control:../a.ts#f", "access-control:lib/a.ts", "access-control:lib/a.ts#"])
+    assert.deepEqual(parseFingerprint("a-later-kind:lib/a.ts#f"), { kind: "a-later-kind", path: "lib/a.ts", symbol: "f" });
+    for (const bad of ["lib/reports.ts#loadReports", "Made Up:lib/a.ts#f", "access-control:/abs/a.ts#f", "access-control:../a.ts#f", "access-control:lib/a.ts", "access-control:lib/a.ts#"])
       assert.equal(parseFingerprint(bad), null, bad);
   });
 });
@@ -146,11 +147,12 @@ describe("merging", () => {
     assert.equal(e.seen, true);
     assert.equal(e.state, "confirmed");
     assert.equal(e.severity, "high");
-    assert.deepEqual(e.sources, [{ source: "logbook-audit", first_seen: r1.ended_at, last_seen: r1.ended_at, last_run: r1.id, seen: true, not_seen_in: null }]);
+    assert.equal(e.finding_run, r1.id);
+    assert.deepEqual(e.sources, [{ source: "logbook-audit", state: "confirmed", severity: "high", first_seen: r1.ended_at, last_seen: r1.ended_at, last_run: r1.id, seen: true, not_seen_in: null }]);
     assert.deepEqual(m.kept.runs.map((r) => r.id), [r1.id]);
   });
 
-  test("one seen before keeps its first_seen and gains the run; the newest report speaks for it", () => {
+  test("one seen before keeps the earliest first_seen and gains the run; the newest verdict speaks for it", () => {
     const r1 = run({ at: "2026-12-01T10:00:00Z" });
     const r2 = run({ at: "2026-12-08T10:00:00Z" });
     const kept = mergeAll([
@@ -261,12 +263,157 @@ describe("merging", () => {
     assert.equal(serializeKept(mergeAll([steps[1], steps[0], steps[2]])), forward);
     const b = entry(mergeAll(steps), B);
     assert.equal(b.seen, true, "example-scanner still reports it");
-    assert.equal(b.state, "suspected", "the newest report speaks for it");
+    assert.equal(b.state, "confirmed", "a bare suspected report does not override the audit's verdict");
   });
 
   test("unknown keys in the kept list survive a merge", () => {
     const kept = { ...mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), [finding()]]]), later_key: "kept" };
     const m = mergeRun(kept, run({ at: "2026-12-02T10:00:00Z" }), [finding()]);
     assert.equal(m.kept.later_key, "kept");
+  });
+});
+
+describe("times are instants", () => {
+  const A = "access-control:lib/reports.ts#loadReports";
+
+  test("a run ending at .900 of a second is after one ending on the whole second", () => {
+    const later = run({ at: "2026-12-01T10:00:00.900Z" });
+    const earlier = run({ at: "2026-12-01T10:00:00Z" });
+    const kept = mergeAll([
+      [later, [finding()]],
+      [earlier, []],
+    ]);
+    assert.equal(entry(kept, A).seen, true, "the empty full run ended first");
+    assert.deepEqual(kept.runs.map((r) => r.id), [earlier.id, later.id]);
+  });
+
+  test("a run that starts on the whole second and ends .5 later is valid", () => {
+    const r = { ...run({ id: "r1" }), started_at: "2026-12-01T10:00:00Z", ended_at: "2026-12-01T10:00:00.500Z" };
+    assert.deepEqual(checkRun(text(r), { folder: "r1" }).errors, []);
+  });
+
+  test("impossible calendar dates and clock times are refused", () => {
+    for (const t of ["2026-13-01T10:00:00Z", "2026-02-30T10:00:00Z", "2026-12-01T24:00:00Z", "2026-12-01T10:60:00Z", "2026-12-01T10:00:61Z", "2025-02-29T10:00:00Z"]) {
+      const r = { ...run({ id: "r1" }), started_at: t, ended_at: t };
+      assert.match(checkRun(text(r), { folder: "r1" }).errors.join(), /UTC time/, t);
+    }
+    const leap = { ...run({ id: "r1" }), started_at: "2028-02-29T10:00:00Z", ended_at: "2028-02-29T10:00:00Z" };
+    assert.deepEqual(checkRun(text(leap), { folder: "r1" }).errors, []);
+  });
+
+  test("the kept list and triage refuse an impossible time too", () => {
+    const kept = mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), [finding()]]]);
+    kept.runs[0].ended_at = "2026-02-30T10:00:00Z";
+    assert.match(checkKept(text(kept)).errors.join(), /runs\[0\]/);
+    const d = { repo: REPO, fingerprint: A, decision: "open", by: "Sam", at: "2026-02-30T10:00:00Z" };
+    assert.match(checkTriage(text({ version: 1, decisions: [d] })).errors.join(), /at/);
+  });
+});
+
+describe("duplicates are refused, not dropped", () => {
+  test("two findings with the same id in one run", () => {
+    const one = finding();
+    const two = { ...finding("lib/teams.ts#listMembers"), id: one.id };
+    assert.match(checkRunFindings(jsonl([one, two])).errors.join(), /line 2: id reports-api\/loadreports is already on line 1/);
+  });
+
+  test("a kept run without its two digests is refused", () => {
+    const kept = mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), [finding()]]]);
+    delete kept.runs[0].findings_sha256;
+    assert.match(checkKept(text(kept)).errors.join(), /runs\[0\].*sha256/);
+  });
+
+  test("two kept entries with the same repo and fingerprint, named in the message", () => {
+    const kept = mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), [finding()]]]);
+    kept.findings.push(structuredClone(kept.findings[0]));
+    assert.match(checkKept(text(kept)).errors.join(), /findings\[1\]: .*example-org\/reports-app access-control:lib\/reports.ts#loadReports is also findings\[0\]/);
+  });
+});
+
+describe("a run id is used once", () => {
+  test("the same id with any other run.json, a note included, is refused", () => {
+    const r1 = run({ at: "2026-12-01T10:00:00Z" });
+    const once = mergeAll([[r1, [finding()]]]);
+    assert.match(mergeRun(once, { ...r1, scope: { full: true, note: "now with a note" } }, [finding()]).error, /different run.json/);
+    assert.match(mergeRun(once, { ...r1, a_later_key: 1 }, [finding()]).error, /different run.json/);
+  });
+
+  test("the same id with other findings is refused", () => {
+    const r1 = run({ at: "2026-12-01T10:00:00Z" });
+    const once = mergeAll([[r1, [finding()]]]);
+    assert.match(mergeRun(once, r1, [finding(undefined, { title: "Reworded" })]).error, /different findings/);
+  });
+});
+
+describe("kinds are an open set", () => {
+  test("`other` is a known kind", () => {
+    const f = finding("lib/misc.ts#helper", { kind: "other" });
+    const r = checkRunFindings(jsonl([f]));
+    assert.deepEqual([r.errors, r.warnings], [[], []]);
+  });
+
+  test("a kind this version does not know is a warning, kept as it is, and merges", () => {
+    const f = finding("lib/ai.ts#callModel", { kind: "a-later-kind" });
+    const r = checkRunFindings(jsonl([f]));
+    assert.deepEqual(r.errors, []);
+    assert.match(r.warnings.join(), /line 1 kind: "a-later-kind" is not a kind this version knows; kept as it is/);
+    const kept = mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), r.findings]]);
+    assert.equal(kept.findings[0].kind, "a-later-kind");
+    const k = checkKept(text(kept));
+    assert.deepEqual(k.errors, []);
+    assert.match(k.warnings.join(), /a-later-kind/);
+  });
+
+  test("a kind that is not kind-shaped is still refused", () => {
+    assert.match(checkRunFindings(jsonl([{ ...finding(), kind: "Access Control" }])).errors.join(), /kind/);
+  });
+
+  test("coverage with a kind this version does not know is a warning", () => {
+    const cov = { lanes: [{ lane: "x", entry_points: [{ node: "x", kinds: { "a-later-kind": "examined" } }] }] };
+    const r = checkCoverage(text(cov));
+    assert.deepEqual(r.errors, []);
+    assert.match(r.warnings.join(), /a-later-kind/);
+  });
+});
+
+describe("a bare suspected report never overrides a verdict", () => {
+  const A = "access-control:lib/reports.ts#loadReports";
+  const audit = run({ at: "2026-12-01T10:00:00Z" });
+  const scanner = run({ at: "2026-12-05T10:00:00Z", source: "example-scanner" });
+  const steps = [
+    [audit, [finding()]],
+    [scanner, [finding(undefined, { state: "suspected", severity: null, title: "Possible IDOR" })]],
+  ];
+
+  test("confirmed at high by the audit, then suspected by another source: still confirmed and high, with two sources", () => {
+    for (const order of [steps, [steps[1], steps[0]]]) {
+      const e = entry(mergeAll(order), A);
+      assert.equal(e.state, "confirmed");
+      assert.equal(e.severity, "high");
+      assert.equal(e.finding_run, audit.id);
+      assert.equal(e.finding.state, "confirmed");
+      assert.equal(e.last_run, scanner.id, "last_run is still the newest report");
+      assert.deepEqual(e.sources.map((s) => [s.source, s.state, s.severity]), [["example-scanner", "suspected", null], ["logbook-audit", "confirmed", "high"]]);
+    }
+  });
+
+  test("a newer verdict does override an older one", () => {
+    const later = run({ at: "2026-12-08T10:00:00Z" });
+    const e = entry(mergeAll([...steps, [later, [finding(undefined, { state: "refuted", severity: null })]]]), A);
+    assert.equal(e.state, "refuted");
+    assert.equal(e.severity, null);
+    assert.equal(e.finding_run, later.id);
+  });
+
+  test("with no verdict from any source, it is suspected, from the newest report", () => {
+    const s1 = run({ at: "2026-12-01T10:00:00Z", source: "example-scanner" });
+    const s2 = run({ at: "2026-12-02T10:00:00Z", source: "example-scanner" });
+    const e = entry(mergeAll([
+      [s1, [finding(undefined, { state: "suspected", severity: "low" })]],
+      [s2, [finding(undefined, { state: "suspected", severity: "medium" })]],
+    ]), A);
+    assert.equal(e.state, "suspected");
+    assert.equal(e.severity, "medium");
+    assert.equal(e.finding_run, s2.id);
   });
 });

@@ -22,6 +22,8 @@ Every example below is invented: the app, its paths, names and commits describe 
 ~/.logbook/security/<server host>/<board>/
   findings.json             the kept list: one entry per finding, across every run
   triage.json               the person's decision per finding
+  .merge.lock               held while a merge runs (readers ignore it)
+  .findings.json.*.tmp      a write in progress, renamed over findings.json (readers ignore it)
   runs/<run id>/
     run.json                what ran, where and when            (required)
     findings.jsonl          one finding per line                 (required; empty = found nothing)
@@ -35,8 +37,11 @@ Every example below is invented: the app, its paths, names and commits describe 
   (`hostDir()` in `skills/harness/scripts/harness-rules.mjs`): `www.logbk.dev`,
   `localhost_3000`. `<board>` is the board's slug. A board can hold several repos, so every
   run and every finding names its repo.
-- Folders are `0700`, files `0600`. Every file the store script writes is written whole: a
-  temporary file beside it, then a rename, so a reader never sees half a file.
+- Folders are `0700`, files `0600`. Every file the store script writes is written whole:
+  every byte to a temporary file beside it, then a rename, so a reader never sees half a
+  file. A write that stops short fails, and nothing is renamed.
+- Paths are followed to where they really are: a `.logbook` that is a symlink works like a
+  plain folder, and one that leads into a git working tree is refused like one.
 - **Two files, two writers.** A scan only ever changes `findings.json` (through
   `security-store.mjs merge`); a person's decision only ever changes `triage.json`. Neither
   overwrites the other, and a decision outlives every scan.
@@ -55,10 +60,13 @@ node skills/_shared/scripts/security-store.mjs merge <run folder> [--json]
 - `new-run` makes `runs/<run id>/` (0700) and prints its path. The scanner writes the run's
   files there, then calls `merge`.
 - `merge` checks every file of the run, then merges it into `findings.json`. A run already
-  merged changes nothing. It refuses (exit 1, nothing written) an invalid file, a file of a
-  newer format, a run folder anywhere but `runs/<run id>/` under this folder, and a folder
-  inside a git working tree. It sets the run folder's files to 0600 and its folders to 0700.
-  It never reads or writes `triage.json`.
+  merged changes nothing. It refuses (exit 1, nothing written or changed) an invalid file, a
+  file of a newer format, a run id already merged with another `run.json` or other findings,
+  a run folder anywhere but `runs/<run id>/` under this folder, and a folder inside a git
+  working tree. Once it has nothing left to refuse, it sets the run folder's files to 0600
+  and its folders to 0700. A kind it does not know is a warning on stderr, never a refusal.
+  One merge runs at a time per folder (`.merge.lock`; a lock left by a merge that died is
+  taken over after two minutes). It never reads or writes `triage.json`.
 - Every command takes `--home <dir>` (default `$HOME`). Exit codes: 0 done, 1 refused,
   3 could not run.
 
@@ -70,9 +78,15 @@ knows refuses the file with a message ("written by a newer version of the plugin
 and never guesses at it. Within a version, keys are only ever added: a reader ignores keys it
 does not know, and the store script keeps them.
 
-Times are UTC, written `2026-12-19T10:15:00Z` (milliseconds allowed), so they compare as
-strings. Paths are repo paths: relative, `/`-separated, no `..`, never a path on the
-person's disk.
+Times are UTC, written `2026-12-19T10:15:00Z`, with up to three digits of fraction
+(`2026-12-19T10:15:00.250Z`). They are compared as instants, never as strings
+(`10:15:00.250Z` is after `10:15:00Z`, though it sorts before it as text). A date or a clock
+time that does not exist (30 February, 24:00) is refused. Paths are repo paths: relative,
+`/`-separated, no `..`, never a path on the person's disk.
+
+**Kinds are an open set.** A kind this version does not know is kept as it is and reported
+as a warning, in a run and in `findings.json`, never refused: a newer plugin that adds a kind
+never stops an older one from merging. Adding a kind is not a version change.
 
 ## `run.json`
 
@@ -95,13 +109,19 @@ person's disk.
 | `version` | `1` | yes | The format. |
 | `id` | string | yes | The run folder's name, exactly. `[A-Za-z0-9][A-Za-z0-9._-]{0,99}`; `new-run` makes `<time>-<source>-<4 hex>`. |
 | `source` | string | yes | What produced the run: `logbook-audit` for the audit, `logbook-pr-pass` for the pull-request pass, an importer's own name for another scanner's results. `[a-z0-9][a-z0-9.-]{0,63}`. |
-| `repo` | string | yes | `owner/name` from the repo's origin remote; the folder name when there is none. |
+| `repo` | string | yes | `owner/name` from the repo's origin remote; the folder name when there is none. See the known limit under the kept list. |
 | `commit` | string or null | no | The commit the run read (hex). |
 | `depth` | `quick`, `standard`, `deep` or null | no | The audit's depth; null for an importer. |
-| `scope.full` | boolean | yes | `true` when the run read the whole repo for its source. Only a full run can mark a finding no longer seen. |
+| `scope.full` | boolean | yes | Whether the run covered all of the repo. See below. |
 | `scope.paths` | list of repo paths | no | What a partial run read (a pull request's changed files, say). |
 | `scope.note` | string | no | One line on the scope, for a person. |
 | `started_at`, `ended_at` | time | yes | `ended_at` orders runs; it is not before `started_at`. |
+
+**What "full" means.** `scope.full` is `true` only when the run covered every part of the
+repo **and** every kind. Only a full run can mark a finding no longer seen, so a run that
+skipped a folder or a kind must say `false`, or it would mark what it never looked at as
+gone. A quick audit is not full: it never marks anything not seen. A partial run (a pull
+request's changed files, a quick audit, an importer that scanned one folder) only adds.
 
 ## A finding (`findings.jsonl`, one JSON object per line)
 
@@ -153,8 +173,9 @@ writes every key in the example. Keys the store checks when present: `sink`, `se
   fingerprint).
 - `kind`: one of `access-control`, `sign-in-and-sessions`, `secrets-and-config`,
   `untrusted-input`, `webhooks-and-outbound`, `money`, `agent-surfaces`,
-  `files-and-storage`, `dependencies`. A reader that meets a kind it does not know shows it as
-  written.
+  `files-and-storage`, `dependencies`, or `other` when none fits (an importer's result it
+  cannot place, say). Any kind is lower-case letters, digits and `-`. A kind this version
+  does not know is kept and warned about (see Versions); a reader shows it as written.
 - `title`: one sentence a person outside the code can read: who can do what.
 - `attacker`: one of `stranger`, `signed-in member of another tenant`,
   `member with a lower role`, `holder of a leaked or expired credential`,
@@ -165,13 +186,14 @@ writes every key in the example. Keys the store checks when present: `sink`, `se
   (`shows` says what the line shows).
 - `sink`: `<path>#<function>` where the check is missing or wrong: the one place a fix
   would go. Two lanes that reach the same flaw through different doors cite different
-  entry files but the same sink, which is how the director merges them. (The trial showed
-  why: without it, matching on evidence files caught 1 of 8 duplicates.)
+  entry files but the same sink, which is how the director merges them. Matching on evidence
+  files instead misses most duplicates.
 - `cwe`: optional.
 - `state`, `severity`, `confidence`, `checked`, `reason`, `would_settle`, `fingerprint`: the
   verdict's, below.
-- A run holds each fingerprint once: when two findings share one, fold them into one line
-  before the run is merged.
+- A run holds each `id` once and each fingerprint once: when two findings share a
+  fingerprint, fold them into one line before the run is merged. A run that repeats either
+  is refused, with the two lines named.
 
 ## A verdict
 
@@ -254,8 +276,8 @@ The audit's lanes each write their own part; the run's `coverage.json` joins the
 
 Each kind is `examined`, `partly` (the notes say what was left), `not` (it applies and was
 not read; the notes say why) or `n/a` (it cannot apply to this entry point). Keep `not`
-and `n/a` apart: the trial's lanes used `not` for both, and the count could not tell an
-unread route from a route with no files to upload. `notes` is optional, and a non-empty
+and `n/a` apart: with one word for both, the count cannot tell an unread route from a route
+with no files to upload. `notes` is optional, and a non-empty
 string when present.
 
 An entry point counts as checked when `access-control` is `examined` and no kind is `not`
@@ -273,14 +295,15 @@ want to revisit, is one line:
 
 `lane`, `note` and `owner_decision` (true when only the owner can decide it) are required;
 `path` and `line` are optional. Notes are not findings and carry no severity, but they are
-kept: in the trial most of the weaknesses the team had already recorded came back through
-this channel, and several are decisions only the owner can make (who may delete shared data,
-for example). They stay in their run folder; the merge does not copy them.
+kept: weaknesses a team already knows about tend to come back through this channel, and
+several are decisions only the owner can make (who may delete shared data, for example). They stay in their run folder; the merge does not copy them.
 
 ## The kept list (`findings.json`)
 
 Written only by `security-store.mjs merge`. One entry per finding (repo and fingerprint)
-ever reported on this board, sorted by repo, then fingerprint.
+ever reported on this board, sorted by repo, then fingerprint. In this example the audit
+confirmed a finding, and a week later another scanner's partial run reported the same
+fingerprint without a verdict:
 
 ```json
 {
@@ -295,18 +318,22 @@ ever reported on this board, sorted by repo, then fingerprint.
       "depth": "standard",
       "started_at": "2026-12-12T09:40:00Z",
       "ended_at": "2026-12-12T10:15:00Z",
-      "findings": 3
+      "findings": 1,
+      "run_sha256": "2139a9bec6e6cbab206c55928694ff725ecd02c06fb35312483aa11f653da818",
+      "findings_sha256": "a1379dbb97963c80cef35461a4342674a55e65d60dc3232d735d4faeb99ca2af"
     },
     {
-      "id": "20261219T101500Z-logbook-audit-3f2a",
-      "source": "logbook-audit",
+      "id": "20261219T101500Z-example-scanner-3f2a",
+      "source": "example-scanner",
       "repo": "example-org/reports-app",
-      "full": true,
+      "full": false,
       "commit": "1a2b3c4",
-      "depth": "standard",
+      "depth": null,
       "started_at": "2026-12-19T09:40:00Z",
       "ended_at": "2026-12-19T10:15:00Z",
-      "findings": 2
+      "findings": 1,
+      "run_sha256": "aca5c9d8ec78bbbd6773f11b5ce0a557ea6f5856b60d0ac437688d7fb51c6e50",
+      "findings_sha256": "d00ca49c7dfaee9f8f81e466edccfc93b88c0cc054d1388c613cfb4de2c5ec7f"
     }
   ],
   "findings": [
@@ -319,54 +346,94 @@ ever reported on this board, sorted by repo, then fingerprint.
       "severity": "high",
       "first_seen": "2026-12-12T10:15:00Z",
       "last_seen": "2026-12-19T10:15:00Z",
-      "last_run": "20261219T101500Z-logbook-audit-3f2a",
+      "last_run": "20261219T101500Z-example-scanner-3f2a",
+      "finding_run": "20261212T101500Z-logbook-audit-9c01",
       "seen": true,
       "sources": [
         {
-          "source": "logbook-audit",
-          "first_seen": "2026-12-12T10:15:00Z",
+          "source": "example-scanner",
+          "state": "suspected",
+          "severity": null,
+          "first_seen": "2026-12-19T10:15:00Z",
           "last_seen": "2026-12-19T10:15:00Z",
-          "last_run": "20261219T101500Z-logbook-audit-3f2a",
+          "last_run": "20261219T101500Z-example-scanner-3f2a",
+          "seen": true,
+          "not_seen_in": null
+        },
+        {
+          "source": "logbook-audit",
+          "state": "confirmed",
+          "severity": "high",
+          "first_seen": "2026-12-12T10:15:00Z",
+          "last_seen": "2026-12-12T10:15:00Z",
+          "last_run": "20261212T101500Z-logbook-audit-9c01",
           "seen": true,
           "not_seen_in": null
         }
       ],
-      "runs": ["20261212T101500Z-logbook-audit-9c01", "20261219T101500Z-logbook-audit-3f2a"],
-      "finding": { "id": "reports-api/export-ignores-team", "kind": "access-control", "...": "the whole line from the run that last reported it" }
+      "runs": [
+        "20261212T101500Z-logbook-audit-9c01",
+        "20261219T101500Z-example-scanner-3f2a"
+      ],
+      "finding": {
+        "id": "reports-api/export-ignores-team",
+        "kind": "access-control",
+        "...": "the whole line from finding_run"
+      }
     }
   ]
 }
 ```
 
-`runs`: every run merged, in time order (`ended_at`, then `id`), with its `findings` count.
+Each entry in `runs`, one per run merged, in time order (`ended_at` as an instant, then `id`):
+`id`, `source`, `repo`, `full` (the run's `scope.full`), `commit`, `depth`, `started_at`,
+`ended_at`, `findings` (how many lines the run had), and `run_sha256` and `findings_sha256`:
+the SHA-256, in hex, of `run.json`'s parsed value and of the run's findings as one array,
+each written as compact JSON (`JSON.stringify`). Both are required; they are how a reused run
+id is caught.
 
 Each entry in `findings`:
 
 | Key | Meaning |
 |---|---|
-| `repo`, `fingerprint` | Together, the finding's identity on this board. |
-| `kind`, `title`, `state`, `severity` | From the newest run that reported it (`severity` null when it had none). |
-| `first_seen`, `last_seen` | The `ended_at` of the first and the newest run that reported it. |
-| `last_run` | The newest run that reported it; `finding` is that run's line. |
+| `repo`, `fingerprint` | Together, the finding's identity on this board. Listed once; a file that lists one twice is refused, naming both. |
+| `kind`, `title`, `state`, `severity` | From the report that speaks for the finding (below); `severity` null when it had none. |
+| `first_seen`, `last_seen` | The `ended_at` of the earliest and the newest run that reported it. |
+| `last_run` | The newest run that reported it. |
+| `finding_run` | The run whose report speaks for the finding; `finding` is its line. |
 | `seen` | `false` when every source that ever reported it has since had a full run of this repo that did not; `true` otherwise. |
-| `sources` | Per source, sorted by name: its own `first_seen`, `last_seen`, `last_run`, `seen`, and `not_seen_in`, the first full run of that source and repo, after its last report, that did not report it (else null). |
+| `sources` | Per source, sorted by name: that source's own newest `state` and `severity`, its `first_seen`, `last_seen`, `last_run`, `seen`, and `not_seen_in`, the first full run of that source and repo, after its last report, that did not report it (else null). |
 | `runs` | Every run that reported it, in time order. |
-| `finding` | The whole finding line from `last_run`, unknown keys included. |
+| `finding` | The whole finding line from `finding_run`, unknown keys included. |
+
+**Which report speaks for a finding.** The newest report that carries a verdict
+(`confirmed`, `refuted`, `unclear` or `proven`), from any source. Only when no source has
+given a verdict does the newest bare `suspected` report speak. So a scanner that reports as
+`suspected` a finding the audit confirmed never turns it back into a suspicion: the entry
+stays `confirmed` with its severity, and the scanner's own word is in its `sources` entry. A
+newer verdict does replace an older one (a later audit that refutes it, say).
 
 How a run is merged:
 
-- A finding not in the list is added. One already there keeps its `first_seen`, gains the
-  run, and takes the newest run's title, state, severity and line.
+- A finding not in the list is added. One already there gains the run; its `first_seen` is
+  the earliest run that reported it, so it moves only when an older run is merged late.
 - Only a **full** run marks anything not seen, and only for its own source and repo: a
   finding of that source and repo that the run does not report, and that was last reported
   before it, is `seen: false` for that source. A partial run, another source's run or another
   repo's run changes nothing about it. Reported again later, it is seen again.
 - No entry is ever removed.
 - Every derived key is worked out from the runs merged so far, so merging runs out of order
-  gives the same list. Merging a run whose id is already in `runs` changes nothing; the same
-  id with a different `run.json` is refused.
-- The whole file is checked before a merge: one of a newer version, or one that does not
-  parse, is refused and left as it is.
+  gives the same list. Merging a run whose id is already in `runs` with the same `run.json`
+  and the same findings changes nothing; the same id with any other `run.json` (a note or an
+  unknown key included) or other findings is refused.
+- The whole file is checked before a merge: one of a newer version, one that does not parse,
+  or one that lists a finding or a run twice, is refused and left as it is. A kind it does not
+  know is a warning.
+
+**Known limit: a repo is its `owner/name`.** A finding's identity is its repo's `owner/name`
+(or its folder name, with no origin remote) and its fingerprint. Two repos with the same
+`owner/name` on two git hosts, or two clones with no origin and the same folder name, on one
+board, would share entries and decisions. That is rare; a later version can add the host.
 
 ## The person's decisions (`triage.json`)
 

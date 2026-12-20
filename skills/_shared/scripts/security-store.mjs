@@ -11,12 +11,14 @@
 //
 // Every command takes --home <dir> (default $HOME): the folder that holds
 // .logbook/. The findings folder is <home>/.logbook/security/<server host>/<board>/.
+// Every check is made on real paths: a symlinked .logbook is followed.
 //
 // Exit codes: 0 done (a run merged before is "already merged", nothing
-// written), 1 refused (an invalid or newer-format file, a folder inside a git
-// working tree, a run folder in the wrong place; nothing written), 3 could not
-// run. The format is in ../references/security-findings.md; every rule is in
-// security-rules.mjs.
+// written), 1 refused (an invalid or newer-format file, a reused run id, a
+// folder inside a git working tree, a run folder in the wrong place; nothing
+// written or changed), 3 could not run. Warnings (a kind this version does
+// not know) go to stderr and do not stop a merge. The format is in
+// ../references/security-findings.md; every rule is in security-rules.mjs.
 //
 // It never reads or writes triage.json: that file is the person's.
 
@@ -25,6 +27,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -34,11 +37,13 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   KEPT_FILE,
   RUN_FILES,
@@ -93,9 +98,26 @@ function homeOf(opts) {
   return existsSync(h) ? realpathSync(h) : resolve(h);
 }
 
-/** The git working tree holding `dir` (or its nearest existing parent), or null. */
+/**
+ * A destination's real path: the real path of its deepest existing folder,
+ * with the rest appended. A symlink anywhere above it is followed, so the
+ * checks look at where the files would really go.
+ */
+function realDest(path) {
+  let d = resolve(path);
+  const rest = [];
+  while (!existsSync(d)) {
+    const up = dirname(d);
+    if (up === d) break;
+    rest.unshift(basename(d));
+    d = up;
+  }
+  return join(realpathSync(d), ...rest);
+}
+
+/** The git working tree holding `dir` (looked up from its real path), or null. */
 function gitTree(dir) {
-  let d = resolve(dir);
+  let d = realDest(dir);
   for (;;) {
     try {
       lstatSync(join(d, ".git"));
@@ -118,70 +140,15 @@ function refuseGitTree(dir) {
     );
 }
 
-/**
- * Make `dir` and its missing parents under the home folder, each 0700. Folders
- * from .logbook/security down are tightened to 0700 when they exist; .logbook
- * itself is shared with the other skills and is left as it is.
- */
-function makeDirs(home, dir) {
-  const own = join(home, ".logbook", "security");
-  const rel = dir.slice(home.length).split(sep).filter(Boolean);
-  let d = home;
-  for (const part of rel) {
+/** Tighten each folder from `top` down to `dir` (inside it, both real paths) to 0700. */
+function tightenChain(top, dir) {
+  let d = top;
+  chmodSync(d, DIR_MODE);
+  for (const part of dir.slice(top.length).split(sep).filter(Boolean)) {
     d = join(d, part);
-    if (!existsSync(d)) mkdirSync(d, { mode: DIR_MODE });
-    if (d === own || d.startsWith(own + sep)) chmodSync(d, DIR_MODE);
+    chmodSync(d, DIR_MODE);
   }
 }
-
-/** Write a whole file: a temporary file beside it, 0600, synced, then renamed over it. */
-function writeWhole(path, text) {
-  const tmp = join(dirname(path), `.${path.split(sep).pop()}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  let fd = null;
-  try {
-    fd = openSync(tmp, "wx", FILE_MODE);
-    writeSync(fd, text);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    chmodSync(tmp, FILE_MODE);
-    renameSync(tmp, path);
-  } catch (e) {
-    if (fd !== null) closeSync(fd);
-    rmSync(tmp, { force: true });
-    throw new CannotRun(`cannot write ${path}: ${e.code ?? e.message}`);
-  }
-}
-
-function sleep(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/** One merge at a time per folder: a lock file, taken over when it is older than two minutes. */
-function lock(store) {
-  const path = join(store, LOCK);
-  const until = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      closeSync(openSync(path, "wx", FILE_MODE));
-      return () => rmSync(path, { force: true });
-    } catch (e) {
-      if (e.code !== "EEXIST") throw new CannotRun(`cannot lock ${store}: ${e.code ?? e.message}`);
-    }
-    try {
-      if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
-        rmSync(path, { force: true });
-        continue;
-      }
-    } catch {
-      continue;
-    }
-    if (Date.now() > until) throw new CannotRun(`another merge into ${store} is running (${LOCK}); try again`);
-    sleep(100);
-  }
-}
-
-const readIf = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
 
 /** Tighten a run folder the scanner wrote: folders 0700, files 0600. */
 function tighten(dir) {
@@ -191,6 +158,103 @@ function tighten(dir) {
     if (e.isDirectory()) tighten(p);
     else if (e.isFile()) chmodSync(p, FILE_MODE);
   }
+}
+
+/**
+ * Write a whole file: every byte to a temporary file beside it (0600), synced,
+ * then renamed over it. A write that stops short throws, and nothing is
+ * renamed. `write` is fs.writeSync; a test hands in a short one.
+ */
+export function writeWhole(path, text, { write = writeSync } = {}) {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const buf = Buffer.from(text, "utf8");
+  let fd = null;
+  try {
+    fd = openSync(tmp, "wx", FILE_MODE);
+    let off = 0;
+    while (off < buf.length) {
+      const n = write(fd, buf, off, buf.length - off);
+      if (!(n > 0)) throw Object.assign(new Error(`short write, ${off} of ${buf.length} bytes`), { code: "ESHORT" });
+      off += n;
+    }
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    chmodSync(tmp, FILE_MODE);
+    renameSync(tmp, path);
+  } catch (e) {
+    if (fd !== null) closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw new CannotRun(`cannot write ${path}: ${e.code === "ESHORT" ? e.message : (e.code ?? e.message)}`);
+  }
+}
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+const readOr = (path, fallback) => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return fallback;
+  }
+};
+
+/**
+ * One merge at a time per folder: a lock file holding a token. A lock older
+ * than two minutes is taken over by renaming it aside (only one process can
+ * rename it), and put back if it turns out to be a fresh lock. Returns the
+ * unlock function, which removes the lock only while it holds this token.
+ */
+export function takeLock(dir) {
+  const path = join(dir, LOCK);
+  const token = `${process.pid}.${randomBytes(8).toString("hex")}\n`;
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      writeFileSync(path, token, { flag: "wx", mode: FILE_MODE });
+      return () => {
+        if (readOr(path, null) === token) rmSync(path, { force: true });
+      };
+    } catch (e) {
+      if (e.code !== "EEXIST") throw new CannotRun(`cannot lock ${dir}: ${e.code ?? e.message}`);
+    }
+    let held;
+    let stale;
+    try {
+      held = readFileSync(path, "utf8");
+      stale = Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS;
+    } catch {
+      continue; // gone between the two calls: try again
+    }
+    if (stale) {
+      const aside = join(dir, `${LOCK}.${randomBytes(4).toString("hex")}.stale`);
+      try {
+        renameSync(path, aside);
+      } catch {
+        continue; // another merge took it over first
+      }
+      if (readOr(aside, null) !== held) {
+        // It was replaced by a fresh lock in between: put that one back.
+        try {
+          linkSync(aside, path);
+        } catch {
+          // a third merge holds the lock now
+        }
+      }
+      rmSync(aside, { force: true });
+      continue;
+    }
+    if (Date.now() > until) throw new CannotRun(`another merge into ${dir} is running (${LOCK}); try again`);
+    sleep(100);
+  }
+}
+
+const readIf = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+
+function warn(lines) {
+  for (const l of lines) process.stderr.write(`security-store: warning: ${l}\n`);
 }
 
 function storeDir(opts) {
@@ -218,12 +282,12 @@ function newRun(args) {
   if (opts._.length) throw new CannotRun(`unexpected argument ${JSON.stringify(opts._[0])}\n${USAGE}`);
   if (!SOURCE_RE.test(opts.source || "")) throw new CannotRun(`--source must be lower-case letters, digits, \`.\` or \`-\`\n${USAGE}`);
   const { home, store } = storeDir(opts);
-  refuseGitTree(store);
   const id = newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
   const run = join(store, "runs", id);
-  makeDirs(home, join(store, "runs"));
-  mkdirSync(run, { mode: DIR_MODE });
-  chmodSync(run, DIR_MODE);
+  // Checked where the folders would really go, before any is made.
+  refuseGitTree(run);
+  mkdirSync(run, { recursive: true, mode: DIR_MODE });
+  tightenChain(realpathSync(join(home, ".logbook", "security")), realpathSync(run));
   process.stdout.write(`${run}\n`);
   return 0;
 }
@@ -234,14 +298,17 @@ function merge(args) {
   const home = homeOf(opts);
   const given = resolve(opts._[0]);
   if (!existsSync(given) || !statSync(given).isDirectory()) throw new CannotRun(`no run folder at ${given}`);
+  // Both sides as real paths, so a symlinked .logbook places like a plain one.
   const runDir = realpathSync(given);
-  const place = placeRun(runDir.split(sep), home.split(sep));
+  const security = realDest(join(home, ".logbook", "security"));
+  const place = placeRun(runDir.split(sep), security.split(sep));
   if (place.error) throw new Refused(`${place.error} (home is ${home}); got ${runDir}`);
   const store = dirname(dirname(runDir));
-  refuseGitTree(store);
+  refuseGitTree(runDir);
 
-  // Check every file of the run before anything is written.
+  // Check every file of the run before anything is written or changed.
   const errors = [];
+  const warnings = [];
   const runText = readIf(join(runDir, RUN_FILES.run));
   const findingsText = readIf(join(runDir, RUN_FILES.findings));
   if (runText === null) errors.push(`${RUN_FILES.run}: missing`);
@@ -251,17 +318,23 @@ function merge(args) {
   if (run) errors.push(...run.errors);
   // A newer run.json speaks for every file in the folder: say only that.
   if (!run || !run.errors.some((e) => e.includes("newer version"))) {
-    if (found) errors.push(...found.errors);
+    if (found) {
+      errors.push(...found.errors);
+      warnings.push(...found.warnings);
+    }
     const cov = readIf(join(runDir, RUN_FILES.coverage));
-    if (cov !== null) errors.push(...checkCoverage(cov).errors);
+    if (cov !== null) {
+      const c = checkCoverage(cov);
+      errors.push(...c.errors);
+      warnings.push(...c.warnings);
+    }
     const notes = readIf(join(runDir, RUN_FILES.notes));
     if (notes !== null) errors.push(...checkNotes(notes).errors);
   }
   if (errors.length) throw new Refused(`run ${place.runId} not merged:\n  ${errors.join("\n  ")}`);
+  warn(warnings);
 
-  makeDirs(home, join(store, "runs"));
-  tighten(runDir);
-  const unlock = lock(store);
+  const unlock = takeLock(store);
   try {
     const keptPath = join(store, KEPT_FILE);
     const keptText = readIf(keptPath);
@@ -269,10 +342,14 @@ function merge(args) {
     if (keptText !== null) {
       const k = checkKept(keptText);
       if (k.errors.length) throw new Refused(`${keptPath} cannot be merged into; nothing written:\n  ${k.errors.join("\n  ")}`);
+      warn(k.warnings);
       kept = k.kept;
     }
     const r = mergeRun(kept, run.run, found.findings);
     if (r.error) throw new Refused(`${r.error}; nothing written`);
+    // Only now, with nothing left to refuse, are modes changed.
+    tightenChain(security, runDir);
+    tighten(runDir);
     const result = { run: run.run.id, file: keptPath, merged: r.changed, ...r.counts };
     if (r.changed) writeWhole(keptPath, serializeKept(r.kept));
     if (opts.json) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
@@ -296,10 +373,10 @@ function main(argv) {
     throw new CannotRun(`unknown command\n${USAGE}`);
   } catch (e) {
     process.stderr.write(`security-store: ${e.message}\n`);
-    if (e instanceof Refused) return 1;
-    if (e instanceof CannotRun) return 3;
-    return 3;
+    return e instanceof Refused ? 1 : 3;
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+// Run only as a command; the tests import writeWhole and takeLock.
+const self = realpathSync(fileURLToPath(import.meta.url));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === self) process.exitCode = main(process.argv.slice(2));

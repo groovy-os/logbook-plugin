@@ -4,11 +4,13 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, chmodSync, realpathSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, chmodSync, realpathSync, utimesSync, symlinkSync } from "node:fs";
+import { writeSync as writeSyncReal } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REPO, run, finding, jsonl } from "./security-fixtures.mjs";
+import { writeWhole, takeLock } from "../security-store.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STORE = join(HERE, "..", "security-store.mjs");
@@ -104,10 +106,12 @@ describe("merge", () => {
     writeFileSync(join(dir, "work", "lane.jsonl"), "");
     for (const d of [storeOf(home), dir, join(dir, "work")]) chmodSync(d, 0o755);
     for (const f of ["run.json", "findings.jsonl", "summary.md", "work/lane.jsonl"]) chmodSync(join(dir, f), 0o644);
+    chmodSync(join(home, ".logbook"), 0o751);
+    const logbookMode = mode(join(home, ".logbook"));
     assert.equal(cli(home, ["merge", dir]).code, 0);
     for (const d of [storeOf(home), dir, join(dir, "work")]) assert.equal(mode(d), 0o700, d);
     for (const f of ["run.json", "findings.jsonl", "summary.md", "work/lane.jsonl"]) assert.equal(mode(join(dir, f)), 0o600, f);
-    assert.notEqual(mode(join(home, ".logbook")), 0o700, ".logbook is the other skills' too: left as it was");
+    assert.equal(mode(join(home, ".logbook")), logbookMode, ".logbook is the other skills' too: left as it was");
   });
 
   test("writes the whole file through a temporary file and a rename, leaving no temporary file", () => {
@@ -231,5 +235,124 @@ describe("merge", () => {
     assert.equal(r.code, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.deepEqual({ ...out, file: undefined }, { run: "r1", file: undefined, merged: true, added: 2, again: 0, not_seen: 0 });
+  });
+});
+
+describe("round 1: real paths", () => {
+  /** A git repo with a subfolder, outside every home. */
+  function repoWithSub(name) {
+    const repo = join(scratch, name);
+    mkdirSync(join(repo, "nested", "deeper"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    return repo;
+  }
+
+  test(".logbook linked into a repo's subfolder: new-run refuses and creates nothing there", () => {
+    const repo = repoWithSub("linked-repo");
+    const home = freshHome();
+    symlinkSync(join(repo, "nested", "deeper"), join(home, ".logbook"));
+    const r = cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "logbook-audit"]);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.stderr, /inside the git working tree .*linked-repo/);
+    assert.deepEqual(readdirSync(join(repo, "nested", "deeper")), []);
+  });
+
+  test(".logbook linked into a repo's subfolder: merge refuses with the git message", () => {
+    const repo = repoWithSub("linked-repo-2");
+    const home = freshHome();
+    symlinkSync(join(repo, "nested"), join(home, ".logbook"));
+    const dir = writeRun(home, run({ id: "r1" }), [finding()]);
+    const r = cli(home, ["merge", dir]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /inside the git working tree .*linked-repo-2/);
+    assert.equal(existsSync(join(storeOf(home), "findings.json")), false);
+  });
+
+  test("a home folder nested inside a repo is refused", () => {
+    const repo = repoWithSub("nesting-repo");
+    const home = join(repo, "nested", "deeper");
+    const r = cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "logbook-audit"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /git working tree .*nesting-repo/);
+    assert.equal(existsSync(join(home, ".logbook")), false);
+  });
+
+  test("a .git inside the store's runs folder is seen", () => {
+    const home = freshHome();
+    const dir = writeRun(home, run({ id: "r1" }), [finding()]);
+    writeFileSync(join(storeOf(home), "runs", ".git"), "gitdir: elsewhere\n");
+    assert.equal(cli(home, ["merge", dir]).code, 1);
+  });
+
+  test(".logbook linked to a plain folder: the run new-run hands out merges", () => {
+    const plain = join(scratch, "plain-logbook");
+    mkdirSync(plain);
+    const home = freshHome();
+    symlinkSync(plain, join(home, ".logbook"));
+    const n = cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "logbook-audit"]);
+    assert.equal(n.code, 0, n.stderr);
+    const dir = n.stdout.trim();
+    const id = dir.split("/").pop();
+    writeFileSync(join(dir, "run.json"), text(run({ id })));
+    writeFileSync(join(dir, "findings.jsonl"), jsonl([finding()]));
+    const r = cli(home, ["merge", dir]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(existsSync(join(plain, "security", "reports.example.test", "reports", "findings.json")));
+  });
+});
+
+describe("round 1: whole writes, the lock, refusals", () => {
+  test("a short write fails without renaming: the old file stays and no temporary file is left", () => {
+    const dir = join(scratch, "short-write");
+    mkdirSync(dir);
+    const path = join(dir, "findings.json");
+    writeFileSync(path, "old\n");
+    let calls = 0;
+    const halfThenNothing = (fd, buf, off, len) => (calls++ === 0 ? Math.floor(len / 2) : 0);
+    assert.throws(() => writeWhole(path, "a much longer new body\n", { write: halfThenNothing }), /cannot write/);
+    assert.equal(readFileSync(path, "utf8"), "old\n");
+    assert.deepEqual(readdirSync(dir), ["findings.json"]);
+  });
+
+  test("a write in small pieces is written whole", () => {
+    const dir = join(scratch, "piece-write");
+    mkdirSync(dir);
+    const path = join(dir, "findings.json");
+    const body = JSON.stringify({ text: "x".repeat(1000) }) + "\n";
+    writeWhole(path, body, { write: (fd, buf, off, len) => writeSyncReal(fd, buf, off, Math.min(len, 7)) });
+    assert.equal(readFileSync(path, "utf8"), body);
+    assert.equal(mode(path), 0o600);
+  });
+
+  test("unlock removes the lock only while it still owns it", () => {
+    const dir = join(scratch, "lock-owner");
+    mkdirSync(dir);
+    const unlock = takeLock(dir);
+    writeFileSync(join(dir, ".merge.lock"), "someone else\n");
+    unlock();
+    assert.equal(readFileSync(join(dir, ".merge.lock"), "utf8"), "someone else\n");
+  });
+
+  test("a refused merge changes no modes", () => {
+    const home = freshHome();
+    const r1 = run({ id: "r1" });
+    const dir = writeRun(home, r1, [finding()]);
+    assert.equal(cli(home, ["merge", dir]).code, 0);
+    writeFileSync(join(dir, "findings.jsonl"), jsonl([finding(undefined, { title: "Reworded" })]));
+    chmodSync(join(dir, "findings.jsonl"), 0o644);
+    chmodSync(dir, 0o755);
+    const r = cli(home, ["merge", dir]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /merged before with different findings/);
+    assert.equal(mode(join(dir, "findings.jsonl")), 0o644);
+    assert.equal(mode(dir), 0o755);
+  });
+
+  test("a kind this version does not know merges, with a warning", () => {
+    const home = freshHome();
+    const r = cli(home, ["merge", writeRun(home, run({ id: "r1" }), [finding("lib/ai.ts#callModel", { kind: "a-later-kind" })])]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /warning: .*"a-later-kind" is not a kind this version knows/);
+    assert.equal(kept(home).findings[0].kind, "a-later-kind");
   });
 });
