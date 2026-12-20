@@ -328,6 +328,23 @@ whose `ux-spec.md` can't be read is not built. Connecting to the board's own URL
 
 ---
 
+## Kept on your machine
+
+The plugin keeps a few things in `~/.logbook/`, never in a repo:
+
+| Folder | What | Written by |
+|---|---|---|
+| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
+| `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
+| `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
+
+The security findings folder is private to you (folders 0700, files 0600), and its store
+script refuses to write inside a git working tree. A finding names a secret's file, line and
+variable, never its value. The files' shapes are in
+`skills/_shared/references/security-findings.md`; the skills that fill it come later.
+
+---
+
 ## Configuration
 
 The plugin declares three user settings:
