@@ -234,6 +234,7 @@ describe("a Claude Security report folder", () => {
       "a coverage list cut short": { research_coverage: { files: 100, read: 100, not_reached: 0, unaccounted: 0, outside_components: 0, capped: true } },
       "no coverage account": { research_coverage: null },
       "an inventory fallback": { inventory_fallback: "the inventory agent returned nothing; components from the folder list" },
+      "no inventory_fallback key": { inventory_fallback: undefined },
     };
     for (const [why, shape] of Object.entries(shapes)) {
       const c = setup();
@@ -448,6 +449,7 @@ describe("importing the same report twice", () => {
     const r = importCs(c);
     assert.equal(r.code, 1);
     assert.match(r.stderr, /changed since it was imported/);
+    assert.match(r.stderr, /scan again, so the new report has its own scan id, and import that; or put this report back as it was/);
     assert.equal(readFileSync(join(storeOf(c.home), "findings.json"), "utf8"), bytes);
     assert.equal(runDirs(c.home).length, 1);
   });

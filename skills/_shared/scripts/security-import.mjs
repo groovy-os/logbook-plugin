@@ -363,7 +363,7 @@ export function notFull(s) {
   if (!Array.isArray(shape.skipped_components) || shape.skipped_components.length) return "skipped components";
   if (shape.completeness_check_outcome !== "checked") return `completeness check ${shape.completeness_check_outcome ?? "missing"}`;
   if (!Array.isArray(shape.unaccounted_top_level_dirs) || shape.unaccounted_top_level_dirs.length) return "top-level folders unaccounted for";
-  if (shape.inventory_fallback !== null && shape.inventory_fallback !== undefined) return "an inventory fallback";
+  if (shape.inventory_fallback !== null) return shape.inventory_fallback === undefined ? "no inventory_fallback" : "an inventory fallback";
   if (!cov) return "no research coverage";
   if (cov.not_reached !== 0 || cov.unaccounted !== 0) return "files not reached or in no account";
   // A cut list's counts cannot show that every file was read.
@@ -775,7 +775,8 @@ function main(argv) {
       if (answer.report_sha256 !== run.report_sha256)
         throw new Refused(
           `${run.source}: the report changed since it was imported as run ${run.id} (the same scan, other findings). ` +
-            `A merged run is never rewritten; nothing imported.`,
+            `A merged run is never rewritten; nothing imported.\n` +
+            `To bring in new results, scan again, so the new report has its own scan id, and import that; or put this report back as it was.`,
         );
       results.push({ run: run.id, source: run.source, findings: findings.length, imported: false });
       if (!opts.json) process.stdout.write(`${run.source}: already imported as run ${run.id}; nothing changed\n`);

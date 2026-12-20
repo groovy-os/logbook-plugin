@@ -344,7 +344,8 @@ refused, 3 could not run. Results it leaves out are warnings on stderr.
 - **Importing a report again.** When the store says the run is already merged, the digests
   decide: the same digest is "already imported", exit 0, and nothing is written; another
   digest is refused (exit 1): the report changed since it was imported, and a merged run is
-  never rewritten.
+  never rewritten. To bring in new results, scan again (the new report has its own scan id)
+  and import that, or put the edited report back as it was.
 - **Claude Security.** `source` is `claude-security`. `commit` and `dirty` come from the
   stamp's `revision` (`dirty` is a key only importers write: whether the scanned tree had
   changes not in `commit`; null when unknown). `ended_at` is its `generated_at`,
@@ -358,7 +359,8 @@ refused, 3 could not run. Results it leaves out are warnings on stderr.
   - it scanned the whole repo: `scan_prefix` empty and `scope` empty;
   - its `run_shape` skipped no component (`skipped_components` empty), its
     `completeness_check_outcome` is `checked`, no top-level folder is unaccounted for
-    (`unaccounted_top_level_dirs` empty) and no `inventory_fallback` was used;
+    (`unaccounted_top_level_dirs` empty) and no `inventory_fallback` was used (the key is
+    there and `null`);
   - its `research_coverage` names no file not reached and none in no account
     (`not_reached` and `unaccounted` 0), and its `capped` is `false`. `capped` means the
     researchers' list of files was cut short, not the scan; but a cut list's counts cannot show
