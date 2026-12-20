@@ -528,6 +528,27 @@ describe("join: the run's files, the coverage line and the summary", () => {
   });
 });
 
+describe("the whole run, as the director drives it", () => {
+  test("new-run, scope --into, draw-lanes, merge-lanes, draw-batches, verdicts, join, store merge, then decide", () => {
+    const home = freshHome();
+    const dir = newRun(home);
+    putScope(dir);
+    drawLanes(dir);
+    putFindings(dir);
+    ok(run(["merge-lanes", dir]));
+    ok(run(["draw-batches", dir]));
+    put(dir, "verdicts/batch-1.jsonl", jsonl(mergedOf(dir).map((f) => verdict(f.id, f.sink === A ? "confirmed" : "refuted"))));
+    putFullCoverage(dir);
+    const out = ok(run(["join", dir, "--repo", REPO, "--commit", COMMIT, "--depth", "standard", "--started-at", "2026-12-19T09:40:00Z"]));
+    assert.equal(out.full, true);
+    assert.equal(node(STORE, ["merge", dir], { home }).code, 0);
+    const d = node(STORE, ["decide", "--server", SERVER, "--board", "reports", "--repo", REPO, "--fingerprint", `access-control:${A}`, "--decision", "filed", "--log", "LOG-7", "--by", "Sam Rivera"], { home });
+    assert.equal(d.code, 0, d.stderr);
+    const triage = JSON.parse(readFileSync(join(dirname(dirname(dir)), "triage.json"), "utf8"));
+    assert.equal(triage.decisions[0].log, "LOG-7");
+  });
+});
+
 describe("a later, narrower run never marks a finding gone", () => {
   test("run 1 confirms a finding; run 2 reads one kind and finds nothing; the finding is still seen", () => {
     const home = freshHome();
@@ -664,6 +685,41 @@ describe("full: every sign present, well formed and saying yes", () => {
     assert.deepEqual(out.missing_signs, ["whole-repo-kinds-examined"]);
     assert.match(readFileSync(join(dir, "summary.md"), "utf8"), /^Whole repo: secrets-and-config examined, dependencies not listed$/m);
   });
+
+  /**
+   * Round 2's signs that ownership now covers: each probe still keeps the run
+   * from being full, through the sign named here.
+   */
+  const FORMER_SIGNS = {
+    "lanes.json with an entry point left out (every-entry-point-in-a-lane)": [
+      (dir) => editLanes(dir, (r) => (r.lanes.find((l) => l.id === "agent-tools").entry_points = ["tool-export"])),
+      "every-entry-point-checked",
+    ],
+    "lanes.json without the dependencies lane (whole-repo-lanes-drawn)": [
+      (dir) => {
+        editLanes(dir, (r) => (r.lanes = r.lanes.filter((l) => l.id !== "dependencies")));
+        rmSync(join(dir, "work", "coverage", "dependencies.json"));
+      },
+      "whole-repo-kinds-examined",
+    ],
+    "a drawn lane with no coverage file (every-lane-wrote-coverage)": [(dir) => rmSync(join(dir, "work", "coverage", "agent-tools.json")), "every-entry-point-checked"],
+    "coverage from a lane not drawn (no-undrawn-lanes)": [
+      (dir) => {
+        put(dir, "coverage/agent-tools.json", { lane: "agent-tools", entry_points: [] });
+        put(dir, "coverage/billing-hooks.json", laneCoverage("billing-hooks", Object.fromEntries(ENTRY_POINTS.map((e) => [e, allKinds()]))));
+      },
+      "every-entry-point-checked",
+    ],
+  };
+  for (const [what, [breakIt, sign]] of Object.entries(FORMER_SIGNS)) {
+    test(`not full: ${what}`, () => {
+      const { dir } = fullRun();
+      breakIt(dir);
+      const out = ok(joinStd(dir));
+      assert.equal(out.full, false);
+      assert.deepEqual(out.missing_signs, [sign]);
+    });
+  }
 
   test("a stale scope: the map gained an entry point after the scope was written", () => {
     const { dir, app } = fullRun();
