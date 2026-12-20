@@ -273,22 +273,16 @@ describe("draft next: where a resumed session goes on", () => {
     return path;
   };
 
-  test("an audit resumed after its finders finished goes to the merge, not back to the start", () => {
-    const path = save(auditDraft("finders"), "audit-finders-done");
+  test("an audit resumed while its run is going on: next=audit, and the run folder to ask status", () => {
+    const path = save(auditDraft("running"), "audit-running");
     const r = run(DRAFT, ["next", path]);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /^next=merge$/m);
+    assert.match(r.stdout, /^next=audit$/m);
+    assert.doesNotMatch(r.stdout, /^lanes=|^batches=/m);
     const j = JSON.parse(run(DRAFT, ["next", path, "--json"]).stdout);
-    assert.equal(j.next, "merge");
+    assert.equal(j.next, "audit");
     assert.equal(j.mode, "security");
     assert.match(j.run, /\/\.logbook\/security\/.*\/runs\//);
-  });
-
-  test("with a finder still out, only that lane runs again", () => {
-    const path = save(auditDraft("finders", { lanesDone: false }), "audit-finder-out");
-    const j = JSON.parse(run(DRAFT, ["next", path, "--json"]).stdout);
-    assert.deepEqual([j.next, j.lanes], ["finders", ["session-routes"]]);
-    assert.match(run(DRAFT, ["next", path]).stdout, /^lanes=session-routes$/m);
   });
 
   test("a triage resumed after a closer look names the closer-look runs, for triage --also", () => {

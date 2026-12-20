@@ -743,7 +743,7 @@ describe("an audit-led mode: security", () => {
     assert.ok(MODES_BUILT.includes("security"));
     assert.ok(!MODES_PLANNED.includes("security"));
     assert.deepEqual(MODES_AUDIT, ["security"]);
-    assert.deepEqual(AUDIT_STAGES, ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"]);
+    assert.deepEqual(AUDIT_STAGES, ["running", "stored"]);
   });
 
   test("an audit draft at every stage is clean", () => {
@@ -784,29 +784,26 @@ describe("an audit-led mode: security", () => {
     const d = auditDraft("stored");
     d.audit.notes = "A member can read another team's reports";
     assert.deepEqual(keys(run(d).errors), ["findings-in-draft audit.notes"]);
-    const lane = auditDraft("finders");
-    lane.audit.lanes[0].title = "reports-api lets any member export";
-    lane.audit.batches = [{ id: "batch-1", done: false, findings: ["reports-api/x"] }];
-    assert.deepEqual(keys(run(lane).errors).sort(), ["findings-in-draft audit.batches[0].findings", "findings-in-draft audit.lanes[0].title"]);
-    const cov = auditDraft("written");
-    cov.audit.coverage.partly = ["reports-api"];
-    assert.deepEqual(keys(run(cov).errors), ["findings-in-draft audit.coverage.partly"]);
+    for (const old of ["lanes", "batches", "coverage", "commit", "started_at"]) {
+      const e = auditDraft("running");
+      e.audit[old] = old === "coverage" ? { checked: 4, total: 6 } : [];
+      assert.deepEqual(keys(run(e).errors), [`findings-in-draft audit.${old}`], `${old} is the ledger's now`);
+    }
   });
 
-  test("every value has a strict form, so no sentence fits in one: lane and batch ids, the server, the start time", () => {
+  test("every value has a strict form, so no sentence fits in one: the server, the board, the stage", () => {
     const sentence = "A member can read another team's reports";
-    const d = auditDraft("second-readers");
-    d.audit.lanes[0].id = sentence;
-    d.audit.batches[0].id = "Batch One";
+    const d = auditDraft("running");
     d.audit.server = sentence;
-    d.audit.started_at = sentence;
-    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value audit.batches[0].id", "invalid-value audit.lanes[0].id", "invalid-value audit.server", "invalid-value audit.started_at"]);
+    d.audit.board = "Reports Board";
+    d.audit.stage = "finders";
+    assert.deepEqual(keys(run(d).errors).sort(), ["invalid-value audit.board", "invalid-value audit.server", "invalid-value audit.stage"]);
     for (const server of ["https://www.example.test/api/mcp", "https://user:pw@www.example.test", "ftp://www.example.test", "https://www.example.test?k=1"]) {
-      const e = auditDraft("scope");
+      const e = auditDraft("running");
       e.audit.server = server;
       assert.deepEqual(keys(run(e).errors), ["invalid-value audit.server"], server);
     }
-    const ok = auditDraft("scope");
+    const ok = auditDraft("running");
     ok.audit.server = "http://localhost:3000";
     assert.deepEqual(run(ok).errors, []);
   });
@@ -822,34 +819,8 @@ describe("an audit-led mode: security", () => {
     assert.deepEqual(keys(run(d).errors), ["invalid-value audit.closer_runs"]);
   });
 
-  test("its shape: stage, lanes, batches, coverage, board, commit", () => {
-    const d = auditDraft("written");
-    d.audit.stage = "lanes";
-    d.audit.lanes = [{ id: "", done: "yes" }];
-    d.audit.coverage = { checked: 7, total: 6 };
-    d.audit.board = "Reports Board";
-    d.audit.commit = "not-a-sha";
-    assert.deepEqual(keys(run(d).errors).sort(), [
-      "invalid-value audit.board",
-      "invalid-value audit.commit",
-      "invalid-value audit.coverage",
-      "invalid-value audit.lanes[0].done",
-      "invalid-value audit.lanes[0].id",
-      "invalid-value audit.stage",
-    ]);
-  });
-
-  test("the merge waits for every finder, and the join for every second reader", () => {
-    assert.deepEqual(keys(run(auditDraft("merged", { lanesDone: false })).errors), ["incomplete audit.lanes"]);
-    assert.deepEqual(keys(run(auditDraft("written", { batchesDone: false })).errors), ["incomplete audit.batches"]);
-    assert.deepEqual(run(auditDraft("finders", { lanesDone: false })).errors, []);
-    const none = auditDraft("finders");
-    none.audit.lanes = [];
-    assert.deepEqual(keys(run(none).errors), ["incomplete audit.lanes"]);
-  });
-
   test("triage, the plan and filing come only after the run is in the store", () => {
-    const d = auditDraft("written");
+    const d = auditDraft("running");
     d.status = "asking";
     assert.deepEqual(keys(run(d).errors), ["incomplete audit.stage"]);
     const none = auditDraft("stored");
@@ -923,25 +894,12 @@ describe("resumePoint: where a session goes on", () => {
     assert.equal(next({ ...d, status: "filed" }), "done");
   });
 
-  test("an audit goes on from the stage it reached, not from the start", () => {
-    assert.equal(next(auditDraft("scope")), "doors");
-    assert.equal(next(auditDraft("doors")), "finders");
-    assert.equal(next(auditDraft("merged")), "second-readers");
-    assert.equal(next(auditDraft("written")), "store");
+  test("an audit still running goes on with its run (next audit: its status names the step); a stored one with its findings", () => {
+    assert.equal(next(auditDraft("running")), "audit");
     assert.equal(next(auditDraft("stored")), "findings");
     const reading = auditDraft();
     delete reading.audit;
     assert.equal(next(reading), "reading");
-  });
-
-  test("after the finders finished, the merge; with a finder still out, only that lane", () => {
-    assert.equal(next(auditDraft("finders")), "merge");
-    const r = resumePoint(auditDraft("finders", { lanesDone: false }));
-    assert.equal(r.next, "finders");
-    assert.deepEqual(r.lanes, ["session-routes"]);
-    const b = resumePoint(auditDraft("second-readers", { batchesDone: false }));
-    assert.deepEqual([b.next, b.batches], ["second-readers", ["batch-1"]]);
-    assert.equal(next(auditDraft("second-readers")), "join");
   });
 
   test("triage, then the plan and filing as for any mode", () => {
@@ -949,7 +907,7 @@ describe("resumePoint: where a session goes on", () => {
     assert.equal(next({ ...d, status: "asking" }), "triage");
     assert.equal(next({ ...d, status: "drafting" }), "plan");
     assert.equal(next(auditReadyDraft()), "filing");
-    assert.equal(resumePoint(auditDraft("finders")).run, AUDIT_RUN);
+    assert.equal(resumePoint(auditDraft("running")).run, AUDIT_RUN);
   });
 
   test("a resumed triage gets the closer-look runs back, to select its findings by", () => {

@@ -184,12 +184,10 @@ export function liveSource() {
 // invented board, never the repo.
 export const AUDIT_RUN = "/home/sam/.logbook/security/www.example.test/reports/runs/20261219T094000Z-logbook-audit-3f2a";
 
-// A security audit's draft at `stage` (status reading, steps 2 and 3): what
-// the run has done, and no finding in it. Lanes and batches are marked done
-// up to the stage.
-export function auditDraft(stage = "finders", { lanesDone = true, batchesDone = true } = {}) {
-  const order = ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"];
-  const past = (s) => order.indexOf(stage) >= order.indexOf(s);
+// A security audit's draft at `stage` (status reading, step 3): where its run
+// is, and no finding in it. The run's own ledger holds the rest.
+export function auditDraft(stage = "running") {
+  const past = () => stage === "stored";
   return {
     version: 1,
     mode: "security",
@@ -207,12 +205,12 @@ export function auditDraft(stage = "finders", { lanesDone = true, batchesDone = 
     questions: [],
     readiness: [
       { id: "scope", title: "What is audited", state: "code", evidence: "example-org/reports-app at 1a2b3c4; 6 entry points from the map" },
-      { id: "doors", title: "How callers are identified", state: past("doors") ? "code" : "open", evidence: past("doors") ? "doors.md, lib/session.ts:12" : "" },
+      { id: "doors", title: "How callers are identified", state: "code", evidence: "doors.md, lib/session.ts:12" },
       { id: "ownership", title: "Who owns what", state: "code", evidence: "team_id on every table, checked in lib/reports.ts:40" },
       { id: "open-on-purpose", title: "What is public by design", state: "code", evidence: "README.md:30 names the public share page" },
       { id: "what-matters-most", title: "What must not leak or be lost", state: "code", evidence: "reports-table, accounts-table" },
-      { id: "coverage", title: "What was examined", state: past("written") ? "code" : "open", evidence: past("written") ? "Checked 4 of 6 entry points" : "" },
-      { id: "second-reader", title: "Every finding was challenged", state: past("written") ? "code" : "open", evidence: past("written") ? "3 batches read" : "" },
+      { id: "coverage", title: "What was examined", state: past() ? "code" : "open", evidence: past() ? "Checked 4 of 6 entry points" : "" },
+      { id: "second-reader", title: "Every finding was challenged", state: past() ? "code" : "open", evidence: past() ? "3 batches read" : "" },
     ],
     assumptions: [],
     risks: [],
@@ -220,18 +218,7 @@ export function auditDraft(stage = "finders", { lanesDone = true, batchesDone = 
       run: AUDIT_RUN,
       server: "https://www.example.test",
       board: "reports",
-      commit: "1a2b3c4",
-      started_at: "2026-12-19T09:40:00Z",
       stage,
-      lanes: past("finders")
-        ? [
-            { id: "session-routes", done: lanesDone },
-            { id: "agent-tools", done: true },
-            { id: "secrets-and-config", done: true },
-          ]
-        : [],
-      batches: past("second-readers") ? [{ id: "batch-1", done: batchesDone }, { id: "batch-2", done: true }] : [],
-      coverage: past("written") ? { checked: 4, total: 6 } : null,
     },
     plan: null,
     filed: null,

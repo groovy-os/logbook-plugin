@@ -40,21 +40,18 @@ export const MODES_PLANNED = ["cleanup", "e2e", "frontend", "backend"];
 // Built modes whose file says `Shape: audit-led`: they run their own steps 3
 // and 4 (findings, then triage) and keep an `audit` record in the draft.
 export const MODES_AUDIT = ["security"];
-// How far an audit's run has got, in order: the scope saved in the run
-// folder, doors.md written, the finders sent out, their findings merged by
-// sink, the second readers sent out, the run's files joined, the run merged
-// into the findings store. A resumed session goes on from here.
-export const AUDIT_STAGES = ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"];
+// How far an audit's run has got: running (the run's own ledger, read with
+// security-run.mjs status, says where it stands), then stored (merged into the
+// findings store; triage reads it from there). A resumed session goes on from
+// here.
+export const AUDIT_STAGES = ["running", "stored"];
 // Keys that would put a finding's text into the draft. The draft points at the
 // run folder; the findings stay there.
 const FINDING_KEYS = ["findings", "verdicts", "merged"];
-// The audit record's keys, and its workers' and coverage's: a closed set, so
-// nothing else can be put in the draft (no title, no note, no finding text).
-// Findings, their text and the lanes' entry points stay in the run folder.
-export const AUDIT_KEYS = ["run", "server", "board", "commit", "started_at", "stage", "lanes", "batches", "coverage", "closer_runs"];
-const WORKER_KEYS = ["id", "done"];
-// A lane's or a batch's id: kebab-case, as security-run.mjs names their files.
-const WORKER_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// The audit record's keys: a closed set, so nothing else can be put in the
+// draft (no title, no note, no finding text). Everything else about the run,
+// its lanes, batches and coverage, is in the run's ledger.
+export const AUDIT_KEYS = ["run", "server", "board", "stage", "closer_runs"];
 
 /** A server origin: http(s), a host, maybe a port; no path, query or credentials. */
 function isOrigin(x) {
@@ -66,7 +63,6 @@ function isOrigin(x) {
     return false;
   }
 }
-const COVERAGE_KEYS = ["checked", "total"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -683,34 +679,7 @@ function checkAudit(a, v, err) {
   if (v.has(a, "run", "audit") && !isRunFolder(a.run)) v.bad("audit.run", "the run folder security-store.mjs new-run made: ~/.logbook/security/<server host>/<board>/runs/<run id>, as an absolute path");
   if (v.has(a, "server", "audit") && !isOrigin(a.server)) v.bad("audit.server", "the server's origin, https://host[:port], no path");
   if (v.has(a, "board", "audit") && !(isString(a.board) && BOARD_RE.test(a.board))) v.bad("audit.board", "the board's slug");
-  if (v.has(a, "commit", "audit") && a.commit !== null && !(isString(a.commit) && /^[0-9a-f]{4,64}$/.test(a.commit))) v.bad("audit.commit", "the commit read, as hex, or null");
-  if (v.has(a, "started_at", "audit") && !isTime(a.started_at)) v.bad("audit.started_at", "a UTC time like 2026-12-19T09:40:00Z");
-  const stage = v.has(a, "stage", "audit") && v.oneOf(a.stage, AUDIT_STAGES, "audit.stage") ? AUDIT_STAGES.indexOf(a.stage) : -1;
-  const past = (name) => stage >= AUDIT_STAGES.indexOf(name);
-  const workers = (key) => {
-    const k = `audit.${key}`;
-    if (!v.has(a, key, "audit") || !v.array(a[key], k)) return null;
-    a[key].forEach((w, i) => {
-      if (!v.object(w, `${k}[${i}]`)) return;
-      closed(w, WORKER_KEYS, `${k}[${i}]`);
-      if (v.has(w, "id", `${k}[${i}]`) && !(isString(w.id) && WORKER_ID_RE.test(w.id))) v.bad(`${k}[${i}].id`, "a lane's or batch's name, kebab-case (session-routes, batch-1)");
-      if (v.has(w, "done", `${k}[${i}]`)) v.boolean(w.done, `${k}[${i}].done`);
-    });
-    return a[key];
-  };
-  const lanes = workers("lanes");
-  const batches = workers("batches");
-  if (lanes && stage >= 0) {
-    if (past("finders") && lanes.length === 0) err("incomplete", "audit.lanes", "from the finders on, the audit lists its lanes");
-    else if (past("merged") && lanes.some((l) => isObject(l) && l.done !== true)) err("incomplete", "audit.lanes", "the merge waits for every finder: a lane is not done");
-  }
-  if (batches && stage >= 0 && past("written") && batches.some((b) => isObject(b) && b.done !== true)) err("incomplete", "audit.batches", "the join waits for every second reader: a batch is not done");
-  if (v.has(a, "coverage", "audit") && a.coverage !== null) {
-    const c = a.coverage;
-    const n = (x) => Number.isInteger(x) && x >= 0;
-    if (isObject(c)) closed(c, COVERAGE_KEYS, "audit.coverage");
-    if (!isObject(c) || !n(c.checked) || !n(c.total) || c.checked > c.total) v.bad("audit.coverage", "{ checked, total }: whole numbers, checked at most total; or null");
-  }
+  if (v.has(a, "stage", "audit")) v.oneOf(a.stage, AUDIT_STAGES, "audit.stage");
   // closer_runs: the Look closer runs made in this session, by run id, so a
   // resumed triage selects their findings too (security-run.mjs triage --also).
   if ("closer_runs" in a && v.array(a.closer_runs, "audit.closer_runs")) {
@@ -725,12 +694,11 @@ function checkAudit(a, v, err) {
 
 /**
  * Where a saved session goes on. Interview-led drafts follow their status (the
- * resume table in SKILL.md); an audit-led draft at `reading` goes on from the
- * stage its run reached, so a session resumed after the finders finished goes
- * to the merge, not back to the start. Returns { status, mode, next, run?,
- * lanes?, batches? }: `next` is one of understanding, reading, doors, finders,
- * merge, second-readers, join, store, findings, questions, triage, plan,
- * filing, done; `lanes` and `batches` name the workers still to run.
+ * resume table in SKILL.md); an audit-led draft at `reading` goes on with its
+ * run (next `audit`: security-run.mjs status names the step) until the run is
+ * stored. Returns { status, mode, next, run?, closer_runs? }: `next` is one of
+ * understanding, reading, audit, findings, questions, triage, plan, filing,
+ * done.
  */
 export function resumePoint(d) {
   const out = { status: d.status, mode: d.mode ?? null };
@@ -740,27 +708,12 @@ export function resumePoint(d) {
     out.run = a.run;
     out.closer_runs = Array.isArray(a.closer_runs) ? a.closer_runs.filter((id) => isString(id)) : [];
   }
-  const pending = (list) => (Array.isArray(list) ? list.filter((w) => isObject(w) && w.done !== true).map((w) => w.id) : []);
   switch (d.status) {
     case "understanding":
       return { ...out, next: "understanding" };
-    case "reading": {
+    case "reading":
       if (!a) return { ...out, next: "reading" };
-      if (a.stage === "scope") return { ...out, next: "doors" };
-      if (a.stage === "doors") return { ...out, next: "finders" };
-      if (a.stage === "finders") {
-        const lanes = pending(a.lanes);
-        return lanes.length ? { ...out, next: "finders", lanes } : { ...out, next: "merge" };
-      }
-      if (a.stage === "merged") return { ...out, next: "second-readers" };
-      if (a.stage === "second-readers") {
-        const batches = pending(a.batches);
-        return batches.length ? { ...out, next: "second-readers", batches } : { ...out, next: "join" };
-      }
-      if (a.stage === "written") return { ...out, next: "store" };
-      if (a.stage === "stored") return { ...out, next: "findings" };
-      return { ...out, next: "reading" };
-    }
+      return { ...out, next: a.stage === "stored" ? "findings" : "audit" };
     case "asking":
       return { ...out, next: auditLed ? "triage" : "questions" };
     case "drafting":
