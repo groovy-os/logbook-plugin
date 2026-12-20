@@ -82,6 +82,51 @@ describe("dir and new-run", () => {
     for (const d of [dir, dirname(dir), storeOf(home), dirname(storeOf(home)), join(home, ".logbook", "security")]) assert.equal(mode(d), 0o700, d);
     assert.equal(cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "Bad Source"]).code, 3);
   });
+
+  test("new-run --id makes the folder an importer named, and the same id again gives the same folder", () => {
+    const home = freshHome();
+    const args = ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner", "--id", "20261219T101500Z-example-scanner-0a1b2c3d"];
+    const first = cli(home, args);
+    assert.equal(first.code, 0, first.stderr);
+    assert.equal(first.stdout.trim(), join(storeOf(home), "runs", "20261219T101500Z-example-scanner-0a1b2c3d"));
+    assert.equal(mode(first.stdout.trim()), 0o700);
+    const again = cli(home, args);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(again.stdout.trim(), first.stdout.trim());
+    for (const bad of ["../up", "-x", ".hidden", "a b", "x".repeat(101)])
+      assert.equal(cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner", "--id", bad]).code, 3, bad);
+  });
+
+  test("new-run --id refuses an id findings.json already lists, and says which report it was", () => {
+    const home = freshHome();
+    const id = "example-scanner-scan-0001-a1b2c3";
+    const args = ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner", "--id", id, "--json"];
+    const made = cli(home, args);
+    assert.equal(made.code, 0, made.stderr);
+    const { run: dir, merged } = JSON.parse(made.stdout);
+    assert.equal(merged, false);
+    const report = "ab".repeat(32);
+    writeFileSync(join(dir, "run.json"), text({ ...run({ id, source: "example-scanner" }), report_sha256: report }));
+    writeFileSync(join(dir, "findings.jsonl"), jsonl([finding()]));
+    assert.equal(cli(home, ["merge", dir]).code, 0);
+    assert.equal(kept(home).runs[0].report_sha256, report, "the run's record keeps the report's digest");
+    const before = readFileSync(join(dir, "run.json"), "utf8");
+    const again = cli(home, args);
+    assert.equal(again.code, 1);
+    assert.deepEqual(JSON.parse(again.stdout), { merged: true, id, report_sha256: report });
+    assert.match(again.stderr, /already merged.*never reused/);
+    assert.equal(readFileSync(join(dir, "run.json"), "utf8"), before, "the merged run's files are left as they were");
+    assert.equal(cli(home, args.slice(0, -1)).code, 1, "without --json too");
+    assert.deepEqual(readdirSync(storeOf(home)).sort(), ["findings.json", "runs"], "no lock left behind");
+  });
+
+  test("a report_sha256 that is not 64 hex digits is refused", () => {
+    const home = freshHome();
+    const dir = writeRun(home, { ...run({ id: "r1" }), report_sha256: "not-hex" }, [finding()]);
+    const r = cli(home, ["merge", dir]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /report_sha256/);
+  });
 });
 
 describe("merge", () => {
