@@ -6,17 +6,18 @@
 //   node security-import.mjs --sarif <file> --server <origin> --board <slug>
 //       [--repo <owner/name>] [--repo-dir <path>] [--home <dir>] [--json]
 //
-// It never writes findings.json. It reads the kept list (to give a finding the
-// fingerprint of one already listed at the same sink), asks security-store.mjs
-// for a run folder named after the report, writes run.json and findings.jsonl
-// there, and calls the store's merge. A report already imported is recognised
-// by its run id, which is a digest of the report, and changes nothing.
+// It never reads or writes findings.json. A finding's fingerprint comes from
+// the report alone (<kind>:<sink>). It asks security-store.mjs for a run folder
+// named after the report (new-run --id: the scanner's own scan id, else a
+// digest of the report), writes run.json and findings.jsonl there whole, and
+// calls the store's merge. When the store says that run is already merged, the
+// report's digest decides: the same report changes nothing; a changed one is
+// refused.
 //
-// The repo is --repo-dir, else the git working tree holding the report (for a
-// Claude Security folder, the folder it sits in), else the current folder. Its
-// name is --repo, else owner/name from its origin remote, else (SARIF) the
-// log's repositoryUri, else the folder's name. Its `.logbook/map/`, when there
-// is one, names each finding's node.
+// The repo is --repo-dir, else the git working tree holding the report, else
+// the folder the report sits in. Its name is --repo, else owner/name from its
+// origin remote, else (SARIF) the log's repositoryUri, else the folder's
+// name. Its `.logbook/map/`, when there is one, names each finding's node.
 //
 // Exit codes: 0 done (a report imported before is "already imported"), 1
 // refused (a report that is not one, an invalid file, a merge the store
@@ -25,24 +26,11 @@
 // ../references/security-findings.md, "Importing another scanner's results".
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  CONFIDENCES,
-  KEPT_FILE,
-  REPO_RE,
-  RUN_FILES,
-  SEVERITIES,
-  SOURCE_RE,
-  VERSION,
-  checkKept,
-  fingerprintOf,
-  isRepoPath,
-  newRunId,
-  parseFingerprint,
-} from "./security-rules.mjs";
+import { CONFIDENCES, REPO_RE, RUN_FILES, RUN_ID_RE, SEVERITIES, SOURCE_RE, VERSION, digestOf, fingerprintOf, isRepoPath } from "./security-rules.mjs";
+import { writeWhole } from "./security-store.mjs";
 import { MAP_ROOT, matchGlob, selectMapFiles } from "../../map/scripts/map-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -202,8 +190,6 @@ export function utc(v) {
   return new Date(t).toISOString().replace(/\.000Z$/, "Z");
 }
 
-const sha256 = (...parts) => createHash("sha256").update(parts.join("\0"), "utf8").digest("hex");
-
 // ---------------------------------------------------------------------------
 // Claude Security
 
@@ -261,21 +247,13 @@ export function claudeSecurityReport({ jsonl, stamp, stampName }) {
   const dirty = typeof rev.dirty === "boolean" ? rev.dirty : commit ? /-dirty\.json$/.test(stampName) : null;
   const prefix = typeof s.scan_prefix === "string" ? s.scan_prefix : "";
   const scope = Array.isArray(s.scope) ? s.scope : [];
-  const shape = s.run_shape && typeof s.run_shape === "object" ? s.run_shape : {};
   const verified = !s.verification || s.verification.status !== "unverified";
-  // Full only when it read every part of the repo: a whole-codebase scan, at
-  // the top, with nothing skipped or cut short. Anything less only adds.
-  const full =
-    s.mode === "scan.full" &&
-    prefix === "" &&
-    scope.length === 0 &&
-    verified &&
-    !(Array.isArray(shape.skipped_components) && shape.skipped_components.length) &&
-    !(shape.research_coverage && shape.research_coverage.capped);
   const state = verified ? "confirmed" : "suspected";
 
   const warnings = [];
   const rows = [];
+  const records = [];
+  let left = 0;
   jsonl.split("\n").forEach((line, i) => {
     if (line.trim() === "") return;
     let r;
@@ -284,14 +262,19 @@ export function claudeSecurityReport({ jsonl, stamp, stampName }) {
     } catch (e) {
       throw new Refused(`${RESULTS_FILE} line ${i + 1}: invalid JSON (${e.message}). Nothing imported.`);
     }
+    records.push(r);
     const where = `${RESULTS_FILE} line ${i + 1}`;
-    if (r === null || typeof r !== "object" || typeof r.id !== "string" || r.id.trim() === "") return warnings.push(`${where}: no id; skipped`);
+    const skip = (why) => {
+      left++;
+      warnings.push(`${where}${r && typeof r.id === "string" ? ` (${r.id})` : ""}: ${why}; left out`);
+    };
+    if (r === null || typeof r !== "object" || typeof r.id !== "string" || r.id.trim() === "") return skip("no id");
     const raw = typeof r.file === "string" ? unpercent(r.file) : null;
     const file = raw === null ? null : posix.normalize(prefix + raw);
     const path = storePath(file);
-    if (!path) return warnings.push(`${where} (${r.id}): no file inside the repo; skipped`);
+    if (!path) return skip("no file inside the repo");
     const severity = LOWER(r.severity);
-    if (!SEVERITIES.includes(severity)) return warnings.push(`${where} (${r.id}): severity ${JSON.stringify(r.severity)} is not one the store knows; skipped`);
+    if (!SEVERITIES.includes(severity)) return skip(`severity ${JSON.stringify(r.severity)} is not one the store knows`);
     const confidence = CONFIDENCES.includes(LOWER(r.confidence)) ? LOWER(r.confidence) : null;
     const cwe = cweName(r.cwe_id);
     const others = (Array.isArray(r.other_cwe_ids) ? r.other_cwe_ids : []).map(cweName).filter(Boolean);
@@ -340,22 +323,52 @@ export function claudeSecurityReport({ jsonl, stamp, stampName }) {
       also,
     });
   });
+  const why = notFull(s);
+  if (left) warnings.push(`${left} row(s) left out, so the run is not counted as full: a full run would mark their earlier entries no longer seen`);
+  // The report's digest leaves out when it was rendered: the same findings
+  // rendered again are the same report.
+  const { generated_at: _g, duration_s: _d, ...stampContent } = s;
   return {
     source: CLAUDE_SECURITY,
+    identity: typeof s.scan_id === "string" ? s.scan_id : null,
     scan: {
       commit,
       dirty,
       started_at: started,
       ended_at: ended,
-      full,
+      full: why === null && left === 0,
       paths: scope.map(storePath).filter(Boolean),
       note: `Claude Security ${typeof s.plugin_version === "string" ? s.plugin_version + " " : ""}${s.mode}${verified ? "" : ", unverified"}${prefix ? `, under ${prefix}` : ""}, imported`,
       scanner_version: typeof s.plugin_version === "string" ? s.plugin_version : null,
     },
     rows,
     warnings,
-    digest: sha256(jsonl, stamp),
+    digest: digestOf({ findings: records, stamp: stampContent }),
   };
+}
+
+/**
+ * Why a Claude Security stamp is not a full scan, or null when it is: a
+ * verified `scan.full` of the whole repo, and nothing in its run_shape says
+ * part of it went unread. Every sign must be there and clean; one missing
+ * counts against it.
+ */
+export function notFull(s) {
+  const shape = s.run_shape && typeof s.run_shape === "object" ? s.run_shape : null;
+  const cov = shape && shape.research_coverage && typeof shape.research_coverage === "object" ? shape.research_coverage : null;
+  if (s.mode !== "scan.full") return `mode ${s.mode}`;
+  if (s.verification?.status !== "verified") return "not verified";
+  if ((s.scan_prefix ?? "") !== "" || (Array.isArray(s.scope) && s.scope.length)) return "a scan of part of the repo";
+  if (!shape) return "no run_shape";
+  if (!Array.isArray(shape.skipped_components) || shape.skipped_components.length) return "skipped components";
+  if (shape.completeness_check_outcome !== "checked") return `completeness check ${shape.completeness_check_outcome ?? "missing"}`;
+  if (!Array.isArray(shape.unaccounted_top_level_dirs) || shape.unaccounted_top_level_dirs.length) return "top-level folders unaccounted for";
+  if (shape.inventory_fallback !== null && shape.inventory_fallback !== undefined) return "an inventory fallback";
+  if (!cov) return "no research coverage";
+  if (cov.not_reached !== 0 || cov.unaccounted !== 0) return "files not reached or in no account";
+  // A cut list's counts cannot show that every file was read.
+  if (cov.capped !== false) return "a coverage list cut short";
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +444,39 @@ function sarifPath(loc, run, repoDir) {
   return { file, path: storePath(file) };
 }
 
+/**
+ * The rule a result names, as SARIF 2.1.0 looks it up (§3.27.6-7, §3.52): the
+ * tool component `result.rule.toolComponent` names (by index into
+ * tool.extensions, guid or name; the driver when absent), then the index
+ * (`rule.index`, else `ruleIndex`) into that component's rules. A rule found
+ * there whose id is not the result's ruleId is not taken: the id is then
+ * looked up in that component, then in the driver and every extension.
+ */
+export function ruleOf(res, run) {
+  const driver = run?.tool?.driver ?? {};
+  const extensions = Array.isArray(run?.tool?.extensions) ? run.tool.extensions : [];
+  const ref = res.rule && typeof res.rule === "object" ? res.rule : {};
+  const tc = ref.toolComponent && typeof ref.toolComponent === "object" ? ref.toolComponent : null;
+  let component = driver;
+  if (tc) {
+    component =
+      (Number.isInteger(tc.index) ? extensions[tc.index] : null) ??
+      [driver, ...extensions].find((c) => (typeof tc.guid === "string" && c.guid === tc.guid) || (typeof tc.name === "string" && c.name === tc.name)) ??
+      null;
+  }
+  const id = typeof res.ruleId === "string" ? res.ruleId : typeof ref.id === "string" ? ref.id : null;
+  const rulesOf = (c) => (c && Array.isArray(c.rules) ? c.rules : []);
+  const index = Number.isInteger(ref.index) ? ref.index : Number.isInteger(res.ruleIndex) ? res.ruleIndex : null;
+  const byIndex = index !== null ? rulesOf(component)[index] : null;
+  if (byIndex && (id === null || byIndex.id === id)) return byIndex;
+  if (id === null) return null;
+  for (const c of [component, driver, ...extensions]) {
+    const hit = rulesOf(c).find((r) => r && r.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** A result's function or symbol: its first logical location's qualified name, or name. */
 function sarifSymbol(loc, run) {
   for (const l of loc?.logicalLocations ?? []) {
@@ -439,15 +485,6 @@ function sarifSymbol(loc, run) {
     if (typeof name === "string" && name.trim() !== "") return name;
   }
   return "";
-}
-
-/** The SARIF log's repo, owner/name, from versionControlProvenance; null when it names none. */
-export function sarifRepo(log) {
-  for (const run of log?.runs ?? []) for (const v of run.versionControlProvenance ?? []) {
-    const r = repoFromRemote(v.repositoryUri);
-    if (r) return r;
-  }
-  return null;
 }
 
 /**
@@ -470,8 +507,6 @@ export function sarifReports(text, { repoDir, mtime }) {
   return log.runs.map((run, ri) => {
     const driver = run?.tool?.driver ?? {};
     const source = sourceOf(driver.name);
-    const rules = Array.isArray(driver.rules) ? driver.rules : [];
-    const byId = new Map(rules.filter((r) => r && typeof r.id === "string").map((r) => [r.id, r]));
     const inv = (run.invocations ?? [])[0] ?? {};
     const ended = utc(inv.endTimeUtc) || utc(inv.startTimeUtc) || utc(mtime);
     const started = utc(inv.startTimeUtc) || ended;
@@ -485,7 +520,7 @@ export function sarifReports(text, { repoDir, mtime }) {
       if (res.kind !== undefined && res.kind !== "fail" && res.kind !== "open" && res.kind !== "review") return skipped.notFailure++;
       if ((res.suppressions ?? []).some((s) => s && (s.status === undefined || s.status === "accepted"))) return skipped.suppressed++;
       if (res.baselineState === "absent") return skipped.absent++;
-      const rule = (Number.isInteger(res.ruleIndex) ? rules[res.ruleIndex] : null) ?? byId.get(res.ruleId ?? res.rule?.id) ?? {};
+      const rule = ruleOf(res, run) ?? {};
       const ruleId = res.ruleId ?? res.rule?.id ?? rule.id ?? null;
       const loc = (res.locations ?? [])[0];
       const where = sarifPath(loc, run, repoDir);
@@ -527,8 +562,11 @@ export function sarifReports(text, { repoDir, mtime }) {
     if (skipped.absent) warnings.push(`${skipped.absent} result(s) of run ${ri} are absent from the baseline; left out`);
     if (skipped.noFile) warnings.push(`${skipped.noFile} result(s) of run ${ri} name no file inside the repo; left out`);
     if (!ended) throw new Refused(`run ${ri} of the SARIF file has no time and the file's own time is unreadable. Nothing imported.`);
+    const guid = run.automationDetails?.guid;
     return {
       source,
+      repo: (run.versionControlProvenance ?? []).map((v) => repoFromRemote(v.repositoryUri)).find(Boolean) ?? null,
+      identity: typeof guid === "string" && guid !== "" ? guid : null,
       scan: {
         commit,
         dirty: null,
@@ -541,7 +579,7 @@ export function sarifReports(text, { repoDir, mtime }) {
       },
       rows,
       warnings,
-      digest: sha256(JSON.stringify(run)),
+      digest: digestOf(run),
     };
   });
 }
@@ -552,42 +590,8 @@ export function sarifReports(text, { repoDir, mtime }) {
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 const CONFIDENCE_RANK = { high: 3, medium: 2, low: 1 };
 
-/** The kept list's entries of `repo` by sink: sink -> [{ fingerprint, kind, sources }]. */
-export function keptBySink(kept, repo) {
-  const out = new Map();
-  for (const e of kept?.findings ?? []) {
-    if (e.repo !== repo) continue;
-    const fp = parseFingerprint(e.fingerprint);
-    if (!fp) continue;
-    const sink = `${fp.path}#${fp.symbol}`;
-    if (!out.has(sink)) out.set(sink, []);
-    out.get(sink).push({ fingerprint: e.fingerprint, kind: fp.kind, sources: (e.sources ?? []).map((s) => s.source) });
-  }
-  return out;
-}
-
-/**
- * The fingerprint a row takes. One weakness reported by two scanners is one
- * entry, and two scanners name the same weakness by its sink, not its kind:
- * so when the kept list already holds this repo's sink, the row takes that
- * entry's fingerprint (and its kind). Of several, the one this source already
- * reported, then the one of the row's own kind, then the first by fingerprint:
- * the same choice every time the same report is read.
- */
-export function chooseFingerprint(row, bySink, source) {
-  const at = bySink.get(row.sink) ?? [];
-  const ranked = [...at].sort(
-    (a, b) =>
-      Number(b.sources.includes(source)) - Number(a.sources.includes(source)) ||
-      Number(b.kind === row.kind) - Number(a.kind === row.kind) ||
-      (a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0),
-  );
-  if (ranked[0]) return { fingerprint: ranked[0].fingerprint, kind: ranked[0].kind };
-  return { fingerprint: fingerprintOf(row.kind, row.sink), kind: row.kind };
-}
-
 /** A row as a findings.jsonl line, its places as evidence. */
-function lineOf(row, { fingerprint, kind }, node, commit, folded) {
+function lineOf(row, node, commit, folded) {
   const also = [...row.also, ...folded];
   const evidence = [
     { path: row.path, ...(row.line ? { line: row.line } : {}), shows: "where the scanner reports it" },
@@ -595,7 +599,7 @@ function lineOf(row, { fingerprint, kind }, node, commit, folded) {
   ];
   const out = {
     id: row.id,
-    kind,
+    kind: row.kind,
     title: row.title,
     node,
     sink: row.sink,
@@ -606,32 +610,45 @@ function lineOf(row, { fingerprint, kind }, node, commit, folded) {
     confidence: row.confidence,
     evidence,
     ...(also.length ? { also_at: also.map(({ id, path, line, title, cwe, severity, recommendation, scanner_id }) => ({ id, path, line, title, cwe, severity, recommendation, ...(scanner_id ? { scanner_id } : {}) })) } : {}),
-    ...(kind !== row.kind ? { scanner_kind: row.kind } : {}),
   };
   for (const [k, v] of Object.entries(row.carry)) if (v !== null && !(Array.isArray(v) && v.length === 0)) out[k] = v;
   out.commit = commit;
-  out.fingerprint = fingerprint;
+  out.fingerprint = fingerprintOf(row.kind, row.sink);
   return out;
 }
 
 /**
- * The run's run.json and findings for a report: one finding per row, each
- * with its fingerprint (an existing entry's at the same sink, else
- * kind:sink), its map node, and its places. Two rows that come out with one
- * fingerprint are folded into one line, the higher severity first, the
- * other kept as another place.
+ * A run's id: `<source>-<the report's own id>-<6 hex of the repo>`. The
+ * report's own id is the scanner's (Claude Security's scan_id, a SARIF run's
+ * automationDetails.guid), else 16 hex of the report's digest: never a time a
+ * file system gave, so a touched or copied report is the same run.
  */
-export function buildRun(report, { repo, kept, nodes = [] }) {
-  const bySink = keptBySink(kept, repo);
+export function runIdOf(report, repo) {
+  const own = typeof report.identity === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(report.identity) ? report.identity : null;
+  const part = own ?? (report.identity ? digestOf(report.identity) : report.digest).slice(0, 16);
+  const tag = digestOf(repo).slice(0, 6);
+  const room = 100 - part.length - tag.length - 2;
+  const id = `${report.source.slice(0, room).replace(/[.-]+$/, "")}-${part}-${tag}`;
+  return RUN_ID_RE.test(id) ? id : `import-${digestOf([report.source, part]).slice(0, 16)}-${tag}`;
+}
+
+/**
+ * The run's run.json and findings for a report, from the report alone: one
+ * finding per row, its fingerprint `<kind>:<sink>`, its map node and its
+ * places. Rows of one kind at one sink are one finding: folded into one line,
+ * the higher severity (then confidence) first, the others kept as places.
+ * Rows of different kinds never fold.
+ */
+export function buildRun(report, { repo, nodes = [] }) {
   const groups = new Map();
   for (const row of report.rows) {
-    const fp = chooseFingerprint(row, bySink, report.source);
-    if (!groups.has(fp.fingerprint)) groups.set(fp.fingerprint, { fp, rows: [] });
-    groups.get(fp.fingerprint).rows.push(row);
+    const fp = fingerprintOf(row.kind, row.sink);
+    if (!groups.has(fp)) groups.set(fp, []);
+    groups.get(fp).push(row);
   }
   const ids = new Set();
   const findings = [];
-  for (const { fp, rows } of groups.values()) {
+  for (const rows of groups.values()) {
     const [first, ...rest] = [...rows].sort(
       (a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0) || (CONFIDENCE_RANK[b.confidence] ?? 0) - (CONFIDENCE_RANK[a.confidence] ?? 0),
     );
@@ -639,13 +656,11 @@ export function buildRun(report, { repo, kept, nodes = [] }) {
     let id = first.id;
     for (let n = 2; ids.has(id); n++) id = `${first.id}~${n}`;
     ids.add(id);
-    const node = nodeFor(first.file ?? first.path, nodes);
-    findings.push(lineOf({ ...first, id }, fp, node, report.scan.commit, folded));
+    findings.push(lineOf({ ...first, id }, nodeFor(first.file ?? first.path, nodes), report.scan.commit, folded));
   }
-  const suffix = createHash("sha256").update(`${repo}\0${report.digest}`).digest("hex").slice(0, 8);
   const run = {
     version: VERSION,
-    id: newRunId(report.scan.ended_at, report.source, suffix),
+    id: runIdOf(report, repo),
     source: report.source,
     repo,
     commit: report.scan.commit,
@@ -654,6 +669,8 @@ export function buildRun(report, { repo, kept, nodes = [] }) {
     scope: { full: report.scan.full, ...(report.scan.paths.length ? { paths: report.scan.paths } : {}), note: report.scan.note },
     started_at: report.scan.started_at,
     ended_at: report.scan.ended_at,
+    ...(report.identity ? { scan_id: report.identity } : {}),
+    report_sha256: report.digest,
     ...(report.scan.scanner_version ? { scanner_version: report.scan.scanner_version } : {}),
   };
   return { run, findings };
@@ -699,14 +716,24 @@ function parseArgs(args) {
   return out;
 }
 
+/** Run the store's command line: { code, stdout, message }. */
+function storeCall(args, home) {
+  const r = spawnSync(process.execPath, [STORE, ...args, ...(home ? ["--home", home] : [])], { encoding: "utf8", env: process.env });
+  return { code: r.status, stdout: r.stdout, message: (r.stderr || "").trim().replace(/^security-store: /, "") || `security-store.mjs ${args[0]} failed` };
+}
 /** Run the store's command line. Returns its stdout; its refusal is ours. */
 function store(args, home) {
-  const r = spawnSync(process.execPath, [STORE, ...args, ...(home ? ["--home", home] : [])], { encoding: "utf8", env: process.env });
-  if (r.status === 0) return r.stdout;
-  const msg = (r.stderr || "").trim().replace(/^security-store: /, "");
-  if (r.status === 1) throw new Refused(msg);
-  throw new CannotRun(msg || `security-store.mjs ${args[0]} failed`);
+  const r = storeCall(args, home);
+  if (r.code === 0) return r.stdout;
+  throw r.code === 1 ? new Refused(r.message) : new CannotRun(r.message);
 }
+const parsed = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
 
 function main(argv) {
   const opts = parseArgs(argv);
@@ -718,9 +745,9 @@ function main(argv) {
 
   const input = resolve(opts.sarif ?? opts._[0]);
   if (!existsSync(input)) throw new CannotRun(`nothing at ${input}`);
-  // A Claude Security folder sits in the repo it scanned; a SARIF file may be anywhere.
+  // The folder the report sits in: a Claude Security folder sits in the repo it scanned.
   const near = dirname(input);
-  const repoDir = realpathSync(resolve(opts["repo-dir"] ?? git(near, ["rev-parse", "--show-toplevel"]) ?? (opts.sarif ? process.cwd() : near)));
+  const repoDir = realpathSync(resolve(opts["repo-dir"] ?? git(near, ["rev-parse", "--show-toplevel"]) ?? near));
 
   let reports;
   if (opts.sarif) {
@@ -731,33 +758,34 @@ function main(argv) {
   const repo =
     opts.repo ??
     repoFromRemote(git(repoDir, ["remote", "get-url", "origin"])) ??
-    (opts.sarif ? sarifRepo(JSON.parse(readFileSync(input, "utf8"))) : null) ??
+    (opts.sarif ? reports.map((r) => r.repo).find(Boolean) : null) ??
     basename(repoDir);
   if (!REPO_RE.test(repo)) throw new CannotRun(`cannot name the repo from ${repoDir}; pass --repo owner/name`);
 
   const nodes = readMapNodes(repoDir);
-  const storeFolder = store(["dir", "--server", opts.server, "--board", opts.board], home).trim();
   const results = [];
   for (const report of reports) {
     for (const w of report.warnings) process.stderr.write(`security-import: warning: ${w}\n`);
-    const keptPath = join(storeFolder, KEPT_FILE);
-    let kept = null;
-    if (existsSync(keptPath)) {
-      const k = checkKept(readFileSync(keptPath, "utf8"));
-      if (k.errors.length) throw new Refused(`${keptPath} cannot be read; nothing imported:\n  ${k.errors.join("\n  ")}`);
-      kept = k.kept;
-    }
-    const { run, findings } = buildRun(report, { repo, kept, nodes });
-    // The run id is a digest of the report: one merged before is this report again.
-    if (kept?.runs.some((r) => r.id === run.id)) {
+    const { run, findings } = buildRun(report, { repo, nodes });
+    // The store hands out the run's folder, or, under merge's lock, says the
+    // run is already merged and with which report.
+    const made = storeCall(["new-run", "--server", opts.server, "--board", opts.board, "--source", run.source, "--id", run.id, "--json"], home);
+    const answer = parsed(made.stdout);
+    if (made.code === 1 && answer?.merged === true) {
+      if (answer.report_sha256 !== run.report_sha256)
+        throw new Refused(
+          `${run.source}: the report changed since it was imported as run ${run.id} (the same scan, other findings). ` +
+            `A merged run is never rewritten; nothing imported.`,
+        );
       results.push({ run: run.id, source: run.source, findings: findings.length, imported: false });
       if (!opts.json) process.stdout.write(`${run.source}: already imported as run ${run.id}; nothing changed\n`);
       continue;
     }
-    const dir = store(["new-run", "--server", opts.server, "--board", opts.board, "--source", run.source, "--id", run.id], home).trim();
-    writeFileSync(join(dir, RUN_FILES.run), JSON.stringify(run, null, 2) + "\n", { mode: 0o600 });
-    writeFileSync(join(dir, RUN_FILES.findings), findings.map((f) => JSON.stringify(f)).join("\n") + (findings.length ? "\n" : ""), { mode: 0o600 });
-    const merged = JSON.parse(store(["merge", dir, "--json"], home));
+    if (made.code !== 0 || !answer?.run) throw made.code === 1 ? new Refused(made.message) : new CannotRun(made.message);
+    // Written whole, by a temporary file and a rename: a symlink left there is replaced, never followed.
+    writeWhole(join(answer.run, RUN_FILES.run), JSON.stringify(run, null, 2) + "\n");
+    writeWhole(join(answer.run, RUN_FILES.findings), findings.map((f) => JSON.stringify(f)).join("\n") + (findings.length ? "\n" : ""));
+    const merged = JSON.parse(store(["merge", answer.run, "--json"], home));
     results.push({ run: run.id, source: run.source, findings: findings.length, imported: true, ...merged });
     if (!opts.json)
       process.stdout.write(

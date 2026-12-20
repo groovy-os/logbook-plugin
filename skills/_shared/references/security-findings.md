@@ -57,15 +57,18 @@ Every example below is invented: the app, its paths, names and commits describe 
 
 ```
 node skills/_shared/scripts/security-store.mjs dir --server <origin> --board <slug>
-node skills/_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>]
+node skills/_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>] [--json]
 node skills/_shared/scripts/security-store.mjs merge <run folder> [--json]
 ```
 
 - `dir` prints the board's folder and writes nothing.
 - `new-run` makes `runs/<run id>/` (0700) and prints its path. The scanner writes the run's
   files there, then calls `merge`. `--id` names the run (an importer names it after its
-  report; the same id again gives the same folder); without it the id is the time, the
-  source and 4 hex.
+  report); without it the id is the time, the source and 4 hex. An `--id` that
+  `findings.json` already lists is refused (exit 1), under the merge's lock: a merged run's
+  folder is never handed out again. An id not yet merged (an import cut short) gives back
+  its folder. With `--json`, it prints `{"merged": false, "id", "run": <folder>}`, or, when
+  refused for that reason, `{"merged": true, "id", "report_sha256"}`.
 - `merge` checks every file of the run, then merges it into `findings.json`. A run already
   merged changes nothing. It refuses (exit 1, nothing written or changed) an invalid file, a
   file of a newer format, a run id already merged with another `run.json` or other findings,
@@ -123,6 +126,7 @@ never stops an older one from merging. Adding a kind is not a version change.
 | `scope.paths` | list of repo paths | no | What a partial run read (a pull request's changed files, say). |
 | `scope.note` | string | no | One line on the scope, for a person. |
 | `started_at`, `ended_at` | time | yes | `ended_at` orders runs; it is not before `started_at`. |
+| `report_sha256` | 64 hex | no | An importer's digest of the report it read (see "Importing another scanner's results"). Kept in the run's entry in `findings.json`. |
 
 **What "full" means.** `scope.full` is `true` only when the run covered every part of the
 repo **and** every kind. Only a full run can mark a finding no longer seen, so a run that
@@ -316,35 +320,64 @@ node skills/_shared/scripts/security-import.mjs --sarif <file> --server <origin>
     [--repo <owner/name>] [--repo-dir <path>] [--home <dir>] [--json]
 ```
 
-It never writes `findings.json`. It reads it (to match sinks, below), asks the store for a
-run folder with `new-run --id`, writes `run.json` and `findings.jsonl` there, and calls
+It never reads or writes `findings.json`. It asks the store for a run folder with
+`new-run --id --json`, writes `run.json` and `findings.jsonl` there whole (a temporary file,
+then a rename, so a symlink left in the folder is replaced, never followed), and calls
 `merge`. The repo is `--repo-dir`, else the git working tree holding the report, else the
-report's folder; it is named by `--repo`, else its origin remote, else (SARIF) the log's
-`versionControlProvenance`, else its folder name. Exit codes as the store's: 0 done (a report
-imported before is "already imported"), 1 refused, 3 could not run. Results it leaves out are
-warnings on stderr.
+folder the report sits in (for a SARIF file as for a report folder); it is named by `--repo`,
+else its origin remote, else (SARIF) the log's `versionControlProvenance`, else its folder
+name. Exit codes as the store's: 0 done (a report imported before is "already imported"), 1
+refused, 3 could not run. Results it leaves out are warnings on stderr.
 
 ### The run
 
-- **Its id is the report's.** `<ended_at>-<source>-<8 hex>`, the hex a digest of the repo and
-  the report's own bytes (for Claude Security, the JSONL and the REVISION stamp; for SARIF,
-  the SARIF run). Importing the same report again makes the same id; when that id is already
-  in `findings.json`, nothing is written and nothing changes.
+- **Its id is the report's own.** `<source>-<report id>-<6 hex>`: the report id is the
+  scanner's own (Claude Security's `scan_id`, a SARIF run's `automationDetails.guid`), else 16
+  hex of the report's digest; the 6 hex are a digest of the repo, so one report imported for
+  two repos is two runs. Never a time the file system gave: a report touched, copied or
+  downloaded again is the same run. `run.json` also carries `scan_id` (the scanner's id, when
+  there is one) and `report_sha256`, the report's digest.
+- **The report's digest** is the SHA-256 of its parsed content in canonical form (as for
+  `run_sha256`): for Claude Security, every JSONL record and the stamp without
+  `generated_at` and `duration_s` (the same findings rendered again are the same report); for
+  SARIF, the SARIF run.
+- **Importing a report again.** When the store says the run is already merged, the digests
+  decide: the same digest is "already imported", exit 0, and nothing is written; another
+  digest is refused (exit 1): the report changed since it was imported, and a merged run is
+  never rewritten.
 - **Claude Security.** `source` is `claude-security`. `commit` and `dirty` come from the
   stamp's `revision` (`dirty` is a key only importers write: whether the scanned tree had
   changes not in `commit`; null when unknown). `ended_at` is its `generated_at`,
-  `started_at` that less `duration_s`. `scope.full` is `true` only for a `scan.full` of the
-  whole repo (no `scope`, no `scan_prefix`) that skipped no component, was not cut short and
-  is verified; a change scan, or anything less, only adds. A stamp whose mode is not a scan
-  (an attack surface analysis, a triage) is refused, and so is a folder with no stamp (an
-  unfinished report). The JSONL's `file` is relative to the scan's root: the stamp's
-  `scan_prefix` is put in front of it.
+  `started_at` that less `duration_s`. A stamp whose mode is not a scan (an attack surface
+  analysis, a triage) is refused, and so is a folder with no stamp (an unfinished report).
+  The JSONL's `file` is relative to the scan's root: the stamp's `scan_prefix` is put in front
+  of it.
+- **When a Claude Security run is full.** `scope.full` is `true` only when every one of
+  these holds, and a sign that is missing counts against it:
+  - the stamp's `mode` is `scan.full` and its `verification.status` is `verified`;
+  - it scanned the whole repo: `scan_prefix` empty and `scope` empty;
+  - its `run_shape` skipped no component (`skipped_components` empty), its
+    `completeness_check_outcome` is `checked`, no top-level folder is unaccounted for
+    (`unaccounted_top_level_dirs` empty) and no `inventory_fallback` was used;
+  - its `research_coverage` names no file not reached and none in no account
+    (`not_reached` and `unaccounted` 0), and its `capped` is `false`. `capped` means the
+    researchers' list of files was cut short, not the scan; but a cut list's counts cannot show
+    that every file was read;
+  - the importer left out no row (an unknown severity, a file outside the repo, no id). A row
+    left out would otherwise be marked no longer seen; the warning says so.
+
+  Anything less only adds.
 - **SARIF.** One run per SARIF run (a log can hold several tools). `source` is the tool's
   `driver.name` in lower case with `-` for anything else (`ExampleLint Security` →
   `examplelint-security`; `sarif` when nothing is left). `commit` is the first
   `versionControlProvenance.revisionId`, `dirty` null. Times are the first invocation's
-  `startTimeUtc` and `endTimeUtc`, else the file's own time. `scope.full` is always `false`:
-  a SARIF log does not say what was not read.
+  `startTimeUtc` and `endTimeUtc`, else the file's own time (only the times: never the id).
+  `scope.full` is always `false`: a SARIF log does not say what was not read.
+- **A SARIF result's rule** is looked up as SARIF 2.1.0 says: in the tool component
+  `result.rule.toolComponent` names (by index into `tool.extensions`, by guid or by name; the
+  driver when it names none), at `rule.index`, else `ruleIndex`. A rule found there whose id
+  is not the result's `ruleId` is not taken: the id is looked up in that component, then in
+  the driver and every extension.
 
 ### A finding
 
@@ -388,21 +421,22 @@ warnings on stderr.
   line and the symbol stay. In every other text the importer carries, such a value is
   replaced by `[withheld]`.
 
-### The fingerprint: one weakness, one entry
+### The fingerprint: from the report alone
 
-Two scanners name the same weakness by where the fix goes, its sink, far more often than by
-the same kind. So a finding takes the fingerprint of the entry already in `findings.json`, for
-the same repo, whose fingerprint has the same sink, and that entry's kind with it (the kind
-its own CWE gave is kept as `scanner_kind`). The weakness is then one entry with two
-`sources`. With several entries at that sink, the choice is: the one this source reported
-before, then the one of the finding's own kind, then the first by fingerprint. With none, the
-fingerprint is `<kind>:<sink>`. When two findings of one report come out with the same
-fingerprint, they are folded into one line, the higher severity (then confidence) speaking,
-the other kept as another place.
+A finding's fingerprint is `<kind>:<sink>`, both from the report: the importer never looks at
+what is already listed to choose it, so the kept list is the same whatever order reports are
+imported in.
 
-This is stable across re-imports: a report already imported is recognised by its run id
-before any matching is done, and an entry this source reported is always chosen first, so a
-later import of a new report finds its earlier findings again.
+- **The same kind at the same sink** as an entry already listed is that entry: it gains the
+  run, and shows both sources. One weakness reported by two scanners, or by a scanner and the
+  audit, under the same kind, is one entry.
+- **Another kind at the same sink** is an entry of its own. Two different weaknesses in one
+  function are two entries; and the same weakness that two scanners label with two different
+  kinds appears as two entries at one sink. Showing the entries that share a sink together is
+  for the reader (the Security tab), not the importer.
+- **Within one report**, rows of the same kind at the same sink are one finding: folded into
+  one line, the higher severity (then confidence) speaking, the others kept as places in
+  `evidence` and `also_at`. Rows of different kinds never fold.
 
 ### Kind from CWE
 
@@ -515,7 +549,7 @@ fingerprint without a verdict:
 Each entry in `runs`, one per run merged, in time order (`ended_at` as an instant, then `id`):
 `id`, `source`, `repo`, `full` (the run's `scope.full`), `commit`, `depth`, `started_at`,
 `ended_at`, `findings` (how many lines the run had), and `run_sha256` and `findings_sha256`,
-the digests that catch a reused run id.
+the digests that catch a reused run id, and `report_sha256` when the run's `run.json` has one.
 
 **The digests.** `run_sha256` is the SHA-256, as 64 lower-case hex digits, of `run.json`'s
 parsed value in canonical form; `findings_sha256` is the same of the run's findings as one

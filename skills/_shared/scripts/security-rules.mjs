@@ -249,6 +249,7 @@ export function checkRun(text, { folder } = {}) {
   c.match(r, "repo", REPO_RE, "owner/name or name");
   if (r.commit !== null && r.commit !== undefined && !(isString(r.commit) && /^[0-9a-f]{4,64}$/.test(r.commit))) c.bad("commit", "must be a commit hash or null");
   if (r.depth !== null && r.depth !== undefined) c.oneOf(r, "depth", DEPTHS);
+  if (r.report_sha256 !== undefined && !(isString(r.report_sha256) && /^[0-9a-f]{64}$/.test(r.report_sha256))) c.bad("report_sha256", "must be 64 lower-case hex digits");
   if (!isObject(r.scope)) c.bad("scope", "must be an object with `full`");
   else {
     if (!isBool(r.scope.full)) c.bad("scope.full", "must be true or false");
@@ -460,6 +461,8 @@ function runRecord(run, findings) {
     findings: findings.length,
     run_sha256: digestOf(run),
     findings_sha256: digestOf(findings),
+    // An importer's digest of the report it read: how a changed report is told from the same one.
+    ...(run.report_sha256 !== undefined ? { report_sha256: run.report_sha256 } : {}),
   };
 }
 
