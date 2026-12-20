@@ -367,6 +367,27 @@ audit run reaches it only through `security-run.mjs store`, which writes the run
 again from its ledger first), and records your triage decisions through the store's `decide`
 command.
 
+**Bringing in a Claude Security report.** After a Claude Security scan, leave its
+`CLAUDE-SECURITY-<timestamp>/` folder where it wrote it, inside the repo, and run, from the
+plugin's folder:
+
+```sh
+node skills/_shared/scripts/security-import.mjs /path/to/repo/CLAUDE-SECURITY-<timestamp> \
+  --server https://www.logbk.dev --board <board slug>
+```
+
+Each finding joins the list as `confirmed`, under the source `claude-security`, with the
+report's commit. A weakness already listed at the same place (the same file and function)
+and of the same kind becomes one entry with two sources, not two; one of another kind at that
+place stays an entry of its own. Import the folder, not the `.sarif`
+inside it: the folder carries the verdicts and the places Claude Security folded together.
+Any other scanner's SARIF 2.1.0 file comes in the same way with `--sarif <file>`, as
+`suspected`, under the tool's name. Importing the same report again changes nothing; a report changed since it was imported is
+refused. The repo
+is named from its origin remote; pass `--repo owner/name` when it has none. How each
+scanner's states, severities and categories map is in the reference file, under "Importing
+another scanner's results".
+
 ---
 
 ## Configuration

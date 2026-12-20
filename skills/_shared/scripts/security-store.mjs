@@ -4,8 +4,11 @@
 //
 //   node security-store.mjs dir --server <origin> --board <slug>
 //       print the board's findings folder; writes nothing
-//   node security-store.mjs new-run --server <origin> --board <slug> --source <source>
-//       make a new run's folder (0700) and print its path
+//   node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>] [--json]
+//       make a new run's folder (0700) and print its path; --id names it (an
+//       importer's run is named after its report), else the time and 4 hex. An
+//       --id findings.json already lists is refused (exit 1; with --json,
+//       stdout says so and gives that run's report_sha256)
 //   node security-store.mjs merge <run folder> [--json]
 //       check the run's files and merge it into findings.json beside runs/
 //   node security-store.mjs decide --server <origin> --board <slug> --repo <owner/name>
@@ -55,6 +58,7 @@ import { fileURLToPath } from "node:url";
 import {
   KEPT_FILE,
   RUN_FILES,
+  RUN_ID_RE,
   SOURCE_RE,
   checkCoverage,
   checkKept,
@@ -77,7 +81,7 @@ import {
 
 const USAGE = `usage:
   node security-store.mjs dir --server <origin> --board <slug> [--home <dir>]
-  node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--home <dir>]
+  node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>] [--json] [--home <dir>]
   node security-store.mjs merge <run folder> [--json] [--home <dir>]
   node security-store.mjs decide --server <origin> --board <slug> --repo <owner/name> --fingerprint <fp>
       --decision open|filed|accepted|not-a-problem [--log <ref>] [--reason <text>] --by <name> [--at <time>] [--json] [--home <dir>]`;
@@ -327,19 +331,43 @@ function dir(args) {
 }
 
 function newRun(args) {
-  const opts = parseArgs(args, { bool: [], value: ["server", "board", "source", "home"] });
+  const opts = parseArgs(args, { bool: ["json"], value: ["server", "board", "source", "home", "id"] });
   if (opts._.length) throw new CannotRun(`unexpected argument ${JSON.stringify(opts._[0])}\n${USAGE}`);
   if (!SOURCE_RE.test(opts.source || "")) throw new CannotRun(`--source must be lower-case letters, digits, \`.\` or \`-\`\n${USAGE}`);
+  // An importer names its run after the report, so importing it again lands in the same run.
+  if (opts.id !== undefined && !RUN_ID_RE.test(opts.id)) throw new CannotRun(`--id must be letters, digits, \`.\`, \`_\` or \`-\`, at most 100\n${USAGE}`);
   const { home, store } = storeDir(opts);
-  const id = newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
+  const id = opts.id ?? newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
   const run = join(store, "runs", id);
   // Placed and checked where the folders would really go, before any is made,
   // by the same rule merge applies.
   const { security } = placeReal(home, run);
   refuseGitTree(run);
-  mkdirSync(run, { recursive: true, mode: DIR_MODE });
+  if (opts.id === undefined) mkdirSync(run, { recursive: true, mode: DIR_MODE });
+  else {
+    // A merged run's id is its own for good: refused here, under merge's lock,
+    // so its folder is never handed out again. A folder not yet merged (an
+    // import cut short) is handed back.
+    mkdirSync(store, { recursive: true, mode: DIR_MODE });
+    const unlock = takeLock(store);
+    try {
+      const keptText = readIf(join(store, KEPT_FILE));
+      if (keptText !== null) {
+        const k = checkKept(keptText);
+        if (k.errors.length) throw new Refused(`${join(store, KEPT_FILE)} cannot be read; nothing made:\n  ${k.errors.join("\n  ")}`);
+        const listed = k.kept.runs.find((r) => r.id === id);
+        if (listed) {
+          if (opts.json) process.stdout.write(JSON.stringify({ merged: true, id, report_sha256: listed.report_sha256 ?? null }) + "\n");
+          throw new Refused(`run ${id} is already merged into ${join(store, KEPT_FILE)}; a merged run's id is never reused. Nothing made.`);
+        }
+      }
+      mkdirSync(run, { recursive: true, mode: DIR_MODE });
+    } finally {
+      unlock();
+    }
+  }
   tightenChain(security, realpathSync(run));
-  process.stdout.write(`${run}\n`);
+  process.stdout.write(opts.json ? JSON.stringify({ merged: false, id, run }) + "\n" : `${run}\n`);
   return 0;
 }
 

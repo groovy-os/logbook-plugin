@@ -21,6 +21,9 @@ export const HIGH_RISK_MIN_COUNT = 12;
 export const KINDS = ["surface", "route", "module", "job", "table", "store", "data", "library", "service"];
 export const HOWS = ["calls", "reads", "writes", "reads-writes", "renders", "emits", "imports"];
 export const LEVELS = ["info", "watch", "high"];
+// What a risk is about. Optional: a risk without one is unsorted, and a kind
+// outside this list is info (viewers treat that risk as unsorted too).
+export const RISK_KINDS = ["security", "data", "failure", "performance", "upkeep"];
 // Kinds with their own overall limit; every other kind (an unknown one too)
 // counts toward TOP_LEVEL_MAX.
 export const LIBRARY_SERVICE_KINDS = ["library", "service"];
@@ -328,6 +331,9 @@ export function checkMap(input) {
           riskIds.add(r.id);
         }
         if (v.has(r, "level", k) && v.oneOf(r.level, LEVELS, `${k}.level`)) riskLevels.push(r.level);
+        if ("kind" in r && !(isString(r.kind) && RISK_KINDS.includes(r.kind))) {
+          info.push({ code: "unknown-risk-kind", file, node: id, key: `${k}.kind`, kind: r.kind, message: `risk ${i + 1}'s kind ${JSON.stringify(r.kind)} is not one of ${RISK_KINDS.join(", ")}; viewers treat it as unsorted` });
+        }
         if (v.has(r, "note", k)) v.nonEmptyString(r.note, `${k}.note`);
       });
     }

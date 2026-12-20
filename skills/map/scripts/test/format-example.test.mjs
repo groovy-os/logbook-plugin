@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkMap, checkStitch, exitCodeFor } from "../map-rules.mjs";
+import { checkMap, checkStitch, exitCodeFor, RISK_KINDS } from "../map-rules.mjs";
 
 const FORMAT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "references", "format.md");
 
@@ -15,7 +15,7 @@ const ORDER = {
   manifest: ["version", "title", "repo", "bands", "features", "ignore"],
   node: ["id", "title", "kind", "band", "parent", "feature", "contract", "shared", "repo", "order", "summary", "description", "paths", "uses", "risks"],
   edge: ["to", "how", "at", "contract", "note"],
-  risk: ["id", "level", "note"],
+  risk: ["id", "level", "kind", "note"],
   flow: ["id", "title", "actor", "steps"],
   step: ["meanwhile", "from", "to", "label", "carries"],
 };
@@ -67,6 +67,10 @@ test("the complete example in format.md is clean, with full coverage", () => {
   // the example shows every optional key at least once
   const all = blocks.map((b) => b.text).join("\n");
   for (const k of ['"features"', '"feature"', '"contract"', '"shared"', '"id": "', '"reads-writes"', '"note"', '"carries"']) assert.ok(all.includes(k), `example never shows ${k}`);
+  // every risk in the example says what it is about, and between them they show every kind
+  const risks = nodes.flatMap((n) => JSON.parse(n.text).risks);
+  assert.deepEqual(risks.filter((r) => !("kind" in r)).map((r) => r.id), [], "a risk in the example has no kind");
+  assert.deepEqual([...new Set(risks.map((r) => r.kind))].sort(), [...RISK_KINDS].sort(), "the example does not show every risk kind");
   // an area on every top-level node
   assert.deepEqual(result.areas, { topLevel: result.areas.topLevel, missing: 0 });
   // the prose quotes this number

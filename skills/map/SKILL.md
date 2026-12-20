@@ -419,6 +419,19 @@ The reader may be a founder, a designer or an operator. Write every `summary`,
   - Never generic ("could have bugs", "needs tests"). An empty `risks` is better than an
     invented one.
 
+  Give every risk you write a `kind`, after `level`: what it is about, so a viewer can sort
+  them (`references/format.md`, **Risks**, says each in full). Kind is separate from level:
+  grade the level by what would go wrong, then pick the kind by what it is about.
+  - `security`: someone could reach or change what they should not — data across tenants
+    or public, a missing permission check, a secret within reach, outside input trusted
+    unchecked. When someone could reach what they should not, it is `security` even if
+    another kind also fits.
+  - `data`: stored data lost, corrupted, duplicated, or out of step with its source.
+  - `failure`: an outage, or something that fails or stops silently.
+  - `performance`: slow or costly as use grows.
+  - `upkeep`: fragile to change — a shape others depend on, a hand-kept copy, a pinned
+    version, a file every change touches, a restriction.
+
 ### 9. Pick the flows (3 to 8)
 
 The walks a new person most needs, in roughly this order: signing in; the main thing the
@@ -469,7 +482,7 @@ the person comes back for a second action, an outside system calls in — mark t
    the repo's convention, e.g. `map: first map of <repo>` or
    `docs(map): first architecture map of <repo>`. Push or open a pull request only when the
    user asks.
-5. Report: bands; areas, in order, and which nodes you marked `shared`; node count (top-level and children); the flows; the high risks; coverage;
+5. Report: bands; areas, in order, and which nodes you marked `shared`; node count (top-level and children); the flows; the high risks; the security risks; coverage;
    what you chose to ignore and why; anything you were unsure of.
 
 ### Larger repos: readers fan out, one writer
@@ -531,6 +544,13 @@ THE MAP'S VOCABULARY
   outage, or a silent failure of something people rely on; watch (a bottleneck or
   fragile spot that could become one of those); info (a restriction worth knowing).
   Propose levels; the director decides them.
+- Risk kinds (what a risk is about; give one per risk): security (someone could reach or
+  change what they should not: data across tenants or public, a missing permission check,
+  a secret within reach, outside input trusted unchecked; this wins when it fits), data
+  (stored data lost, corrupted, duplicated or out of step with its source), failure (an
+  outage, or something that fails or stops silently), performance (slow or costly as use
+  grows), upkeep (fragile to change: a shape others depend on, a hand-kept copy, a pinned
+  version, a restriction). Propose kinds; the director decides them.
 
 PROPOSE NODES. A node is a part a new person would need to know exists. A child is a
 piece of one node that a change would target on its own; a child is always in its
@@ -573,7 +593,8 @@ that worker's report more widely.
 proposed risk to step 8's definitions: `high` only for data loss or cross-tenant
 exposure, lost money, an outage, or a silent failure people rely on; everything fragile
 but not there today is `watch`; restrictions are `info`. Expect to lower most proposed
-`high`s.
+`high`s. Decide each risk's `kind` the same way, by step 8's list: a worker that sees a
+missing permission check may call it a failure; it is `security`.
 
 ## `refresh`
 
@@ -626,9 +647,9 @@ diff, and ask:
 - a dependency added or removed → edges (a node that now both reads and writes a table
   turns its `reads` or `writes` edge into one `reads-writes`);
 - behaviour changed → `description` (and `summary` only if what the part is *for* changed);
-- a new contract, limit or bottleneck → a risk with a new `id`; a risk fixed → remove or
-  lower it (a reworded risk keeps its `id`; a removed one's `id` is not reused on that
-  node);
+- a new contract, limit or bottleneck → a risk with a new `id` and a `kind` (`init` step
+  8); a risk fixed → remove or lower it (a reworded risk keeps its `id`; a removed one's
+  `id` is not reused on that node);
 - a hop added or removed on a flow's path → that flow's steps, labels and `carries`;
 - a new outside service (new env name, new SDK), or a new outside client calling the
   routes → a `service` node; a new table or migration → a table node or child;
@@ -645,6 +666,12 @@ diff, and ask:
   where it belongs. Respace a band only when no gap is left, and only that band.
 - **Titles may change; ids do not.** Change an id only when the node now means something
   else — and then it is a new node and the old one is retired.
+- **A risk you are not otherwise changing keeps its wording, its level and its kind, or
+  lack of one.** A risk you add, or one you reword or
+  regrade because the code changed, gets a `kind` (keep one it already has unless it is now
+  wrong). Never add a `kind` to, or change the `kind` of, a risk you are not otherwise
+  changing: a risk without one was written before the key existed or by a person, and
+  sorting old risks is not a refresh's job.
 - **Touch only files that need a change**, and keep their key order and layout
   (`JSON.stringify(value, null, 2)` plus a trailing newline). Edit through a small script
   as in `init` step 10: parse the file, change the value, write it back with the same
