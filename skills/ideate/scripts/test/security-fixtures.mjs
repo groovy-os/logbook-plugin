@@ -99,7 +99,7 @@ export function repoLaneCoverage(kind, status = "examined") {
   return { lane: kind, entry_points: [{ node: "*", kinds: { [kind]: status } }] };
 }
 
-/** The door lanes of a standard run over the invented app; draw-lanes adds the two whole-repo lanes. */
+/** The door lanes of a standard run over the invented app; start adds the two whole-repo lanes. */
 export const DOOR_LANES = {
   "session-routes": ["export-job", "payments-webhook", "reports-api", "reports-page"],
   "agent-tools": ["tool-export", "tool-list"],

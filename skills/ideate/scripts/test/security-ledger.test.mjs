@@ -25,6 +25,7 @@ import {
   reopenBatch,
   reopenLane,
   scopeOf,
+  sealOf,
   serializeLedger,
   startAudit,
   startCloser,
@@ -393,6 +394,45 @@ describe("join: the five files, from the ledger only", () => {
     forged.lanes[1].claims.findings[1].title = "Changed after the verdicts";
     assert.match(invariants(forged).join(), /do not hold exactly the findings/);
   });
+});
+
+describe("join's checks, one at a time: a ledger that breaks exactly one, resealed, is refused", () => {
+  /** A copy of `l` changed by `edit` and sealed again, as an agent that recomputes the seal would leave it. */
+  const forge = (l, edit) => {
+    const v = JSON.parse(serializeLedger(l));
+    edit(v);
+    v.seal = sealOf(v);
+    return v;
+  };
+  const refusedJoin = (l, re) => {
+    assert.match(invariants(l).join("\n"), re, "invariants names it");
+    refused(() => markJoined(l, T1, SAME_MAP));
+  };
+  const CHECKS = {
+    "the structure (an entry point in two lanes)": [() => forge(ready(), (v) => v.lanes[1].entry_points.push("reports-api")), /reports-api is already in lane/],
+    "every lane settled": [() => forge(ready(), (v) => Object.assign(v.lanes[0], { state: "pending", claims: null })), /lanes not settled: session-routes/],
+    "batches drawn": [() => settled(), /no batches drawn/],
+    "every batch settled": [() => drawBatches(settled()).ledger, /batches not settled: batch-1/],
+    "the batches equal the merge worked out again": [() => forge(ready(), (v) => (v.batches[0].findings[0].digest = "0".repeat(64))), /do not hold exactly the findings/],
+    "one verdict per finding": [() => forge(ready(), (v) => v.batches[0].verdicts.pop()), /not one verdict per finding/],
+    "a valid verdict for each finding": [() => forge(ready(), (v) => (v.batches[0].verdicts[0].state = "maybe")), /no valid verdict for/],
+    "a grade only, and always, on a confirmed finding": [
+      () =>
+        forge(ready(), (v) => {
+          const c = v.batches[0].verdicts.find((x) => x.state === "confirmed");
+          delete c.severity;
+        }),
+      /a grade only, and always, on a confirmed finding/,
+    ],
+    "the joined line is a finding the store takes": [() => forge(ready(), (v) => (v.batches[0].verdicts[1].checked = "not a list")), /batch batch-1 /],
+  };
+  test("one row per check", () => assert.equal(Object.keys(CHECKS).length, 9));
+  for (const [what, [make, re]] of Object.entries(CHECKS))
+    test(`${what}: join refuses`, () => {
+      const l = make();
+      refusedJoin(l, re);
+      assert.deepEqual(invariants(ready()), [], "the unbroken run passes every check");
+    });
 });
 
 describe("the rule for a full run", () => {

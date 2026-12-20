@@ -77,7 +77,7 @@ const SINKS = ["lib/reports.ts#loadReports", "lib/tools/export.ts#exportReport",
  * pairs, only an examined mark or an n/a with its reason), whatever it claims.
  */
 function finderAttempt(r, lane, scopeIds, care) {
-  const kind = r.chance(care) ? "good" : r.pick(["good", "good", "good", "partial", "foreign", "foreign-only", "malformed", "missing", "no-sink"]);
+  const kind = r.chance(care) ? "good" : r.pick(["good", "good", "good", "partial", "na-always", "foreign", "foreign-only", "malformed", "missing", "no-sink"]);
   const truth = new Set();
   const whole = lane.entry_points.length === 1 && lane.entry_points[0] === "*";
   let coverage;
@@ -93,7 +93,9 @@ function finderAttempt(r, lane, scopeIds, care) {
         const kinds = {};
         const reasons = [];
         for (const k of lane.kinds) {
-          const m = kind === "partial" ? r.pick(["examined", "examined", "n/a", "n/a-bare", "partly", "not", "omit"]) : k === "money" ? "n/a" : "examined";
+          // "na-always": every kind read, but access control or sign-in marked n/a, with a
+          // reason: never read, because those two always apply.
+          const m = kind === "partial" ? r.pick(["examined", "examined", "n/a", "n/a-bare", "partly", "not", "omit"]) : kind === "na-always" && k === NEVER_NA[ep.length % 2] ? "n/a" : k === "money" ? "n/a" : "examined";
           if (m === "omit") continue;
           if (m === "n/a") {
             kinds[k] = "n/a";
@@ -205,6 +207,14 @@ function expectedFull(m, map) {
   return REPO_KINDS.every((k) => m.lanes.get(k)?.truth.has(`*\n${k}`));
 }
 
+/** The entry points checked, by the record: every kind the run reads, truly read by the lane that owns it. */
+function expectedChecked(m) {
+  const kinds = m.depth === "quick" ? ["access-control"] : DOOR_KINDS;
+  const owner = new Map();
+  for (const lane of m.lanes.values()) for (const ep of lane.eps) owner.set(ep, lane);
+  return ENTRY_POINTS.filter((ep) => owner.has(ep) && kinds.every((k) => owner.get(ep).truth.has(`${ep}\n${k}`)));
+}
+
 const STORE_CHECKS = (files) => [...checkRun(files["run.json"], { folder: RUN_ID }).errors, ...checkRunFindings(files["findings.jsonl"]).errors, ...checkCoverage(files["coverage.json"]).errors, ...checkNotes(files["notes.jsonl"]).errors];
 
 /** One walk: adds what it reached to `seen`; throws with the seed and the steps on any failure. */
@@ -246,7 +256,7 @@ function walk(seed, seen) {
       if (typeof e.next !== "string" || !e.next.trim()) fail(`${what}: a refusal with no next step`);
       steps.push(`${what} → refused (next=${e.next.split(" (")[0]})`);
       seen.refusals++;
-      if (expect === "ok") fail(`${what} was refused, the model expected it to work: ${e.message}`);
+      if (expect === "ok" || expect === "unchanged") fail(`${what} was refused, the model expected it to work: ${e.message}`);
       return null;
     }
     steps.push(`${what} → ${res.unchanged ? "unchanged" : "done"}`);
@@ -356,6 +366,17 @@ function walk(seed, seen) {
         if (errors.length) fail(`the store would refuse the run's files: ${errors.join("; ")}`);
         const want = expectedFull(m, map);
         seen[want ? "fullJoins" : "notFullJoins"]++;
+        const checked = ENTRY_POINTS.filter((ep) => !counts.partly.includes(ep) && !counts.not_checked.includes(ep));
+        const wantChecked = expectedChecked(m);
+        if (counts.checked !== wantChecked.length || checked.join() !== wantChecked.join()) fail(`checked ${checked.join(", ") || "none"}; by the record ${wantChecked.join(", ") || "none"}`);
+        // A given-up lane's every pair is shown as not read, with the reason.
+        const cov = JSON.parse(files["coverage.json"]).lanes;
+        for (const [id, lane] of m.lanes)
+          if (lane.state === "given-up") {
+            const c = cov.find((x) => x.lane === id);
+            const marks = c ? c.entry_points.flatMap((e) => Object.values(e.kinds)) : [];
+            if (!c || marks.length !== lane.eps.length * lane.kinds.length || marks.some((x) => x !== "not")) fail(`given-up lane ${id} is not shown as not read in coverage.json`);
+          }
         if (counts.full !== want) fail(`full is ${counts.full}; by the record it should be ${want} (missing: ${counts.missing_signs.join(", ") || "none"})`);
         const again = markJoined(l, "2026-12-19T11:00:00Z", map);
         if (!again.unchanged) fail("a second join changed the ledger");

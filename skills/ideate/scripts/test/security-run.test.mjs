@@ -8,7 +8,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +42,17 @@ function freshApp() {
   return realpathSync(app);
 }
 
-function node(script, args, { home, env = {}, umask } = {}) {
+/** The temporary home a run folder lives in (…/<home>/.logbook/security/…), or the scratch folder. Never a real home. */
+function homeOf(args) {
+  for (const a of args) {
+    const i = typeof a === "string" ? a.indexOf("/.logbook/security/") : -1;
+    if (i > 0 && a.startsWith(scratch)) return a.slice(0, i);
+  }
+  return scratch;
+}
+
+function node(script, args, { home = homeOf(args), env = {}, umask } = {}) {
+  assert.ok(home.startsWith(scratch), "every command runs with a temporary home");
   const argv = umask === undefined ? [process.execPath, script, ...args] : ["/bin/sh", "-c", `umask ${umask}; exec "$0" "$@"`, process.execPath, script, ...args];
   const r = spawnSync(argv[0], argv.slice(1), { cwd: scratch, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home ?? scratch, CLAUDE_CONFIG_DIR: home ?? scratch, ...env } });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -67,7 +77,8 @@ function newRun(home) {
   assert.equal(r.code, 0, r.stderr);
   return r.stdout.trim();
 }
-const merge = (t) => node(STORE, ["merge", t.dir], { home: t.home });
+/** Keep a joined run in the store, as audit.md says: security-run.mjs store. */
+const merge = (t) => run(["store", t.dir], { home: t.home });
 const keptOf = (dir) => JSON.parse(readFileSync(join(dirname(dirname(dir)), "findings.json"), "utf8"));
 
 const laneArgs = (lanes) => Object.entries(lanes).flatMap(([id, eps]) => ["--lane", `${id}=${eps.join(",")}`]);
@@ -194,6 +205,21 @@ function snapshot(dir) {
   return out;
 }
 
+/** Every path under `dir` with its mode and, for a file, its text: what "nothing changed" compares. */
+function modes(dir) {
+  const out = { ".": statSync(dir).mode & 0o7777 };
+  const visit = (d) => {
+    for (const n of readdirSync(d).sort()) {
+      const p = join(d, n);
+      const st = lstatSync(p);
+      out[relative(dir, p)] = st.isSymbolicLink() ? "link" : `${(st.mode & 0o7777).toString(8)}${st.isFile() ? ` ${readFileSync(p, "utf8")}` : ""}`;
+      if (st.isDirectory()) visit(p);
+    }
+  };
+  visit(dir);
+  return out;
+}
+
 /** Do what a next= says, as the director would: the worker's files first where it names a worker. */
 function follow(t, next) {
   const { home, dir } = t;
@@ -211,7 +237,7 @@ function follow(t, next) {
   }
   if (next.startsWith("batches")) return run(["batches", dir]);
   if (next.startsWith("join")) return run(["join", dir]);
-  if (next.startsWith("merge")) return merge(t);
+  if (next.startsWith("store")) return merge(t);
   if (next.startsWith("status")) return run(["status", dir]);
   if ((m = /^reopen --lane (\S+)/.exec(next))) return run(["reopen", dir, "--lane", m[1]]);
   if ((m = /^reopen --batch (\S+)/.exec(next))) return run(["reopen", dir, "--batch", m[1]]);
@@ -271,7 +297,7 @@ describe("1. the happy paths, through the store's merge", () => {
     assert.deepEqual(t.out.missing_signs, []);
     assert.equal(t.out.first_line, `Checked 6 of 6 entry points at ${COMMIT}, standard depth.`);
     assert.deepEqual([t.out.confirmed, t.out.unclear, t.out.refuted], [1, 1, 1]);
-    assert.match(t.out.next, /^merge/);
+    assert.equal(t.out.next, "store");
     assert.equal(merge(t).code, 0);
     const s = status(t.dir);
     assert.equal(s.phase, "STORED");
@@ -370,7 +396,7 @@ describe("2. every command in every phase it does not belong to", () => {
       });
 
   test("status works in every phase and names the next step", () => {
-    const want = { NEW: /^start$/, FINDING: /^accept --lane session-routes/, SETTLED: /^batches$/, READING: /^accept --batch batch-1/, READY: /^join$/, JOINED: /^merge/, STORED: /^triage/, BROKEN: /^a new run/ };
+    const want = { NEW: /^start$/, FINDING: /^accept --lane session-routes/, SETTLED: /^batches$/, READING: /^accept --batch batch-1/, READY: /^join$/, JOINED: /^store$/, STORED: /^triage/, BROKEN: /^a new run/ };
     for (const p of PHASES) {
       const s = status(phaseRun(p).dir);
       assert.equal(s.phase, p);
@@ -722,7 +748,7 @@ describe("6. tampering and stale files", () => {
     const o = outputs(t.dir);
     writeFileSync(join(t.dir, "run.json"), JSON.stringify({ scope: { full: true } }));
     rmSync(join(t.dir, "summary.md"));
-    assert.match(status(t.dir).next, /^join \(the run's files are missing\)/);
+    assert.match(status(t.dir).next, /^store \(the run's files differ from its ledger: run\.json, summary\.md;/);
     ok(run(["join", t.dir]));
     assert.deepEqual(outputs(t.dir), o);
   });
@@ -914,12 +940,15 @@ describe("8. links and modes", () => {
     step(["join", dir], "join");
   });
 
-  test("a run folder inside a git working tree is refused", () => {
-    const repo = join(scratch, `repo-${++count}`);
-    const dir = join(repo, "audit", "20261219T094000Z-logbook-audit-0a1b");
-    mkdirSync(join(repo, ".git"), { recursive: true });
+  test("a run folder in the store's place but inside a git working tree is refused, with nothing changed", () => {
+    // A home that is itself a git working tree: the store's new-run refuses it, so the folder is made by hand.
+    const home = join(scratch, `repo-${++count}`);
+    const dir = join(home, ".logbook", "security", "reports.example.test", "reports", "runs", "20261219T094000Z-logbook-audit-0a1b");
+    mkdirSync(join(home, ".git"), { recursive: true });
     mkdirSync(dir, { recursive: true });
-    refused(run(startArgs(dir)), /inside the git working tree/);
+    const before = modes(home);
+    refused(run(startArgs(dir), { home }), /inside the git working tree/);
+    assert.deepEqual(modes(home), before);
     assert.equal(existsSync(join(dir, "work")), false);
   });
 });
@@ -942,7 +971,7 @@ describe("9. crash states, built by hand", () => {
     const t = phaseRun("JOINED");
     const o = outputs(t.dir);
     for (const f of OUTPUTS) rmSync(join(t.dir, f));
-    assert.match(status(t.dir).next, /^join/);
+    assert.match(status(t.dir).next, /^store \(the run's files differ from its ledger: run\.json, findings\.jsonl, coverage\.json, notes\.jsonl, summary\.md;/);
     ok(run(["join", t.dir]));
     assert.deepEqual(outputs(t.dir), o);
   });
@@ -1261,8 +1290,247 @@ describe("triage: the findings this audit reported, whoever reported them last",
     assert.equal(run(["triage", t.dir, "--also", "a closer look"]).code, 3);
   });
 
-  test("a run not yet in the store is refused, naming the store's merge", () => {
+  test("a run not yet in the store is refused, naming store", () => {
     const t = phaseRun("JOINED");
-    assert.match(refused(run(["triage", t.dir]), /not in the store/), /merge/);
+    assert.match(refused(run(["triage", t.dir]), /not in the store/), /store/);
+  });
+});
+
+describe("round 5: a command touches only a run folder the store made", () => {
+  const COMMANDS = {
+    start: (d) => startArgs(d),
+    status: (d) => ["status", d],
+    accept: (d) => ["accept", d, "--lane", "session-routes"],
+    reopen: (d) => ["reopen", d, "--lane", "agent-tools"],
+    "give-up": (d) => ["give-up", d, "--lane", "agent-tools", "--reason", "x"],
+    batches: (d) => ["batches", d],
+    join: (d) => ["join", d],
+    "join --end": (d) => ["join", d, "--end", "x"],
+    store: (d) => ["store", d],
+    triage: (d) => ["triage", d],
+  };
+  /** A person's folder, with an executable script and loose modes: what a wrong path would hit. */
+  const looseTree = (dir) => {
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    writeFileSync(join(dir, "bin", "tool"), "#!/bin/sh\necho hi\n");
+    chmodSync(join(dir, "bin", "tool"), 0o755);
+    writeFileSync(join(dir, "notes.txt"), "mine\n");
+    chmodSync(join(dir, "notes.txt"), 0o644);
+    chmodSync(join(dir, "bin"), 0o755);
+    chmodSync(dir, 0o755);
+    return dir;
+  };
+  const FOLDERS = {
+    "a plain folder outside the store": () => {
+      const home = freshHome();
+      return { home, dir: looseTree(join(home, "projects", "notes")) };
+    },
+    "a folder shaped like a run but outside the store": () => {
+      const home = freshHome();
+      const elsewhere = join(scratch, `elsewhere-${++count}`);
+      return { home, dir: looseTree(join(elsewhere, ".logbook", "security", "reports.example.test", "reports", "runs", "20261219T094000Z-logbook-audit-0a1b")), watch: elsewhere };
+    },
+    "the home folder itself": () => {
+      const home = freshHome();
+      looseTree(home);
+      newRun(home);
+      return { home, dir: home };
+    },
+  };
+  for (const [what, make] of Object.entries(FOLDERS))
+    test(`${what}: every command refuses, and no mode and no byte changes`, () => {
+      for (const [name, args] of Object.entries(COMMANDS)) {
+        const f = make();
+        const watch = f.watch ?? f.home;
+        const before = modes(watch);
+        const r = run(args(f.dir), { home: f.home });
+        assert.equal(r.code, 1, `${name}: ${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /is not a run folder: .*Nothing was read or changed\./, name);
+        assert.match(r.stderr, /^next=use the run folder security-store\.mjs new-run made/m, name);
+        assert.deepEqual(modes(watch), before, name);
+        assert.equal(statSync(join(f.dir, "bin", "tool")).mode & 0o777, 0o755, `${name}: the script keeps its x bit`);
+      }
+    });
+
+  test("a run folder holding a link: every changing command refuses before any mode is tightened", () => {
+    for (const [name, args] of Object.entries(COMMANDS)) {
+      if (name === "triage") continue;
+      const t = phaseRun("FINDING");
+      const slot = status(t.dir).lanes[0].slot;
+      writeFileSync(join(slot, "findings.jsonl"), "");
+      chmodSync(join(slot, "findings.jsonl"), 0o644);
+      chmodSync(slot, 0o755);
+      symlinkSync(join(scratch, "anywhere"), join(t.dir, "summary.md"));
+      const before = modes(t.dir);
+      refused(run(args(t.dir)), /is a link; the run folder holds plain files only\. Nothing was changed\./);
+      assert.deepEqual(modes(t.dir), before, name);
+    }
+  });
+
+  test("a refusal for the run's state changes no mode either", () => {
+    const t = phaseRun("FINDING");
+    const slot = status(t.dir).lanes[1].slot;
+    writeFileSync(join(slot, "findings.jsonl"), "{ broken");
+    chmodSync(join(slot, "findings.jsonl"), 0o644);
+    const before = modes(t.dir);
+    refused(run(["accept", t.dir, "--lane", "agent-tools"]), /not accepted/);
+    refused(run(["join", t.dir]));
+    refused(run(["batches", t.dir]));
+    assert.deepEqual(modes(t.dir), before);
+  });
+
+  test("start refused in a new run folder leaves no work/ behind", () => {
+    const home = freshHome();
+    const dir = newRun(home);
+    const before = modes(dir);
+    refused(run(startArgs(dir, { lanes: { "session-routes": ["reports-api"] } })), /every entry point is in a lane/);
+    assert.deepEqual(modes(dir), before);
+  });
+});
+
+describe("round 5: store keeps the run as its ledger has it", () => {
+  const notFull = () => {
+    const home = freshHome();
+    const dir = newRun(home);
+    ok(run(startArgs(dir)));
+    ok(run(["give-up", dir, "--lane", "dependencies", "--reason", "the finder failed twice"]));
+    acceptLanes(dir);
+    ok(run(["batches", dir]));
+    readBatches(dir);
+    assert.equal(ok(run(["join", dir])).full, false);
+    return { home, dir };
+  };
+
+  test("outputs edited after join (scope.full, a lowered severity, a deleted file): status says so, and store keeps the ledger's", () => {
+    const t = notFull();
+    const o = outputs(t.dir);
+    const runJson = JSON.parse(o["run.json"]);
+    runJson.scope.full = true;
+    writeFileSync(join(t.dir, "run.json"), JSON.stringify(runJson, null, 2) + "\n");
+    writeFileSync(join(t.dir, "findings.jsonl"), o["findings.jsonl"].replace('"severity":"high"', '"severity":"low"'));
+    rmSync(join(t.dir, "summary.md"));
+    assert.match(status(t.dir).next, /^store \(the run's files differ from its ledger: run\.json, findings\.jsonl, summary\.md;/);
+    const r = merge(t);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /run\.json, findings\.jsonl, summary\.md differed from the ledger/);
+    assert.match(r.stdout, /^merged run /);
+    assert.deepEqual(outputs(t.dir), o);
+    const kept = keptOf(t.dir);
+    assert.equal(kept.runs.find((x) => x.id === basename(t.dir)).full, false);
+    assert.equal(kept.findings.find((e) => e.fingerprint === `access-control:${A}`).severity, "high");
+  });
+
+  test("store twice: exit 0, and nothing changes", () => {
+    const t = phaseRun("JOINED");
+    assert.equal(merge(t).code, 0);
+    const kept = readFileSync(join(dirname(dirname(t.dir)), "findings.json"), "utf8");
+    const o = outputs(t.dir);
+    const r = merge(t);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /already merged/);
+    assert.equal(readFileSync(join(dirname(dirname(t.dir)), "findings.json"), "utf8"), kept);
+    assert.deepEqual(outputs(t.dir), o);
+  });
+
+  test("store before join is refused, and its next step works", () => {
+    for (const p of ["FINDING", "SETTLED", "READING", "READY"]) {
+      const t = phaseRun(p);
+      const before = snapshot(t.dir);
+      const next = refused(run(["store", t.dir]), /store keeps a joined run/);
+      assert.deepEqual(snapshot(t.dir), before, p);
+      assert.equal(follow(t, next).code, 0, `${p}: next=${next}`);
+    }
+  });
+
+  test("store and reopen at once: the run is stored as joined, or reopened and not stored, never both", async () => {
+    for (let i = 0; i < 4; i++) {
+      const t = phaseRun("JOINED");
+      const go = (args) =>
+        new Promise((resolve) => {
+          const c = spawn(process.execPath, [RUN, ...args], { env: { PATH: process.env.PATH, HOME: t.home } });
+          c.on("close", (code) => resolve(code));
+        });
+      const [s, r] = await Promise.all([go(["store", t.dir]), go(["reopen", t.dir, "--lane", "agent-tools"])]);
+      const st = status(t.dir);
+      if (s === 0) {
+        assert.equal(r, 1, "reopen after store is refused");
+        assert.equal(st.phase, "STORED");
+        assert.ok(JSON.parse(ledgerText(t.dir)).joined, "the stored run's ledger is still joined");
+      } else {
+        assert.equal(r, 0);
+        assert.equal(st.phase, "FINDING");
+        assert.equal(existsSync(join(dirname(dirname(t.dir)), "findings.json")), false);
+      }
+    }
+  });
+
+  test("join's answer and status in JOINED both say store; the director never calls the store's merge", () => {
+    const t = phaseRun("READY");
+    assert.equal(ok(run(["join", t.dir])).next, "store");
+    assert.equal(status(t.dir).next, "store");
+  });
+});
+
+describe("round 5: the reviewer's notes", () => {
+  test("start refuses a run whose id the store holds, even with its ledger gone; status says STORED", () => {
+    const t = phaseRun("STORED");
+    rmSync(join(t.dir, "work"), { recursive: true });
+    const s = status(t.dir);
+    assert.equal(s.phase, "STORED");
+    const before = modes(t.dir);
+    assert.match(refused(run(startArgs(t.dir)), /in the store already/), /^triage/);
+    assert.deepEqual(modes(t.dir), before);
+  });
+
+  test("an unreadable findings.json is not taken as 'not stored': exit 3, with a message, nothing changed", () => {
+    const t = phaseRun("JOINED");
+    writeFileSync(join(dirname(dirname(t.dir)), "findings.json"), "{ not json");
+    const before = modes(t.dir);
+    for (const args of [["reopen", t.dir, "--lane", "agent-tools"], ["join", t.dir], ["status", t.dir], ["store", t.dir]]) {
+      const r = run(args);
+      assert.equal(r.code, 3, `${args[0]}: ${r.stderr}`);
+      assert.match(r.stderr, /findings\.json cannot be read, so whether this run is stored is not known; tell the person/);
+    }
+    assert.deepEqual(modes(t.dir), before);
+  });
+
+  test("status in JOINED judges by the map recorded at the join, not the map now", () => {
+    const app = freshApp();
+    const t = fullRun({ start: { root: app } });
+    assert.equal(t.out.full, true);
+    rmSync(join(app, ".logbook", "map", "nodes", "tool-export.json"));
+    const s = status(t.dir);
+    assert.equal(s.warning, undefined);
+    assert.equal(s.full_if_joined_now, true);
+    assert.deepEqual(s.missing_signs, []);
+  });
+
+  test("a lock left by a stopped command: exit 3, saying how long until it is taken over", () => {
+    const t = phaseRun("FINDING");
+    const lock = join(t.dir, "work", ".merge.lock");
+    writeFileSync(lock, "99999.deadbeef\n");
+    const then = new Date(Date.now() - 30_000);
+    utimesSync(lock, then, then);
+    const r = run(["batches", t.dir]);
+    assert.equal(r.code, 3, r.stderr);
+    assert.match(r.stderr, /another command holds this run's lock \(work\/\.merge\.lock, taken \d+ s ago\)\. If none is running .* once it is 2 minutes old: wait \d+ s, then run the command again\./);
+  });
+
+  test("accept again on an accepted lane or batch whose slot changed: nothing changes, and it says so, naming reopen", () => {
+    const t = phaseRun("READY");
+    const l = ledgerText(t.dir);
+    const s = status(t.dir);
+    const quiet = run(["accept", t.dir, "--lane", "agent-tools"]);
+    assert.equal(quiet.code, 0);
+    assert.equal(quiet.stderr, "");
+    writeFileSync(join(s.lanes.find((x) => x.id === "agent-tools").slot, "findings.jsonl"), "");
+    const lane = run(["accept", t.dir, "--lane", "agent-tools"]);
+    assert.equal(lane.code, 0);
+    assert.match(lane.stderr, /lane agent-tools was accepted already, and its slot has changed since\. Nothing changed.*reopen --lane agent-tools/);
+    rmSync(join(s.batches[0].slot, "verdicts.jsonl"));
+    const batch = run(["accept", t.dir, "--batch", "batch-1"]);
+    assert.equal(batch.code, 0);
+    assert.match(batch.stderr, /batch batch-1 was accepted already, and its verdicts file has changed since\. Nothing changed.*reopen --batch batch-1/);
+    assert.equal(ledgerText(t.dir), l);
   });
 });
