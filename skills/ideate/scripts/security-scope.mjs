@@ -1,17 +1,22 @@
 #!/usr/bin/env node
-// Trial (2026-12-19): the scope of a security audit, read from a repo's architecture map.
-// Prints the entry points (route, surface and job nodes), the outside callers (service
-// nodes with an edge into the repo) and the stores (table, store and data nodes), as JSON.
-// The number of entry points is the denominator of the audit's coverage line, so it comes
-// from the map and not from a model's reading.
+// The scope of a security audit, read from a repo's architecture map. Prints the
+// entry points (route, surface and job nodes), the outside callers (service nodes
+// with an edge into the repo) and the stores (table, store and data nodes), as
+// JSON. The number of entry points is the denominator of the audit's coverage
+// line, so it comes from the map and not from a model's reading. No dependencies.
 //
 //   node security-scope.mjs <repo root> [--text]
 //
-// Reads only `.logbook/map/`. Leaves out every risk note on purpose: a finder that is
-// handed the map's risks is no longer an independent reading.
+// Reads only `.logbook/map/`. Leaves out every risk note on purpose: a finder
+// that is handed the map's risks is no longer an independent reading.
+//
+// Exit codes: 0 printed, 1 the repo has no map (the audit needs one; nothing
+// printed on stdout), 3 could not run (no repo given, a node file that does not
+// parse).
 
-import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const ENTRY_KINDS = new Set(["route", "surface", "job"]);
 const STORE_KINDS = new Set(["table", "store", "data"]);
@@ -152,13 +157,31 @@ function asText(scope) {
   return lines.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const [root, flag] = process.argv.slice(2);
-  const mapDir = root ? join(root, ".logbook", "map") : null;
-  if (!mapDir || !existsSync(join(mapDir, "nodes"))) {
-    console.error("usage: security-scope.mjs <repo root> [--text]   (the repo needs .logbook/map/nodes)");
-    process.exit(2);
+function main(argv) {
+  const [root, flag] = argv;
+  if (!root || (flag !== undefined && flag !== "--text") || argv.length > 2) {
+    process.stderr.write("usage: node security-scope.mjs <repo root> [--text]\n");
+    return 3;
   }
-  const scope = scopeFromMap(mapDir);
-  console.log(flag === "--text" ? asText(scope) : JSON.stringify(scope, null, 2));
+  const mapDir = join(root, ".logbook", "map");
+  if (!existsSync(join(mapDir, "nodes"))) {
+    process.stderr.write(
+      `security-scope: ${root} has no architecture map (.logbook/map/nodes). The audit takes its entry points from the map; ` +
+        `run /logbook:map init to draw one, then start the audit again.\n`,
+    );
+    return 1;
+  }
+  let scope;
+  try {
+    scope = scopeFromMap(mapDir);
+  } catch (e) {
+    process.stderr.write(`security-scope: cannot read the map: ${e.message}\n`);
+    return 3;
+  }
+  process.stdout.write((flag === "--text" ? asText(scope) : JSON.stringify(scope, null, 2)) + "\n");
+  return 0;
 }
+
+// Run only as a command (also through a symlink); the tests import scopeFromMap.
+const self = realpathSync(fileURLToPath(import.meta.url));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === self) process.exitCode = main(process.argv.slice(2));

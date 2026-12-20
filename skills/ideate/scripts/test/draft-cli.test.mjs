@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readyDraft, openingDraft, liveSource } from "./fixtures.mjs";
+import { readyDraft, openingDraft, liveSource, auditDraft } from "./fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECK = join(HERE, "..", "draft-check.mjs");
@@ -262,5 +262,49 @@ describe("draft path and list", () => {
     const r = run(DRAFT, ["list"], { cwd: dir });
     assert.equal(r.code, 0);
     assert.match(r.stdout, /no saved drafts/i);
+  });
+});
+
+describe("draft next: where a resumed session goes on", () => {
+  const save = (d, slug) => {
+    const path = draftAt("reports-app", slug);
+    const r = run(DRAFT, ["save", path], { input: text({ ...d, slug }) });
+    assert.equal(r.code, 0, r.stderr);
+    return path;
+  };
+
+  test("an audit resumed after its finders finished goes to the merge, not back to the start", () => {
+    const path = save(auditDraft("finders"), "audit-finders-done");
+    const r = run(DRAFT, ["next", path]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^next=merge$/m);
+    const j = JSON.parse(run(DRAFT, ["next", path, "--json"]).stdout);
+    assert.equal(j.next, "merge");
+    assert.equal(j.mode, "security");
+    assert.match(j.run, /\/\.logbook\/security\/.*\/runs\//);
+  });
+
+  test("with a finder still out, only that lane runs again", () => {
+    const path = save(auditDraft("finders", { lanesDone: false }), "audit-finder-out");
+    const j = JSON.parse(run(DRAFT, ["next", path, "--json"]).stdout);
+    assert.deepEqual([j.next, j.lanes], ["finders", ["session-routes"]]);
+    assert.match(run(DRAFT, ["next", path]).stdout, /^lanes=session-routes$/m);
+  });
+
+  test("a feature draft follows its status, as before", () => {
+    const path = save({ ...readyDraft(), status: "asking" }, "feature-asking");
+    assert.match(run(DRAFT, ["next", path]).stdout, /^next=questions$/m);
+  });
+
+  test("an invalid draft exits 1; a path outside the drafts root, or none, exits 3", () => {
+    const path = draftAt("reports-app", "broken-draft");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text({ ...readyDraft(), slug: "broken-draft", status: "done" }));
+    assert.equal(run(DRAFT, ["next", path]).code, 1);
+    const outside = join(scratch, "draft.json");
+    writeFileSync(outside, text(readyDraft()));
+    assert.equal(run(DRAFT, ["next", outside]).code, 3);
+    assert.equal(run(DRAFT, ["next"]).code, 3);
+    assert.equal(run(DRAFT, ["next", draftAt("reports-app", "never-saved")]).code, 3);
   });
 });

@@ -4,6 +4,8 @@
 //
 // The format is defined in ../references/draft-format.md.
 
+import { BOARD_RE, RUN_ID_RE, parseFingerprint } from "../../_shared/scripts/security-rules.mjs";
+
 export const VERSION = 1;
 export const STATUSES = ["understanding", "reading", "asking", "drafting", "ready", "filed"];
 export const DEPTHS = ["quick", "standard", "deep"];
@@ -33,8 +35,19 @@ export const SAID_TOTAL_MAX = 20000; // everything in `said` together
 // Mode ids a draft may carry: the built ones have a file in references/modes/;
 // the planned ones are named so a viewer can label them. Unknown ids are a
 // warning, not an error, so a new mode does not break an older viewer.
-export const MODES_BUILT = ["feature"];
-export const MODES_PLANNED = ["security", "cleanup", "e2e", "frontend", "backend"];
+export const MODES_BUILT = ["feature", "security"];
+export const MODES_PLANNED = ["cleanup", "e2e", "frontend", "backend"];
+// Built modes whose file says `Shape: audit-led`: they run their own steps 3
+// and 4 (findings, then triage) and keep an `audit` record in the draft.
+export const MODES_AUDIT = ["security"];
+// How far an audit's run has got, in order: the scope saved in the run
+// folder, doors.md written, the finders sent out, their findings merged by
+// sink, the second readers sent out, the run's files joined, the run merged
+// into the findings store. A resumed session goes on from here.
+export const AUDIT_STAGES = ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"];
+// Keys that would put a finding's text into the draft. The draft points at the
+// run folder; the findings stay there.
+const FINDING_KEYS = ["findings", "verdicts", "merged"];
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -184,6 +197,7 @@ export function checkDraft(text, { folder } = {}) {
   if (v.has(d, "version") && d.version !== VERSION) err("unsupported-version", "version", `version ${JSON.stringify(d.version)} is not supported (expected ${VERSION})`);
   const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
   const opening = status === "understanding";
+  const auditLed = MODES_AUDIT.includes(d.mode);
   // mode: null only while the session opens (status understanding), before the
   // person has said what kind of session it is.
   if (v.has(d, "mode")) {
@@ -250,6 +264,17 @@ export function checkDraft(text, { folder } = {}) {
   // marks UI work (it makes logbook:loop require a UX spec), or null for none.
   const uiLabel = "ui_label" in d ? d.ui_label : undefined;
   if (uiLabel !== undefined && uiLabel !== null) v.nonEmpty(uiLabel, "ui_label");
+
+  // ---- audit: an audit-led mode's run, by reference only
+  for (const k of FINDING_KEYS) if (k in d) err("findings-in-draft", k, `the draft holds no findings; they stay in the run folder (audit.run)`);
+  if ("audit" in d && d.audit !== null) {
+    if (!auditLed) v.bad("audit", `only an audit-led mode (${MODES_AUDIT.join(", ")}) keeps an audit record`);
+    else if (v.object(d.audit, "audit")) checkAudit(d.audit, v, err);
+  }
+  if (auditLed && status !== null && at(status, "asking")) {
+    if (!isObject(d.audit)) err("incomplete", "audit", `at ${status} an audit's draft records its run (audit)`);
+    else if (d.audit.stage !== "stored") err("incomplete", "audit.stage", `at ${status} the run is in the findings store (stage stored); triage reads it from there`);
+  }
 
   // ---- touches
   const touched = new Set(); // "repo\nnode" and "repo\nnode\nnew"
@@ -493,6 +518,25 @@ export function checkDraft(text, { folder } = {}) {
             }
           }
         });
+        // closes: an audit's fix log names the findings it closes, by
+        // fingerprint, so filing records each decision in triage.json.
+        const closed = new Map();
+        p.logs.forEach((l, i) => {
+          if (!isObject(l)) return;
+          const k = `plan.logs[${i}]`;
+          if (!("closes" in l)) {
+            if (auditLed && status !== null && at(status, "ready")) err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint");
+            return;
+          }
+          if (!auditLed) return v.bad(`${k}.closes`, "only an audit-led mode's fix logs close findings");
+          if (!v.array(l.closes, `${k}.closes`)) return;
+          if (l.closes.length === 0 && status !== null && at(status, "ready")) err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint");
+          l.closes.forEach((fp, j) => {
+            if (!parseFingerprint(fp)) return v.bad(`${k}.closes[${j}]`, "a finding's fingerprint, <kind>:<path>#<symbol>");
+            if (closed.has(fp)) err("duplicate-id", `${k}.closes[${j}]`, `${fp} is already closed by ${closed.get(fp)}; one log per fix`);
+            else closed.set(fp, k);
+          });
+        });
         const cycle = findCycle(p.logs);
         if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.join(" → ")}`);
       }
@@ -577,6 +621,104 @@ export function checkDraft(text, { folder } = {}) {
   }
 
   return { errors: sort(errors), warnings: sort(warnings) };
+}
+
+/** An audit's run folder: <home>/.logbook/security/<host>/<board>/runs/<run id>, absolute. */
+function isRunFolder(path) {
+  if (!isString(path) || !path.startsWith("/")) return false;
+  const parts = path.split("/").slice(1);
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
+  const tail = parts.slice(-6);
+  return (
+    tail.length === 6 &&
+    tail[0] === ".logbook" &&
+    tail[1] === "security" &&
+    /^[a-z0-9._-]+$/.test(tail[2]) &&
+    BOARD_RE.test(tail[3]) &&
+    tail[4] === "runs" &&
+    RUN_ID_RE.test(tail[5])
+  );
+}
+
+function checkAudit(a, v, err) {
+  for (const k of FINDING_KEYS) if (k in a) err("findings-in-draft", `audit.${k}`, "the draft holds no findings; they stay in the run folder (audit.run)");
+  if (v.has(a, "run", "audit") && !isRunFolder(a.run)) v.bad("audit.run", "the run folder security-store.mjs new-run made: ~/.logbook/security/<server host>/<board>/runs/<run id>, as an absolute path");
+  if (v.has(a, "server", "audit")) v.nonEmpty(a.server, "audit.server");
+  if (v.has(a, "board", "audit") && !(isString(a.board) && BOARD_RE.test(a.board))) v.bad("audit.board", "the board's slug");
+  if (v.has(a, "commit", "audit") && a.commit !== null && !(isString(a.commit) && /^[0-9a-f]{4,64}$/.test(a.commit))) v.bad("audit.commit", "the commit read, as hex, or null");
+  if (v.has(a, "started_at", "audit")) v.nonEmpty(a.started_at, "audit.started_at");
+  const stage = v.has(a, "stage", "audit") && v.oneOf(a.stage, AUDIT_STAGES, "audit.stage") ? AUDIT_STAGES.indexOf(a.stage) : -1;
+  const past = (name) => stage >= AUDIT_STAGES.indexOf(name);
+  const workers = (key) => {
+    const k = `audit.${key}`;
+    if (!v.has(a, key, "audit") || !v.array(a[key], k)) return null;
+    a[key].forEach((w, i) => {
+      if (!v.object(w, `${k}[${i}]`)) return;
+      if (v.has(w, "id", `${k}[${i}]`)) v.nonEmpty(w.id, `${k}[${i}].id`);
+      if (v.has(w, "done", `${k}[${i}]`)) v.boolean(w.done, `${k}[${i}].done`);
+    });
+    return a[key];
+  };
+  const lanes = workers("lanes");
+  const batches = workers("batches");
+  if (lanes && stage >= 0) {
+    if (past("finders") && lanes.length === 0) err("incomplete", "audit.lanes", "from the finders on, the audit lists its lanes");
+    else if (past("merged") && lanes.some((l) => isObject(l) && l.done !== true)) err("incomplete", "audit.lanes", "the merge waits for every finder: a lane is not done");
+  }
+  if (batches && stage >= 0 && past("written") && batches.some((b) => isObject(b) && b.done !== true)) err("incomplete", "audit.batches", "the join waits for every second reader: a batch is not done");
+  if (v.has(a, "coverage", "audit") && a.coverage !== null) {
+    const c = a.coverage;
+    const n = (x) => Number.isInteger(x) && x >= 0;
+    if (!isObject(c) || !n(c.checked) || !n(c.total) || c.checked > c.total) v.bad("audit.coverage", "{ checked, total }: whole numbers, checked at most total; or null");
+  }
+}
+
+/**
+ * Where a saved session goes on. Interview-led drafts follow their status (the
+ * resume table in SKILL.md); an audit-led draft at `reading` goes on from the
+ * stage its run reached, so a session resumed after the finders finished goes
+ * to the merge, not back to the start. Returns { status, mode, next, run?,
+ * lanes?, batches? }: `next` is one of understanding, reading, doors, finders,
+ * merge, second-readers, join, store, findings, questions, triage, plan,
+ * filing, done; `lanes` and `batches` name the workers still to run.
+ */
+export function resumePoint(d) {
+  const out = { status: d.status, mode: d.mode ?? null };
+  const auditLed = MODES_AUDIT.includes(d.mode);
+  const a = auditLed && isObject(d.audit) ? d.audit : null;
+  if (a) out.run = a.run;
+  const pending = (list) => (Array.isArray(list) ? list.filter((w) => isObject(w) && w.done !== true).map((w) => w.id) : []);
+  switch (d.status) {
+    case "understanding":
+      return { ...out, next: "understanding" };
+    case "reading": {
+      if (!a) return { ...out, next: "reading" };
+      if (a.stage === "scope") return { ...out, next: "doors" };
+      if (a.stage === "doors") return { ...out, next: "finders" };
+      if (a.stage === "finders") {
+        const lanes = pending(a.lanes);
+        return lanes.length ? { ...out, next: "finders", lanes } : { ...out, next: "merge" };
+      }
+      if (a.stage === "merged") return { ...out, next: "second-readers" };
+      if (a.stage === "second-readers") {
+        const batches = pending(a.batches);
+        return batches.length ? { ...out, next: "second-readers", batches } : { ...out, next: "join" };
+      }
+      if (a.stage === "written") return { ...out, next: "store" };
+      if (a.stage === "stored") return { ...out, next: "findings" };
+      return { ...out, next: "reading" };
+    }
+    case "asking":
+      return { ...out, next: auditLed ? "triage" : "questions" };
+    case "drafting":
+      return { ...out, next: "plan" };
+    case "ready":
+      return { ...out, next: "filing" };
+    case "filed":
+      return { ...out, next: "done" };
+    default:
+      return { ...out, next: "understanding" };
+  }
 }
 
 function checkExternal(d, key, k, v) {

@@ -179,3 +179,86 @@ export function liveSource() {
     seen_at: "2026-11-28T15:00:00.000Z",
   };
 }
+
+// The run folder an audit draft records: the findings store's folder for an
+// invented board, never the repo.
+export const AUDIT_RUN = "/home/sam/.logbook/security/www.example.test/reports/runs/20261219T094000Z-logbook-audit-3f2a";
+
+// A security audit's draft at `stage` (status reading, steps 2 and 3): what
+// the run has done, and no finding in it. Lanes and batches are marked done
+// up to the stage.
+export function auditDraft(stage = "finders", { lanesDone = true, batchesDone = true } = {}) {
+  const order = ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"];
+  const past = (s) => order.indexOf(stage) >= order.indexOf(s);
+  return {
+    version: 1,
+    mode: "security",
+    depth: "standard",
+    slug: "security-audit-20261219",
+    repo: "example-org/reports-app",
+    title: "Security audit of reports-app",
+    pitch: "Read every entry point for ways to misuse the app, have a second reader try to disprove each finding, then decide what to fix.",
+    said: ["Mostly worried about the agent tools: they were added fast."],
+    status: "reading",
+    updated_at: "2026-12-19T10:00:00.000Z",
+    map: true,
+    touches: [],
+    proposed: { nodes: [], edges: [] },
+    questions: [],
+    readiness: [
+      { id: "scope", title: "What is audited", state: "code", evidence: "example-org/reports-app at 1a2b3c4; 6 entry points from the map" },
+      { id: "doors", title: "How callers are identified", state: past("doors") ? "code" : "open", evidence: past("doors") ? "doors.md, lib/session.ts:12" : "" },
+      { id: "ownership", title: "Who owns what", state: "code", evidence: "team_id on every table, checked in lib/reports.ts:40" },
+      { id: "open-on-purpose", title: "What is public by design", state: "code", evidence: "README.md:30 names the public share page" },
+      { id: "what-matters-most", title: "What must not leak or be lost", state: "code", evidence: "reports-table, accounts-table" },
+      { id: "coverage", title: "What was examined", state: past("written") ? "code" : "open", evidence: past("written") ? "Checked 4 of 6 entry points" : "" },
+      { id: "second-reader", title: "Every finding was challenged", state: past("written") ? "code" : "open", evidence: past("written") ? "3 batches read" : "" },
+    ],
+    assumptions: [],
+    risks: [],
+    audit: {
+      run: AUDIT_RUN,
+      server: "https://www.example.test",
+      board: "reports",
+      commit: "1a2b3c4",
+      started_at: "2026-12-19T09:40:00Z",
+      stage,
+      lanes: past("finders")
+        ? [
+            { id: "session-routes", done: lanesDone },
+            { id: "agent-tools", done: true },
+            { id: "secrets-and-config", done: true },
+          ]
+        : [],
+      batches: past("second-readers") ? [{ id: "batch-1", done: batchesDone }, { id: "batch-2", done: true }] : [],
+      coverage: past("written") ? { checked: 4, total: 6 } : null,
+    },
+    plan: null,
+    filed: null,
+  };
+}
+
+// The same audit once the person has triaged it and approved one fix log.
+export function auditReadyDraft() {
+  const d = auditDraft("stored");
+  d.status = "ready";
+  d.touches = [{ repo: "example-org/reports-app", node: "reports-lib", change: "changed", why: "the fix goes where the check is missing" }];
+  d.plan = {
+    epic: null,
+    logs: [
+      {
+        key: "reports-team-check",
+        title: "Reports are read only within the caller's team",
+        summary: "Check the caller's team inside loadReports, for every door that reaches it",
+        size: "M",
+        labels: ["security"],
+        touches: [{ repo: "example-org/reports-app", node: "reports-lib" }],
+        blocked_by: [],
+        acceptance: ["A member of another team gets a not-found answer from every door that loads reports", "A test fails before the fix and passes after it"],
+        ux: "none",
+        closes: ["access-control:lib/reports.ts#loadReports"],
+      },
+    ],
+  };
+  return d;
+}

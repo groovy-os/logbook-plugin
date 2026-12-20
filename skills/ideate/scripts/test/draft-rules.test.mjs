@@ -4,8 +4,8 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { checkDraft, draftPath, draftsRoot, givenDraft, isRepoName, externalId, listDrafts, exitCodeFor, STATUSES, NOTES_MAX, SAID_MAX } from "../draft-rules.mjs";
-import { quietSource, liveSource, readyDraft, openingDraft } from "./fixtures.mjs";
+import { checkDraft, draftPath, draftsRoot, givenDraft, isRepoName, externalId, listDrafts, exitCodeFor, resumePoint, STATUSES, NOTES_MAX, SAID_MAX, MODES_BUILT, MODES_PLANNED, MODES_AUDIT, AUDIT_STAGES } from "../draft-rules.mjs";
+import { quietSource, liveSource, readyDraft, openingDraft, auditDraft, auditReadyDraft, AUDIT_RUN } from "./fixtures.mjs";
 
 const run = (d) => checkDraft(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n");
 const codes = (list) => list.map((f) => f.code);
@@ -735,5 +735,150 @@ describe("external ids, paths and listings", () => {
     // same instant, different text: ties go by slug
     const tie = listDrafts([at("b", "2026-11-29T10:00:00+02:00"), at("a", "2026-11-29T08:00:00.000Z")]);
     assert.deepEqual(tie.map((x) => x.slug), ["a", "b"]);
+  });
+});
+
+describe("an audit-led mode: security", () => {
+  test("security is built; the planned modes are the rest; security is audit-led", () => {
+    assert.ok(MODES_BUILT.includes("security"));
+    assert.ok(!MODES_PLANNED.includes("security"));
+    assert.deepEqual(MODES_AUDIT, ["security"]);
+    assert.deepEqual(AUDIT_STAGES, ["scope", "doors", "finders", "merged", "second-readers", "written", "stored"]);
+  });
+
+  test("an audit draft at every stage is clean", () => {
+    for (const stage of AUDIT_STAGES) {
+      const r = run(auditDraft(stage));
+      assert.deepEqual(r.errors, [], stage);
+      assert.deepEqual(r.warnings, [], stage);
+    }
+    assert.deepEqual(run(auditReadyDraft()).errors, []);
+  });
+
+  test("a draft an older plugin saved with mode security (Stop here) still opens", () => {
+    const d = openingDraft();
+    d.mode = "security";
+    const r = run(d);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  test("the run folder is the findings store's, never somewhere else", () => {
+    for (const bad of ["relative/runs/x", "/repo/.logbook/map/runs/x", "/home/sam/.logbook/security/www.example.test/reports/x", "/home/sam/.logbook/security/www.example.test/reports/runs/../x"]) {
+      const d = auditDraft();
+      d.audit.run = bad;
+      assert.deepEqual(keys(run(d).errors), ["invalid-value audit.run"], bad);
+    }
+  });
+
+  test("the draft holds no finding: findings stay in the run folder", () => {
+    const d = auditDraft("stored");
+    d.audit.findings = [{ id: "reports-api/x", title: "A member can read another team's reports" }];
+    assert.deepEqual(keys(run(d).errors), ["findings-in-draft audit.findings"]);
+    const top = auditDraft("stored");
+    top.findings = [];
+    assert.deepEqual(keys(run(top).errors), ["findings-in-draft findings"]);
+  });
+
+  test("its shape: stage, lanes, batches, coverage, board, commit", () => {
+    const d = auditDraft("written");
+    d.audit.stage = "lanes";
+    d.audit.lanes = [{ id: "", done: "yes" }];
+    d.audit.coverage = { checked: 7, total: 6 };
+    d.audit.board = "Reports Board";
+    d.audit.commit = "not-a-sha";
+    assert.deepEqual(keys(run(d).errors).sort(), [
+      "invalid-value audit.board",
+      "invalid-value audit.commit",
+      "invalid-value audit.coverage",
+      "invalid-value audit.lanes[0].done",
+      "invalid-value audit.lanes[0].id",
+      "invalid-value audit.stage",
+    ]);
+  });
+
+  test("the merge waits for every finder, and the join for every second reader", () => {
+    assert.deepEqual(keys(run(auditDraft("merged", { lanesDone: false })).errors), ["incomplete audit.lanes"]);
+    assert.deepEqual(keys(run(auditDraft("written", { batchesDone: false })).errors), ["incomplete audit.batches"]);
+    assert.deepEqual(run(auditDraft("finders", { lanesDone: false })).errors, []);
+    const none = auditDraft("finders");
+    none.audit.lanes = [];
+    assert.deepEqual(keys(run(none).errors), ["incomplete audit.lanes"]);
+  });
+
+  test("triage, the plan and filing come only after the run is in the store", () => {
+    const d = auditDraft("written");
+    d.status = "asking";
+    assert.deepEqual(keys(run(d).errors), ["incomplete audit.stage"]);
+    const none = auditDraft("stored");
+    none.status = "asking";
+    delete none.audit;
+    assert.deepEqual(keys(run(none).errors), ["incomplete audit"]);
+    const ok = auditDraft("stored");
+    ok.status = "asking";
+    assert.deepEqual(run(ok).errors, []);
+  });
+
+  test("an audit belongs to an audit-led mode", () => {
+    const d = readyDraft();
+    d.audit = auditDraft().audit;
+    assert.deepEqual(keys(run(d).errors), ["invalid-value audit"]);
+  });
+
+  test("each fix log names the findings it closes, by fingerprint, each in one log", () => {
+    const d = auditReadyDraft();
+    d.plan.logs[0].closes = [];
+    assert.deepEqual(keys(run(d).errors), ["incomplete plan.logs[0].closes"]);
+    d.plan.logs[0].closes = ["lib/reports.ts line 40"];
+    assert.deepEqual(keys(run(d).errors), ["invalid-value plan.logs[0].closes[0]"]);
+    const twice = auditReadyDraft();
+    twice.plan.logs.push({ ...structuredClone(twice.plan.logs[0]), key: "second-fix" });
+    assert.deepEqual(keys(run(twice).errors), ["duplicate-id plan.logs[1].closes[0]"]);
+    const feature = readyDraft();
+    feature.plan.logs[0].closes = ["access-control:lib/reports.ts#loadReports"];
+    assert.deepEqual(keys(run(feature).errors), ["invalid-value plan.logs[0].closes"]);
+  });
+});
+
+describe("resumePoint: where a session goes on", () => {
+  const next = (d) => resumePoint(d).next;
+
+  test("an interview-led draft follows its status", () => {
+    const d = readyDraft();
+    assert.equal(next({ ...d, status: "understanding" }), "understanding");
+    assert.equal(next({ ...d, status: "reading" }), "reading");
+    assert.equal(next({ ...d, status: "asking" }), "questions");
+    assert.equal(next({ ...d, status: "drafting" }), "plan");
+    assert.equal(next(d), "filing");
+    assert.equal(next({ ...d, status: "filed" }), "done");
+  });
+
+  test("an audit goes on from the stage it reached, not from the start", () => {
+    assert.equal(next(auditDraft("scope")), "doors");
+    assert.equal(next(auditDraft("doors")), "finders");
+    assert.equal(next(auditDraft("merged")), "second-readers");
+    assert.equal(next(auditDraft("written")), "store");
+    assert.equal(next(auditDraft("stored")), "findings");
+    const reading = auditDraft();
+    delete reading.audit;
+    assert.equal(next(reading), "reading");
+  });
+
+  test("after the finders finished, the merge; with a finder still out, only that lane", () => {
+    assert.equal(next(auditDraft("finders")), "merge");
+    const r = resumePoint(auditDraft("finders", { lanesDone: false }));
+    assert.equal(r.next, "finders");
+    assert.deepEqual(r.lanes, ["session-routes"]);
+    const b = resumePoint(auditDraft("second-readers", { batchesDone: false }));
+    assert.deepEqual([b.next, b.batches], ["second-readers", ["batch-1"]]);
+    assert.equal(next(auditDraft("second-readers")), "join");
+  });
+
+  test("triage, then the plan and filing as for any mode", () => {
+    const d = auditDraft("stored");
+    assert.equal(next({ ...d, status: "asking" }), "triage");
+    assert.equal(next({ ...d, status: "drafting" }), "plan");
+    assert.equal(next(auditReadyDraft()), "filing");
+    assert.equal(resumePoint(auditDraft("finders")).run, AUDIT_RUN);
   });
 });
