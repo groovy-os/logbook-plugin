@@ -666,7 +666,8 @@ diff, and ask:
   where it belongs. Respace a band only when no gap is left, and only that band.
 - **Titles may change; ids do not.** Change an id only when the node now means something
   else — and then it is a new node and the old one is retired.
-- **Risks you did not write stay as they are.** A risk you add, or one you reword or
+- **A risk you are not otherwise changing keeps its wording, its level and its kind, or
+  lack of one.** A risk you add, or one you reword or
   regrade because the code changed, gets a `kind` (keep one it already has unless it is now
   wrong). Never add a `kind` to, or change the `kind` of, a risk you are not otherwise
   changing: a risk without one was written before the key existed or by a person, and
