@@ -10,8 +10,12 @@ import {
   checkNotes,
   checkRun,
   checkRunFindings,
+  applyDecision,
+  checkDecision,
   checkTriage,
   emptyKept,
+  emptyTriage,
+  serializeTriage,
   mergeRun,
   newRunId,
   parseFingerprint,
@@ -458,5 +462,69 @@ describe("round 2: digests of a canonical form", () => {
     const errors = checkKept(text(kept)).errors;
     assert.equal(errors.length, 1, errors.join("\n"));
     assert.match(errors[0], /runs\[0\]: must carry run_sha256 and findings_sha256, required in version 1/);
+  });
+});
+
+describe("recording a decision (decide)", () => {
+  const A = "access-control:lib/reports.ts#loadReports";
+  const B = "access-control:lib/teams.ts#listMembers";
+  const filed = { repo: REPO, fingerprint: A, decision: "filed", log: "LOG-12", by: "Sam Rivera", at: "2026-12-19T11:02:00Z" };
+
+  test("a decision is checked by triage.json's own rules", () => {
+    assert.deepEqual(checkDecision(filed), []);
+    assert.match(checkDecision({ ...filed, log: undefined }).join(), /log/);
+    assert.match(checkDecision({ ...filed, log: "twelve" }).join(), /log/);
+    assert.match(checkDecision({ ...filed, decision: "accepted", log: undefined }).join(), /reason/);
+    assert.match(checkDecision({ ...filed, decision: "not-a-problem", log: undefined, reason: " " }).join(), /reason/);
+    assert.match(checkDecision({ ...filed, decision: "fixed" }).join(), /decision/);
+    assert.match(checkDecision({ ...filed, fingerprint: "lib/reports.ts:31" }).join(), /fingerprint/);
+    assert.match(checkDecision({ ...filed, by: "" }).join(), /by/);
+    assert.match(checkDecision({ ...filed, at: "2026-12-19 11:02" }).join(), /at/);
+    assert.match(checkDecision({ ...filed, decision: "open", log: "LOG-12" }).join(), /log.*only with filed/);
+    assert.deepEqual(checkDecision({ ...filed, decision: "open", log: undefined }), []);
+  });
+
+  test("the first decision makes the file; a later one for the same finding replaces it whole", () => {
+    const one = applyDecision(emptyTriage(), filed);
+    assert.equal(one.changed, true);
+    assert.equal(one.previous, null);
+    assert.deepEqual(one.triage, { version: 1, decisions: [filed] });
+    const accepted = { repo: REPO, fingerprint: A, decision: "accepted", reason: "Internal tool only", by: "Ana", at: "2026-12-20T08:00:00Z" };
+    const two = applyDecision(one.triage, accepted);
+    assert.equal(two.changed, true);
+    assert.deepEqual(two.previous, filed);
+    assert.deepEqual(two.triage.decisions, [accepted]);
+    assert.equal(two.triage.decisions[0].log, undefined);
+  });
+
+  test("the same decision again changes nothing and keeps the first time", () => {
+    const one = applyDecision(emptyTriage(), filed).triage;
+    const again = applyDecision(one, { ...filed, at: "2026-12-21T00:00:00Z" });
+    assert.equal(again.changed, false);
+    assert.deepEqual(again.triage, one);
+    assert.equal(applyDecision(one, { ...filed, log: "LOG-13" }).changed, true);
+    assert.equal(applyDecision(one, { ...filed, by: "Ana" }).changed, true);
+  });
+
+  test("other findings, other repos, unknown top-level keys and the input are left as they were", () => {
+    const other = { repo: OTHER_REPO, fingerprint: A, decision: "accepted", reason: "Sandbox only", by: "Ana", at: "2026-12-18T08:00:00Z", note: "kept" };
+    const start = { version: 1, viewer: { sort: "severity" }, decisions: [other] };
+    const frozen = structuredClone(start);
+    const r = applyDecision(start, { ...filed, fingerprint: B });
+    assert.deepEqual(start, frozen);
+    assert.deepEqual(r.triage.viewer, { sort: "severity" });
+    assert.deepEqual(r.triage.decisions.map((d) => [d.repo, d.fingerprint]), [
+      [OTHER_REPO, A],
+      [REPO, B],
+    ]);
+    assert.deepEqual(r.triage.decisions[0], other);
+  });
+
+  test("written sorted by repo, then fingerprint, in the JSON layout the store uses", () => {
+    let t = emptyTriage();
+    for (const fp of [B, A]) t = applyDecision(t, { ...filed, fingerprint: fp }).triage;
+    assert.deepEqual(t.decisions.map((d) => d.fingerprint), [A, B]);
+    assert.equal(serializeTriage(t), JSON.stringify(t, null, 2) + "\n");
+    assert.deepEqual(checkTriage(serializeTriage(t)).errors, []);
   });
 });

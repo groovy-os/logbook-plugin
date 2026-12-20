@@ -22,7 +22,7 @@ Every example below is invented: the app, its paths, names and commits describe 
 ~/.logbook/security/<server host>/<board>/
   findings.json             the kept list: one entry per finding, across every run
   triage.json               the person's decision per finding
-  .merge.lock               held while a merge runs (readers ignore it)
+  .merge.lock               held while a merge or a decision is written (readers ignore it)
   .findings.json.*.tmp      a write in progress, renamed over findings.json (readers ignore it)
   runs/<run id>/
     run.json                what ran, where and when            (required)
@@ -48,8 +48,9 @@ Every example below is invented: the app, its paths, names and commits describe 
   real folders: `new-run` and `merge` both refuse a symlink there, so they always agree on where a
   run is.
 - **Two files, two writers.** A scan only ever changes `findings.json` (through
-  `security-store.mjs merge`); a person's decision only ever changes `triage.json`. Neither
-  overwrites the other, and a decision outlives every scan.
+  `security-store.mjs merge`); a person's decision only ever changes `triage.json` (through
+  `security-store.mjs decide`, or a writer that follows its rule, under **Writing a
+  decision**). Neither overwrites the other, and a decision outlives every scan.
 - Nothing is ever removed from `findings.json`. A run folder may be deleted to save room;
   the kept list keeps what it learnt from it.
 
@@ -59,6 +60,9 @@ Every example below is invented: the app, its paths, names and commits describe 
 node skills/_shared/scripts/security-store.mjs dir --server <origin> --board <slug>
 node skills/_shared/scripts/security-store.mjs new-run --server <origin> --board <slug> --source <source>
 node skills/_shared/scripts/security-store.mjs merge <run folder> [--json]
+node skills/_shared/scripts/security-store.mjs decide --server <origin> --board <slug> --repo <owner/name> \
+    --fingerprint <fp> --decision open|filed|accepted|not-a-problem \
+    [--log <ref>] [--reason <text>] --by <name> [--at <time>] [--json]
 ```
 
 - `dir` prints the board's folder and writes nothing.
@@ -72,8 +76,16 @@ node skills/_shared/scripts/security-store.mjs merge <run folder> [--json]
   and its folders to 0700. A kind it does not know is a warning on stderr, never a refusal.
   One merge runs at a time per folder (`.merge.lock`; a lock left by a merge that died is
   taken over after two minutes). It never reads or writes `triage.json`.
+- `decide` records one person's decision in `triage.json`, by the rule under **Writing a
+  decision**. It refuses (exit 1, nothing written) a decision the table under **The
+  person's decisions** does not allow, a `--log` on anything but `filed`, a finding that
+  `findings.json` does not hold (or a board with no `findings.json`), a `triage.json` or
+  `findings.json` that does not parse, breaks its rules or is of a newer format, and a folder
+  inside a git working tree. The same decision recorded again changes nothing (exit 0,
+  "unchanged"). `--at` defaults to now. It never changes `findings.json`.
 - Every command takes `--home <dir>` (default `$HOME`). Exit codes: 0 done, 1 refused,
-  3 could not run.
+  3 could not run (a missing or unknown argument, the lock held past ten seconds, a write
+  that failed).
 
 ## Versions
 
@@ -452,8 +464,9 @@ board, would share entries and decisions. That is rare; a later version can add 
 
 ## The person's decisions (`triage.json`)
 
-Written by the Security tab (and whatever else records a person's decision), never by a
-scan. One decision per finding; a finding with no entry is `open`.
+Written by `security-store.mjs decide` (the audit's triage uses it) and by the Security tab,
+each following **Writing a decision** below; never by a scan. One decision per finding; a
+finding with no entry is `open`.
 
 ```json
 {
@@ -489,5 +502,46 @@ scan. One decision per finding; a finding with no entry is `open`.
 | `at` | time | yes | When. |
 
 A decision is about the finding, not a run: it stays whatever later scans say, and a
-finding that a scan reports again keeps its decision. A writer replaces `triage.json` the
-same way the store does: the whole file, a temporary file then a rename, 0600.
+finding that a scan reports again keeps its decision.
+
+### Writing a decision
+
+Every writer of `triage.json`, in any language, records one decision in these steps, in this
+order. `<folder>` is the board's folder, `~/.logbook/security/<server host>/<board>/`.
+
+1. **Check the decision** against the table above: `repo`, `fingerprint`, `decision`, `by`
+   and `at` present and well formed, `log` with `filed` (and only with `filed`), `reason`
+   with `accepted` and `not-a-problem`. If it fails, stop: write nothing.
+2. **Take the lock**, the same one `merge` takes: create `<folder>/.merge.lock` exclusively
+   (it must not exist; `O_CREAT | O_EXCL`), mode 0600, holding a token no other writer
+   could hold (the process id, a `.`, 16 random hex digits, a newline). If it exists:
+   - when its modification time is more than two minutes old, it was left by a writer that
+     died. Read its content, rename it to `<folder>/.merge.lock.<8 random hex>.stale`, and
+     read the renamed file: if the content differs from what you read, it was a fresh lock
+     taken in between, so hard-link it back to `.merge.lock` (a failure there means a third
+     writer holds the lock now). Delete the renamed file either way, and try again;
+   - otherwise wait 100 ms and try again, for at most ten seconds in all; then give up
+     without writing anything.
+3. **Read `findings.json`.** It must exist, parse and be of version 1, and it must list an
+   entry with the decision's `repo` and `fingerprint`. A decision is only ever on a finding
+   the kept list holds. If not, stop: release the lock, write nothing.
+4. **Read `triage.json`.** Missing means `{ "version": 1, "decisions": [] }`. One that does
+   not parse, has a `version` other than 1 (a higher one: "written by a newer version"), or
+   breaks the table's rules (two entries for one finding, say) is left as it is: stop,
+   release the lock, write nothing.
+5. **Change it.** If an entry has the same `repo` and `fingerprint` and the same
+   `decision`, `log`, `reason` and `by` (a key absent on one side counts as equal only when
+   it is absent or null on the other), nothing changes: keep its `at`, write nothing, go to
+   step 7. Otherwise remove that entry, if there is one (all of it, keys you do not know
+   included: the new decision replaces it whole), and add the new one. Keep every other
+   entry exactly as read, unknown keys included, and every top-level key as read. Sort
+   `decisions` by `repo`, then `fingerprint`, comparing strings by UTF-16 code units.
+6. **Write the whole file**: create `<folder>/.triage.json.<unique>.tmp` exclusively with
+   mode 0600, write every byte of the JSON (`decide` writes two-space indentation and a
+   final newline; readers must not depend on the layout), flush it to disk (`fsync`), close
+   it, then rename it over `<folder>/triage.json`. If any write comes up short or fails,
+   delete the temporary file and leave `triage.json` as it was.
+7. **Release the lock**: delete `.merge.lock` only if it still holds your token.
+
+A writer that follows these steps never loses another's decision and never leaves half a
+file, whichever of `merge`, `decide` and the Security tab runs at the same moment.

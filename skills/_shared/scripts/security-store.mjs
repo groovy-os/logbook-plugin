@@ -8,19 +8,27 @@
 //       make a new run's folder (0700) and print its path
 //   node security-store.mjs merge <run folder> [--json]
 //       check the run's files and merge it into findings.json beside runs/
+//   node security-store.mjs decide --server <origin> --board <slug> --repo <owner/name>
+//       --fingerprint <fp> --decision open|filed|accepted|not-a-problem
+//       [--log <ref>] [--reason <text>] --by <name> [--at <time>] [--json]
+//       record a person's decision on one finding in triage.json
 //
 // Every command takes --home <dir> (default $HOME): the folder that holds
 // .logbook/. The findings folder is <home>/.logbook/security/<server host>/<board>/.
 // Every check is made on real paths: a symlinked .logbook is followed.
 //
-// Exit codes: 0 done (a run merged before is "already merged", nothing
-// written), 1 refused (an invalid or newer-format file, a reused run id, a
-// folder inside a git working tree, a run folder in the wrong place; nothing
-// written or changed), 3 could not run. Warnings (a kind this version does
+// Exit codes: 0 done (a run merged before is "already merged", a decision
+// already recorded is "unchanged": nothing written), 1 refused (an invalid or
+// newer-format file, a reused run id, a folder inside a git working tree, a
+// run folder in the wrong place, a decision the format does not allow or on a
+// finding findings.json does not hold; nothing written or changed), 3 could
+// not run (a missing or unknown argument, the lock held too long, a write
+// that failed). Warnings (a kind this version does
 // not know) go to stderr and do not stop a merge. The format is in
 // ../references/security-findings.md; every rule is in security-rules.mjs.
 //
-// It never reads or writes triage.json: that file is the person's.
+// Two files, two writers: merge never reads or writes triage.json (the
+// person's), and decide only ever writes triage.json. Both take the same lock.
 
 import {
   chmodSync,
@@ -53,7 +61,13 @@ import {
   checkNotes,
   checkRun,
   checkRunFindings,
+  checkDecision,
+  checkTriage,
   emptyKept,
+  emptyTriage,
+  applyDecision,
+  serializeTriage,
+  TRIAGE_FILE,
   mergeRun,
   newRunId,
   placeRun,
@@ -64,7 +78,9 @@ import {
 const USAGE = `usage:
   node security-store.mjs dir --server <origin> --board <slug> [--home <dir>]
   node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--home <dir>]
-  node security-store.mjs merge <run folder> [--json] [--home <dir>]`;
+  node security-store.mjs merge <run folder> [--json] [--home <dir>]
+  node security-store.mjs decide --server <origin> --board <slug> --repo <owner/name> --fingerprint <fp>
+      --decision open|filed|accepted|not-a-problem [--log <ref>] [--reason <text>] --by <name> [--at <time>] [--json] [--home <dir>]`;
 
 class CannotRun extends Error {}
 class Refused extends Error {}
@@ -396,12 +412,60 @@ function merge(args) {
   }
 }
 
+/**
+ * Record one decision in triage.json: checked, on a finding findings.json
+ * holds, under the merge lock, written whole. The steps are the write rule in
+ * ../references/security-findings.md, which a writer in another language follows.
+ */
+function decide(args) {
+  const opts = parseArgs(args, { bool: ["json"], value: ["server", "board", "home", "repo", "fingerprint", "decision", "log", "reason", "by", "at"] });
+  if (opts._.length) throw new CannotRun(`unexpected argument ${JSON.stringify(opts._[0])}\n${USAGE}`);
+  for (const k of ["repo", "fingerprint", "decision", "by"]) if (opts[k] === undefined) throw new CannotRun(`--${k} is required\n${USAGE}`);
+  const { store } = storeDir(opts);
+  const decision = { repo: opts.repo, fingerprint: opts.fingerprint, decision: opts.decision };
+  if (opts.log !== undefined) decision.log = opts.log;
+  if (opts.reason !== undefined) decision.reason = opts.reason;
+  decision.by = opts.by;
+  decision.at = opts.at ?? new Date().toISOString();
+  const bad = checkDecision(decision);
+  if (bad.length) throw new Refused(`decision not recorded:\n  ${bad.join("\n  ")}`);
+  refuseGitTree(store);
+  const keptPath = join(store, KEPT_FILE);
+  if (!existsSync(keptPath)) throw new Refused(`no findings.json in ${store}: nothing has been merged on this board, so there is no finding to decide on. Nothing written.`);
+
+  const unlock = takeLock(store);
+  try {
+    const k = checkKept(readFileSync(keptPath, "utf8"));
+    if (k.errors.length) throw new Refused(`${keptPath} cannot be read; nothing written:\n  ${k.errors.join("\n  ")}`);
+    if (!k.kept.findings.some((e) => e.repo === decision.repo && e.fingerprint === decision.fingerprint))
+      throw new Refused(`${decision.repo} ${decision.fingerprint} is not in ${keptPath}; a decision is on a finding the kept list holds. Nothing written.`);
+    const triagePath = join(store, TRIAGE_FILE);
+    const triageText = readIf(triagePath);
+    let triage = emptyTriage();
+    if (triageText !== null) {
+      const t = checkTriage(triageText);
+      if (t.errors.length) throw new Refused(`${triagePath} cannot be written to; left as it is:\n  ${t.errors.join("\n  ")}`);
+      triage = t.triage;
+    }
+    const r = applyDecision(triage, decision);
+    if (r.changed) writeWhole(triagePath, serializeTriage(r.triage));
+    const result = { file: triagePath, repo: decision.repo, fingerprint: decision.fingerprint, decision: decision.decision, changed: r.changed };
+    if (opts.json) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    else if (!r.changed) process.stdout.write(`${decision.decision} was already recorded for ${decision.fingerprint} in ${triagePath}; nothing changed\n`);
+    else process.stdout.write(`recorded ${decision.decision} for ${decision.fingerprint} in ${triagePath}\n`);
+    return 0;
+  } finally {
+    unlock();
+  }
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   try {
     if (cmd === "dir") return dir(rest);
     if (cmd === "new-run") return newRun(rest);
     if (cmd === "merge") return merge(rest);
+    if (cmd === "decide") return decide(rest);
     throw new CannotRun(`unknown command\n${USAGE}`);
   } catch (e) {
     process.stderr.write(`security-store: ${e.message}\n`);
