@@ -5,12 +5,15 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DOOR_KINDS,
   FULL_SIGNS,
+  NEVER_NA,
   Refusal,
   acceptBatch,
   acceptLane,
   checkLedger,
   compareScope,
+  countCoverage,
   drawBatches,
   endRun,
   giveUpBatch,
@@ -229,7 +232,8 @@ describe("accept --batch: verdicts bound to the text their reader was given", ()
     const ids = mergedOf(l).merged.map((f) => f.id);
     const good = [verdict(ids[0], "confirmed"), verdict(ids[1], "refuted"), verdict(ids[2], "unclear")];
     refused(() => acceptBatch(l, "batch-1", jsonl(good.slice(0, 2))), /no verdict for/);
-    refused(() => acceptBatch(l, "batch-1", jsonl([...good.slice(0, 2), { ...good[2], severity: "low" }])), /only a confirmed finding is graded/);
+    refused(() => acceptBatch(l, "batch-1", jsonl([...good.slice(0, 2), { ...good[2], severity: "low" }])), /only a confirmed finding is graded; an unclear one has no severity/);
+    refused(() => acceptBatch(l, "batch-1", jsonl([good[0], { ...good[1], severity: "low" }, good[2]])), /only a confirmed finding is graded; a refuted one has no severity/);
     refused(() => acceptBatch(l, "batch-1", jsonl([{ ...good[0], severity: undefined }, ...good.slice(1)])), /needs a severity/);
     refused(() => acceptBatch(l, "batch-1", jsonl([{ ...good[0], fingerprint: "access-control:lib/other.ts#x" }, ...good.slice(1)])), /not access-control:lib\/other.ts#x/);
     refused(() => acceptBatch(l, "batch-1", jsonl([...good, good[0]])), /a second verdict/);
@@ -436,6 +440,20 @@ describe("join's checks, one at a time: a ledger that breaks exactly one, reseal
 });
 
 describe("the rule for a full run", () => {
+  test("partly is never read: a kind that may be n/a, marked partly, leaves its entry point only partly read", () => {
+    const drawn = [{ id: "doors", entry_points: ["reports-api"], kinds: DOOR_KINDS }];
+    const count = (kinds) => countCoverage(["reports-api"], [{ lane: "doors", entry_points: [{ node: "reports-api", kinds, notes: "money: no payment on this path." }] }], DOOR_KINDS, drawn);
+    assert.deepEqual(count(Object.fromEntries(DOOR_KINDS.map((k) => [k, "examined"]))).checked, ["reports-api"], "every kind examined is checked");
+    const mayBeNa = DOOR_KINDS.filter((k) => !NEVER_NA.includes(k));
+    assert.ok(mayBeNa.length > 0);
+    for (const k of mayBeNa) {
+      const cov = count(Object.fromEntries(DOOR_KINDS.map((x) => [x, x === k ? "partly" : "examined"])));
+      assert.deepEqual(cov.checked, [], `${k} partly`);
+      assert.deepEqual(cov.partly, ["reports-api"], `${k} partly`);
+      assert.deepEqual(cov.partlyWhat["reports-api"], [`${k} partly`]);
+    }
+  });
+
   test("isFull fails closed: with no evidence every sign is missing", () => {
     assert.deepEqual(isFull({}), { full: false, missing: FULL_SIGNS });
     assert.deepEqual(FULL_SIGNS, ["standard-depth", "not-narrowed", "scope-has-entry-points", "scope-matches-map", "nothing-given-up", "every-entry-point-checked", "whole-repo-kinds-examined"]);

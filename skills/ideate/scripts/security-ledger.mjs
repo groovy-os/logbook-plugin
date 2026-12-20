@@ -869,7 +869,7 @@ export function acceptBatch(l0, id, text) {
       if (v.fingerprint !== undefined && v.fingerprint !== null && v.fingerprint !== item.fingerprint) return errors.push(`${at}: ${v.id} is ${item.fingerprint}, not ${v.fingerprint}`);
       if (!VERDICTS.includes(v.state)) return errors.push(`${at}: ${v.id}: state must be one of ${VERDICTS.join(", ")}`);
       if (v.state === "confirmed" && !SEVERITIES.includes(v.severity)) return errors.push(`${at}: ${v.id}: a confirmed finding needs a severity (${SEVERITIES.join(", ")})`);
-      if (v.state !== "confirmed" && v.severity !== undefined && v.severity !== null) return errors.push(`${at}: ${v.id}: only a confirmed finding is graded; a ${v.state} one has no severity`);
+      if (v.state !== "confirmed" && v.severity !== undefined && v.severity !== null) return errors.push(`${at}: ${v.id}: only a confirmed finding is graded; ${/^[aeiou]/.test(v.state) ? "an" : "a"} ${v.state} one has no severity`);
       if (v.confidence !== undefined && v.confidence !== null && !CONFIDENCES.includes(v.confidence)) return errors.push(`${at}: ${v.id}: confidence must be one of ${CONFIDENCES.join(", ")}`);
       const kept = { id: v.id };
       for (const k of VERDICT_FIELDS) if (v[k] !== undefined && !(k === "severity" && v[k] === null)) kept[k] = v[k];

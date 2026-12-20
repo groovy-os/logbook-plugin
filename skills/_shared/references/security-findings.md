@@ -67,7 +67,9 @@ node skills/_shared/scripts/security-store.mjs decide --server <origin> --board 
 
 - `dir` prints the board's folder and writes nothing.
 - `new-run` makes `runs/<run id>/` (0700) and prints its path. The scanner writes the run's
-  files there, then calls `merge`.
+  files there, then calls `merge`. An audit run made by the ideate session is kept with that
+  session's own `security-run.mjs store`, which writes the run's files again from its ledger
+  and then calls `merge`.
 - `merge` checks every file of the run, then merges it into `findings.json`. A run already
   merged changes nothing. It refuses (exit 1, nothing written or changed) an invalid file, a
   file of a newer format, a run id already merged with another `run.json` or other findings,
