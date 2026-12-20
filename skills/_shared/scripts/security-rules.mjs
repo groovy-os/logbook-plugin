@@ -78,8 +78,24 @@ export function parseTime(v) {
 }
 export const isTime = (v) => parseTime(v) !== null;
 
-/** A digest of a parsed value, to tell whether a run id was reused for other content. */
-export const digestOf = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/**
+ * A parsed JSON value in canonical form, so its digest does not depend on how
+ * a writer ordered keys or spaced the file: object keys sorted at every level
+ * by UTF-16 code units, arrays in their given order, no whitespace, strings
+ * and numbers as JSON.stringify writes them. This is RFC 8785 (JCS).
+ */
+export function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v !== null && typeof v === "object")
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`)
+      .join(",")}}`;
+  return JSON.stringify(v);
+}
+
+/** SHA-256, in hex, of a value's canonical form as UTF-8: how a reused run id is caught. */
+export const digestOf = (value) => createHash("sha256").update(canonicalJson(value), "utf8").digest("hex");
 
 /**
  * A path inside the repo: relative, `/`-separated, no `..`, no whitespace, no
@@ -361,10 +377,12 @@ export function checkKept(text) {
     v.runs.forEach((r, i) => {
       if (!isObject(r) || !RUN_ID_RE.test(r.id || "") || !SOURCE_RE.test(r.source || "") || !REPO_RE.test(r.repo || "") || !isBool(r.full) || !isTime(r.ended_at))
         c.bad(`runs[${i}]`, "must carry id, source, repo, full and a real ended_at");
-      else if (!/^[0-9a-f]{64}$/.test(r.run_sha256 || "") || !/^[0-9a-f]{64}$/.test(r.findings_sha256 || ""))
-        c.bad(`runs[${i}]`, "must carry run_sha256 and findings_sha256");
       else if (ids.has(r.id)) c.bad(`runs[${i}]`, `run ${r.id} is listed twice`);
-      else ids.add(r.id);
+      else {
+        ids.add(r.id);
+        if (!/^[0-9a-f]{64}$/.test(r.run_sha256 || "") || !/^[0-9a-f]{64}$/.test(r.findings_sha256 || ""))
+          c.bad(`runs[${i}]`, "must carry run_sha256 and findings_sha256, required in version 1");
+      }
     });
   if (!Array.isArray(v.findings)) c.bad("findings", "must be a list");
   else {

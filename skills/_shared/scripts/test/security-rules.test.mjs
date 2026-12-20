@@ -4,6 +4,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+  canonicalJson,
   checkCoverage,
   checkKept,
   checkNotes,
@@ -415,5 +416,47 @@ describe("a bare suspected report never overrides a verdict", () => {
     assert.equal(e.state, "suspected");
     assert.equal(e.severity, "medium");
     assert.equal(e.finding_run, s2.id);
+  });
+});
+
+describe("round 2: digests of a canonical form", () => {
+  const reverse = (o) => Object.fromEntries(Object.entries(o).reverse());
+
+  test("canonical JSON: keys sorted at every level, arrays in order, no whitespace", () => {
+    assert.equal(canonicalJson({ b: 1, a: { d: [3, { z: 1, y: 2 }], c: "é" } }), '{"a":{"c":"é","d":[3,{"y":2,"z":1}]},"b":1}');
+    assert.equal(canonicalJson([2, 1]), "[2,1]");
+    assert.equal(canonicalJson({ B: 1, a: 2, "": 3 }), '{"":3,"B":1,"a":2}');
+  });
+
+  test("the same run.json with its keys in another order, at the top and inside scope, is already merged", () => {
+    const r1 = { ...run({ at: "2026-12-01T10:00:00Z" }), scope: { full: false, paths: ["lib/reports.ts"], note: "a note" } };
+    const once = mergeAll([[r1, [finding()]]]);
+    const again = mergeRun(once, reverse({ ...r1, scope: reverse(r1.scope) }), [finding()]);
+    assert.equal(again.error, undefined);
+    assert.equal(again.changed, false);
+  });
+
+  test("the same findings with keys in another order inside a finding are already merged", () => {
+    const r1 = run({ at: "2026-12-01T10:00:00Z" });
+    const once = mergeAll([[r1, [finding()]]]);
+    const shuffled = reverse({ ...finding(), evidence: finding().evidence.map(reverse) });
+    const again = mergeRun(once, r1, [shuffled]);
+    assert.equal(again.error, undefined);
+    assert.equal(again.changed, false);
+  });
+
+  test("a changed value is still refused, and so is a reordered list", () => {
+    const r1 = run({ at: "2026-12-01T10:00:00Z" });
+    const once = mergeAll([[r1, [finding(), finding("lib/teams.ts#listMembers")]]]);
+    assert.match(mergeRun(once, { ...r1, commit: "9f8e7d6" }, [finding(), finding("lib/teams.ts#listMembers")]).error, /different run.json/);
+    assert.match(mergeRun(once, r1, [finding("lib/teams.ts#listMembers"), finding()]).error, /different findings/);
+  });
+
+  test("a kept run without its digests is refused with one clear error, nothing knocked on", () => {
+    const kept = mergeAll([[run({ at: "2026-12-01T10:00:00Z" }), [finding()]]]);
+    delete kept.runs[0].run_sha256;
+    const errors = checkKept(text(kept)).errors;
+    assert.equal(errors.length, 1, errors.join("\n"));
+    assert.match(errors[0], /runs\[0\]: must carry run_sha256 and findings_sha256, required in version 1/);
   });
 });

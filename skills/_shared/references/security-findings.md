@@ -40,8 +40,13 @@ Every example below is invented: the app, its paths, names and commits describe 
 - Folders are `0700`, files `0600`. Every file the store script writes is written whole:
   every byte to a temporary file beside it, then a rename, so a reader never sees half a
   file. A write that stops short fails, and nothing is renamed.
-- Paths are followed to where they really are: a `.logbook` that is a symlink works like a
-  plain folder, and one that leads into a git working tree is refused like one.
+- Readers ignore every dot-file in a board's folder: the lock, a lock renamed aside while a
+  stale one is taken over, temporary files, and any added later.
+- Paths are followed to where they really are: a `.logbook` (or `.logbook/security`) that is
+  a symlink works like a plain folder, and one that leads into a git working tree is refused
+  like one. Below `.logbook/security`, the server, board, `runs` and run folders must be
+  real folders: `new-run` and `merge` both refuse a symlink there, so they always agree on where a
+  run is.
 - **Two files, two writers.** A scan only ever changes `findings.json` (through
   `security-store.mjs merge`); a person's decision only ever changes `triage.json`. Neither
   overwrites the other, and a decision outlives every scan.
@@ -319,8 +324,8 @@ fingerprint without a verdict:
       "started_at": "2026-12-12T09:40:00Z",
       "ended_at": "2026-12-12T10:15:00Z",
       "findings": 1,
-      "run_sha256": "2139a9bec6e6cbab206c55928694ff725ecd02c06fb35312483aa11f653da818",
-      "findings_sha256": "a1379dbb97963c80cef35461a4342674a55e65d60dc3232d735d4faeb99ca2af"
+      "run_sha256": "6507cefd58874fe451c4bd3444fff8e24d92ab4b66e85f2751bb76984e3a9b51",
+      "findings_sha256": "434fc4e5d5d66abdbaa05e0364eda59778c43c0a1bb5fdbb8eac292e3f8e3ea6"
     },
     {
       "id": "20261219T101500Z-example-scanner-3f2a",
@@ -332,8 +337,8 @@ fingerprint without a verdict:
       "started_at": "2026-12-19T09:40:00Z",
       "ended_at": "2026-12-19T10:15:00Z",
       "findings": 1,
-      "run_sha256": "aca5c9d8ec78bbbd6773f11b5ce0a557ea6f5856b60d0ac437688d7fb51c6e50",
-      "findings_sha256": "d00ca49c7dfaee9f8f81e466edccfc93b88c0cc054d1388c613cfb4de2c5ec7f"
+      "run_sha256": "316770470d37198c38dc27b1caa6b664df598dbd91b5dfe48f730095fa23c285",
+      "findings_sha256": "7a800ad12f1b456a674919ba74253b5ddf4f1b4255e881604159ab866a11c8f4"
     }
   ],
   "findings": [
@@ -387,10 +392,20 @@ fingerprint without a verdict:
 
 Each entry in `runs`, one per run merged, in time order (`ended_at` as an instant, then `id`):
 `id`, `source`, `repo`, `full` (the run's `scope.full`), `commit`, `depth`, `started_at`,
-`ended_at`, `findings` (how many lines the run had), and `run_sha256` and `findings_sha256`:
-the SHA-256, in hex, of `run.json`'s parsed value and of the run's findings as one array,
-each written as compact JSON (`JSON.stringify`). Both are required; they are how a reused run
-id is caught.
+`ended_at`, `findings` (how many lines the run had), and `run_sha256` and `findings_sha256`,
+the digests that catch a reused run id.
+
+**The digests.** `run_sha256` is the SHA-256, as 64 lower-case hex digits, of `run.json`'s
+parsed value in canonical form; `findings_sha256` is the same of the run's findings as one
+array, in file order. The canonical form is RFC 8785 (JSON Canonicalization Scheme): object
+keys sorted at every level by their UTF-16 code units, arrays in their given order, no
+whitespace, strings and numbers serialised as ECMAScript's `JSON.stringify` does, encoded as
+UTF-8. So a `run.json` rewritten with its keys in another order or spaced differently is the
+same run; a changed value, or findings in another order, is not.
+
+Only `merge` writes and checks the digests. Every other reader treats both as opaque text:
+it never recomputes or validates them. Both are required keys of version 1: a kept list with
+a run that lacks either is refused, with one error naming that run.
 
 Each entry in `findings`:
 

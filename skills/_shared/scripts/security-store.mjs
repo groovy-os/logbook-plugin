@@ -140,6 +140,39 @@ function refuseGitTree(dir) {
     );
 }
 
+/**
+ * Place a run folder, the same way for new-run (before it exists) and merge:
+ * its real path must be <real security folder>/<host>/<board>/runs/<id>. A
+ * symlink to elsewhere below .logbook/security is refused with that reason,
+ * so the two commands always agree about where a run is.
+ * Returns { security, real, place }, every path real.
+ */
+function placeReal(home, runPath) {
+  const security = realDest(join(home, ".logbook", "security"));
+  const real = realDest(runPath);
+  const place = placeRun(real.split(sep), security.split(sep));
+  if (!place.error) return { security, real, place };
+  const lexical = join(home, ".logbook", "security");
+  if (runPath.startsWith(lexical + sep)) {
+    let d = lexical;
+    for (const part of runPath.slice(lexical.length).split(sep).filter(Boolean)) {
+      d = join(d, part);
+      let link = false;
+      try {
+        link = lstatSync(d).isSymbolicLink();
+      } catch {
+        break; // not made yet: nothing below it can be a link
+      }
+      if (link)
+        throw new Refused(
+          `${basename(d)} is a symlink (${d}) below ~/.logbook/security; the folders below it must be real folders, ` +
+            `so new-run and merge agree on where a run is. Nothing written.`,
+        );
+    }
+  }
+  throw new Refused(`${place.error} (home is ${home}); got ${real}`);
+}
+
 /** Tighten each folder from `top` down to `dir` (inside it, both real paths) to 0700. */
 function tightenChain(top, dir) {
   let d = top;
@@ -284,10 +317,12 @@ function newRun(args) {
   const { home, store } = storeDir(opts);
   const id = newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
   const run = join(store, "runs", id);
-  // Checked where the folders would really go, before any is made.
+  // Placed and checked where the folders would really go, before any is made,
+  // by the same rule merge applies.
+  const { security } = placeReal(home, run);
   refuseGitTree(run);
   mkdirSync(run, { recursive: true, mode: DIR_MODE });
-  tightenChain(realpathSync(join(home, ".logbook", "security")), realpathSync(run));
+  tightenChain(security, realpathSync(run));
   process.stdout.write(`${run}\n`);
   return 0;
 }
@@ -299,10 +334,7 @@ function merge(args) {
   const given = resolve(opts._[0]);
   if (!existsSync(given) || !statSync(given).isDirectory()) throw new CannotRun(`no run folder at ${given}`);
   // Both sides as real paths, so a symlinked .logbook places like a plain one.
-  const runDir = realpathSync(given);
-  const security = realDest(join(home, ".logbook", "security"));
-  const place = placeRun(runDir.split(sep), security.split(sep));
-  if (place.error) throw new Refused(`${place.error} (home is ${home}); got ${runDir}`);
+  const { security, real: runDir, place } = placeReal(home, given);
   const store = dirname(dirname(runDir));
   refuseGitTree(runDir);
 

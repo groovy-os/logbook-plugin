@@ -356,3 +356,32 @@ describe("round 1: whole writes, the lock, refusals", () => {
     assert.equal(kept(home).findings[0].kind, "a-later-kind");
   });
 });
+
+describe("round 2: a symlink below the security folder", () => {
+  /** A home whose security/<host> folder is a link to a plain folder elsewhere. */
+  function linkedHost() {
+    const home = freshHome();
+    const elsewhere = join(scratch, `elsewhere-${homes}`);
+    mkdirSync(elsewhere);
+    mkdirSync(join(home, ".logbook", "security"), { recursive: true });
+    symlinkSync(elsewhere, join(home, ".logbook", "security", "reports.example.test"));
+    return { home, elsewhere };
+  }
+
+  test("new-run refuses it, says why, and creates nothing", () => {
+    const { home, elsewhere } = linkedHost();
+    const r = cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "logbook-audit"]);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, /reports\.example\.test is a symlink.*below ~\/\.logbook\/security.*must be real folders/);
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+
+  test("merge refuses it with the same reason", () => {
+    const { home, elsewhere } = linkedHost();
+    const dir = writeRun(home, run({ id: "r1" }), [finding()]);
+    const r = cli(home, ["merge", dir]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /reports\.example\.test is a symlink.*below ~\/\.logbook\/security.*must be real folders/);
+    assert.equal(existsSync(join(elsewhere, "reports", "findings.json")), false);
+  });
+});
