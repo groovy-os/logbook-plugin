@@ -1,13 +1,8 @@
 # Mode: security
 
 Shape: audit-led
-Status: planned
+Status: built
 Name: A security audit
-
-> **Trial draft (2026-12-19).** The audit in **Steps** runs from
-> `references/security/audit.md` and can be followed on its own. Three things still stand
-> between this file and `Status: built`: SKILL.md does not run audit-led steps yet, the draft
-> has no place for findings, and the session opener still says "not built yet".
 
 ## What it is for
 
@@ -20,6 +15,14 @@ It is not a substitute for a professional test of a system that holds regulated 
 never says an app is secure: it says what it checked, what it found and what it did not
 check. For one suspected bug use `logbook:explore`; for a new feature's permissions use the
 `feature` mode, which settles them before the build.
+
+**It needs the repo's architecture map** (`.logbook/map/`): the map's entry points are the
+audit's scope and the denominator of its coverage line. In a repo without one, say so,
+offer `/logbook:map init`, and write nothing (SKILL.md, **Audit-led modes**).
+
+It reads code only. Findings are kept on the person's machine in the findings folder
+(`<skill dir>/../_shared/references/security-findings.md`), never in the repo, and reach the
+board only as the fix logs the person approves.
 
 ## Reading
 
@@ -57,16 +60,21 @@ before findings are shown. `default`: assumed when the code or the docs give a c
 | `what-matters-most` | What must not leak or be lost | The stores holding credentials, other tenants' data, money and personal data are named. | default | default | settle |
 | `coverage` | What was examined | Every entry point is marked examined, partly examined or not examined, per kind. | settle | settle | settle |
 | `second-reader` | Every finding was challenged | No finding carries a severity until a second reader tried to disprove it from the code. | settle | settle | settle |
-| `proof-target` | What may be tested live | Only for proof against a running app: the local or preview address the person names. | assume | assume | settle |
 
 What each depth does:
 
 - **quick**: the doors and access control only, on the entry points that reach the stores
-  that matter most. One finder per door, one refuter.
-- **standard** (the default): every lane and every kind in `references/security/kinds/`.
-- **deep**: standard, then proof: each confirmed finding of high severity or above is tried
-  against the app running locally or on a preview the person names. Never against
-  production, never against another company's service. (Not built in the trial.)
+  that matter most. One finder per door, one second reader. The coverage line still counts
+  every entry point on the map, so a quick audit never reads as a whole one, and its run is
+  never `full`.
+- **standard** (the default, also when the person names no depth): every lane and every
+  kind in `references/security/kinds/`.
+- **deep**: **not available yet.** It would be standard, then each confirmed finding of high
+  severity or above tried against the app running locally or on a preview the person names
+  (never production, never another company's service). That needs skills that act on a
+  running app, which come later. When the person asks for deep, say in one line: "Deep
+  (trying findings against the running app) isn't available yet, so this runs at standard."
+  and run standard. The `deep` column above is kept for then.
 
 ## Questions this mode raises
 
@@ -78,25 +86,29 @@ Ask only what the code and the docs leave open, each with a recommendation:
   the ones holding credentials and other tenants' content.
 - `scope`: "Leave `<other repo, generated code, the marketing site>` out?" Recommend leaving
   out what holds no user data and no credentials.
-- `proof-target` (deep only): "Which address may I test against?" Recommend the local dev
-  server; never offer production.
 
 ## Steps (audit-led only)
 
-These replace steps 3 and 4.
+These replace steps 3 and 4. SKILL.md (**Audit-led modes**) keeps the step banners, the
+draft and the filing around them.
 
 ### Step 3 of 6 · Findings
 
-Run the audit in `references/security/audit.md`. It hands lanes to finders, merges what they
-report, gives every finding to a refuter, grades what survives and writes the findings file
-and the coverage file (formats in `references/security/finding-format.md`).
+Run the audit in `references/security/audit.md`. It makes a run folder through the findings
+store, hands lanes to finders, merges what they report by sink, gives every finding to a
+fresh second reader, joins what survives into the run's files and merges the run into the
+store (formats in `<skill dir>/../_shared/references/security-findings.md`). The draft
+records the run folder and how far it got (`audit`), never a finding.
 
-Then show, in at most about 30 lines:
+Then show, in at most about 30 lines. The first line is the first line of the run's
+`summary.md`, which `security-run.mjs join` wrote from the coverage files: never retype or
+round it.
 
 ```
 Step 3 of 6 · Findings
 
-Checked <N> of <M> entry points at <commit>. Not checked: <the list, or "none">.
+Checked <N> of <M> entry points at <commit>, <depth> depth.
+Partly read: <the list, with what was left>. Not checked: <the list, or "none">.
 <a> confirmed · <b> unclear, would need the running app · <c> disproved and dropped
 
 Critical
@@ -110,19 +122,31 @@ Nothing here says the app is safe. It says what a careful reading found.
 ```
 
 Never round coverage up, and never write "secure", "passed" or "no issues". When nothing
-was confirmed, say "Nothing confirmed in what was checked", followed by the coverage line.
+was confirmed, say "Nothing confirmed in what was checked", after the coverage line.
 
 ### Step 4 of 6 · Triage
 
-Go through the confirmed findings worst first, at most four a round. For each, one question
-with these choices:
+Read the confirmed findings from the store's `findings.json` (this run's, by `last_run`) and
+the decisions already made from `triage.json`: a finding that already has a decision other
+than `open` is not asked again, so a resumed triage goes on where it stopped. Go through the
+rest worst first, at most four a round, one question each with the question tool, its title
+as the question and one line of who can do what:
 
-- **File a log** (Recommended for critical and high).
-- **Accept it**: the person gives a reason, which is kept with the finding.
+- **File a log** (Recommended for critical and high; for medium and low, recommend what the
+  finding's gain suggests, and say why in one line).
+- **Accept it**: the person gives a reason, in their words.
 - **Not a problem**: the person says why (an intended behaviour the docs did not state). The
-  finding is closed as disproved by the person, and the reason is offered as a line for the
-  repo's docs so the next audit does not raise it again.
-- **Look closer**: send it to another refuter with the person's note.
+  reason is offered as a line for the repo's docs so the next audit does not raise it again;
+  writing it is a log like any other, never an edit made here.
+- **Look closer**: a fresh second reader reads it again with the person's note
+  (`references/security/audit.md`, **Look closer**); its verdict comes back in a later
+  round.
+
+Every decision is recorded at once in the board's `triage.json`, through
+`security-store.mjs decide` (SKILL.md, **Audit-led modes**): **Accept it** as `accepted` and
+**Not a problem** as `not-a-problem`, each with the person's reason. **File a log** is
+recorded as `filed` once the log exists (step 6), with its ref; until then the finding stays
+`open`. Look closer records nothing.
 
 Unclear findings are listed once, with what would settle each. Findings that share one fix
 are offered as one log.
@@ -130,7 +154,8 @@ are offered as one log.
 ## What is filed
 
 - **One log per fix**, not per finding: findings closed by the same change go in one log.
-  An **epic** when there are more than three logs.
+  An **epic** when there are more than three logs. Each log in the plan names the findings
+  it closes by fingerprint (`closes`), so filing records each decision.
 - Each log follows `references/log-template.md` and adds:
   - who can do what, in one sentence, and what they gain;
   - the evidence, each line with `file:line`;
@@ -141,8 +166,10 @@ are offered as one log.
     work that touches sign-in or permissions.
 - **Never paste a secret's value** into a log; name the file, the line and the variable.
 - **Findings stay out of the repo.** The map may say that tenancy is enforced in code; it
-  must not say which request reads another tenant's rows. Details live in the findings file
-  and in the logs.
+  must not say which request reads another tenant's rows. Details live in the findings
+  folder and in the logs.
+- **Workers never write to the board.** Finders and second readers read code and write only
+  under the run folder's `work/`; the director files the logs.
 - A kind of finding that appears three times or more is offered as a proposed harness rule.
 
 ## Done well looks like
@@ -152,6 +179,6 @@ are offered as one log.
 - Every finding has evidence at the entry point, at the missing or wrong check and at the
   effect, each as `file:line` a reader can open.
 - Every entry point in the scope appears in the coverage file.
-- No finding has a severity without a refuter's verdict.
+- No finding has a severity without a second reader's verdict.
 - Gaps with no gain to an attacker are listed as hardening notes, not as findings.
 - The summary's counts add up, and it says what was not checked.
