@@ -343,6 +343,25 @@ script refuses to write inside a git working tree. A finding names a secret's fi
 variable, never its value. The files' shapes are in
 `skills/_shared/references/security-findings.md`; the skills that fill it come later.
 
+**Bringing in a Claude Security report.** After a Claude Security scan, leave its
+`CLAUDE-SECURITY-<timestamp>/` folder where it wrote it, inside the repo, and run, from the
+plugin's folder:
+
+```sh
+node skills/_shared/scripts/security-import.mjs /path/to/repo/CLAUDE-SECURITY-<timestamp> \
+  --server https://www.logbk.dev --board <board slug>
+```
+
+Each finding joins the list as `confirmed`, under the source `claude-security`, with the
+report's commit. A weakness that is already listed at the same place (the same file and
+function) becomes one entry with two sources, not two. Import the folder, not the `.sarif`
+inside it: the folder carries the verdicts and the places Claude Security folded together.
+Any other scanner's SARIF 2.1.0 file comes in the same way with `--sarif <file>`, as
+`suspected`, under the tool's name. Importing the same report again changes nothing. The repo
+is named from its origin remote; pass `--repo owner/name` when it has none. How each
+scanner's states, severities and categories map is in the reference file, under "Importing
+another scanner's results".
+
 ---
 
 ## Configuration

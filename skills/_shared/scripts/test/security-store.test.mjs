@@ -82,6 +82,20 @@ describe("dir and new-run", () => {
     for (const d of [dir, dirname(dir), storeOf(home), dirname(storeOf(home)), join(home, ".logbook", "security")]) assert.equal(mode(d), 0o700, d);
     assert.equal(cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "Bad Source"]).code, 3);
   });
+
+  test("new-run --id makes the folder an importer named, and the same id again gives the same folder", () => {
+    const home = freshHome();
+    const args = ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner", "--id", "20261219T101500Z-example-scanner-0a1b2c3d"];
+    const first = cli(home, args);
+    assert.equal(first.code, 0, first.stderr);
+    assert.equal(first.stdout.trim(), join(storeOf(home), "runs", "20261219T101500Z-example-scanner-0a1b2c3d"));
+    assert.equal(mode(first.stdout.trim()), 0o700);
+    const again = cli(home, args);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(again.stdout.trim(), first.stdout.trim());
+    for (const bad of ["../up", "-x", ".hidden", "a b", "x".repeat(101)])
+      assert.equal(cli(home, ["new-run", "--server", SERVER, "--board", "reports", "--source", "example-scanner", "--id", bad]).code, 3, bad);
+  });
 });
 
 describe("merge", () => {

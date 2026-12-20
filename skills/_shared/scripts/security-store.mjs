@@ -4,8 +4,9 @@
 //
 //   node security-store.mjs dir --server <origin> --board <slug>
 //       print the board's findings folder; writes nothing
-//   node security-store.mjs new-run --server <origin> --board <slug> --source <source>
-//       make a new run's folder (0700) and print its path
+//   node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>]
+//       make a new run's folder (0700) and print its path; --id names it (an
+//       importer's run is named after its report), else the time and 4 hex
 //   node security-store.mjs merge <run folder> [--json]
 //       check the run's files and merge it into findings.json beside runs/
 //
@@ -47,6 +48,7 @@ import { fileURLToPath } from "node:url";
 import {
   KEPT_FILE,
   RUN_FILES,
+  RUN_ID_RE,
   SOURCE_RE,
   checkCoverage,
   checkKept,
@@ -63,7 +65,7 @@ import {
 
 const USAGE = `usage:
   node security-store.mjs dir --server <origin> --board <slug> [--home <dir>]
-  node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--home <dir>]
+  node security-store.mjs new-run --server <origin> --board <slug> --source <source> [--id <run id>] [--home <dir>]
   node security-store.mjs merge <run folder> [--json] [--home <dir>]`;
 
 class CannotRun extends Error {}
@@ -311,11 +313,13 @@ function dir(args) {
 }
 
 function newRun(args) {
-  const opts = parseArgs(args, { bool: [], value: ["server", "board", "source", "home"] });
+  const opts = parseArgs(args, { bool: [], value: ["server", "board", "source", "home", "id"] });
   if (opts._.length) throw new CannotRun(`unexpected argument ${JSON.stringify(opts._[0])}\n${USAGE}`);
   if (!SOURCE_RE.test(opts.source || "")) throw new CannotRun(`--source must be lower-case letters, digits, \`.\` or \`-\`\n${USAGE}`);
+  // An importer names its run after the report, so importing it again lands in the same run.
+  if (opts.id !== undefined && !RUN_ID_RE.test(opts.id)) throw new CannotRun(`--id must be letters, digits, \`.\`, \`_\` or \`-\`, at most 100\n${USAGE}`);
   const { home, store } = storeDir(opts);
-  const id = newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
+  const id = opts.id ?? newRunId(new Date().toISOString(), opts.source, randomBytes(2).toString("hex"));
   const run = join(store, "runs", id);
   // Placed and checked where the folders would really go, before any is made,
   // by the same rule merge applies.
