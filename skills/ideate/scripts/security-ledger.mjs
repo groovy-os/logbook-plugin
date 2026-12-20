@@ -406,7 +406,7 @@ export function nextStep(l) {
     case "READY":
       return "join";
     default:
-      return "merge (the store's)";
+      return "store";
   }
 }
 

@@ -20,21 +20,30 @@
 //   node security-run.mjs give-up <run folder> --lane <id> | --batch <id> --reason "<one line>"
 //   node security-run.mjs batches <run folder> [--batch <id>=<finding id>,...]...
 //   node security-run.mjs join <run folder> [--end "<one line>"]
+//   node security-run.mjs store <run folder>
+//       the run's files written again from the ledger where they differ, then
+//       the findings store's merge on the folder, under the run's lock
 //   node security-run.mjs triage <run folder> [--also <run id>]...
 //
-// Every command but server, status and triage changes the run: it refuses a
-// link anywhere in the run folder and a run folder inside a git working tree,
-// makes every folder 0700 and every file 0600, and works under the store's
-// lock on work/. Every refusal says what is wrong and, on a line of its own,
-// `next=` the step that gets the run moving again.
+// Every command first proves its folder is a run folder: its real path is
+// where the findings store puts runs (<home>/.logbook/security/<server
+// host>/<board>/runs/<run id>), outside any git working tree; anything else
+// is refused with nothing read or changed. Every command but server, status
+// and triage changes the run: it refuses a link anywhere in the run folder,
+// works under the store's lock on work/, and only once nothing is left to
+// refuse makes every folder 0700 and every file 0600 and writes. Every
+// refusal says what is wrong and, on a line of its own, `next=` the step that
+// gets the run moving again.
 //
 // Exit codes: 0 done (a step already done is done: nothing changes), 1 refused
 // (nothing changed; see next=), 3 could not run (a missing or bad argument).
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, chmodSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KEPT_FILE, RUN_ID_RE, SEVERITIES, TRIAGE_FILE, checkCoverage, checkKept, checkNotes, checkRun, checkRunFindings, checkTriage, parseFingerprint } from "../../_shared/scripts/security-rules.mjs";
+import { KEPT_FILE, RUN_ID_RE, SEVERITIES, TRIAGE_FILE, checkCoverage, checkKept, checkNotes, checkRun, checkRunFindings, checkTriage, parseFingerprint, placeRun } from "../../_shared/scripts/security-rules.mjs";
 import { takeLock, writeWhole } from "../../_shared/scripts/security-store.mjs";
 import { DEFAULT_ORIGIN, originOf, validKey } from "../../harness/scripts/harness-rules.mjs";
 import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
@@ -77,6 +86,7 @@ const USAGE = `usage:
   node security-run.mjs give-up <run folder> --lane <id> | --batch <id> --reason "<one line>"
   node security-run.mjs batches <run folder> [--batch <id>=<finding id>,...]...
   node security-run.mjs join <run folder> [--end "<one line>"]
+  node security-run.mjs store <run folder>
   node security-run.mjs triage <run folder> [--also <run id>]...`;
 
 /** The run's five files, as the store reads them. */
@@ -124,11 +134,11 @@ function workerArg(opts, cmd) {
 
 /** The git working tree holding `dir`, if any: findings never go into a repo. */
 function refuseGitTree(dir) {
-  let d = realpathSync(dir);
+  let d = dir;
   for (;;) {
     try {
       lstatSync(join(d, ".git"));
-      throw new Refusal(`${dir} is inside the git working tree ${d}. Findings never go into a repo; nothing written.`, "use the run folder security-store.mjs new-run made");
+      throw new Refusal(`${dir} is inside the git working tree ${d}. Findings never go into a repo; nothing was read or changed.`, "use the run folder security-store.mjs new-run made");
     } catch (e) {
       if (e instanceof Refusal) throw e;
     }
@@ -138,46 +148,83 @@ function refuseGitTree(dir) {
   }
 }
 
+/** The home folder, as the findings store reads it: $HOME, as a real path. */
+function homeNow() {
+  const h = process.env.HOME || homedir();
+  return existsSync(h) ? realpathSync(h) : resolve(h);
+}
+
+const NOT_A_RUN_NEXT = "use the run folder security-store.mjs new-run made (audit.run in the draft); for a new run, run security-store.mjs new-run";
+
+/**
+ * The run folder a command was given, proven before anything is read, walked
+ * or changed: its real path must be where the findings store puts runs,
+ * <home>/.logbook/security/<server host>/<board>/runs/<run id> (the store's own
+ * placing rule, placeRun), and it must not be inside a git working tree.
+ * Anything else is refused with nothing touched. Returns the real path.
+ */
 function runFolder(arg) {
   if (!arg) throw new CannotRun(`a run folder is required\n${USAGE}`);
-  const dir = resolve(arg);
-  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) throw new CannotRun(`no run folder at ${dir}: make one with security-store.mjs new-run`);
-  refuseGitTree(dir);
-  return dir;
+  const given = resolve(arg);
+  if (!existsSync(given) || !statSync(given).isDirectory()) throw new CannotRun(`no run folder at ${given}: make one with security-store.mjs new-run`);
+  const real = realpathSync(given);
+  const home = homeNow();
+  const security = join(home, ".logbook", "security");
+  const place = existsSync(security) ? placeRun(real.split(sep), realpathSync(security).split(sep)) : { error: `there is no ${security}, so no run folder yet` };
+  if (place.error) throw new Refusal(`${given} is not a run folder: ${place.error} (home is ${home}). Nothing was read or changed.`, NOT_A_RUN_NEXT);
+  refuseGitTree(real);
+  return real;
 }
 
 /**
- * Walk the run folder: a link anywhere is refused (the run folder holds plain
- * files only); with `tighten`, every folder becomes 0700 and every file 0600,
- * whoever wrote it.
+ * Refuse a link anywhere in the run folder (it holds plain files only). This
+ * pass reads and changes nothing; modes are tightened only after it passes
+ * and the command has nothing left to refuse (tightenAll).
  */
-function walk(dir, { tighten }) {
+function refuseLinks(dir) {
   // Another command may remove a file of its own (its lock, a temporary
-  // ledger) while this walk runs: a file gone in between is skipped.
-  const gone = (e) => e && e.code === "ENOENT";
+  // ledger) while this runs: a file gone in between is skipped.
   const visit = (d) => {
+    let names;
     try {
-      if (tighten) chmodSync(d, 0o700);
+      names = readdirSync(d);
     } catch (e) {
-      if (gone(e)) return;
+      if (e.code === "ENOENT") return;
       throw e;
     }
-    for (const name of readdirSync(d)) {
+    for (const name of names) {
       const p = join(d, name);
       let st;
       try {
         st = lstatSync(p);
       } catch (e) {
-        if (gone(e)) continue;
+        if (e.code === "ENOENT") continue;
         throw e;
       }
-      if (st.isSymbolicLink()) throw new Refusal(`${p} is a link; the run folder holds plain files only. Nothing changed.`, "remove that link, then run the command again");
+      if (st.isSymbolicLink()) throw new Refusal(`${p} is a link; the run folder holds plain files only. Nothing was changed.`, "remove that link, then run the command again");
       if (st.isDirectory()) visit(p);
-      else if (tighten)
+    }
+  };
+  visit(dir);
+}
+
+/** Every folder in the run folder 0700 and every file 0600, whoever wrote it. */
+function tightenAll(dir) {
+  const visit = (d) => {
+    try {
+      chmodSync(d, 0o700);
+    } catch (e) {
+      if (e.code === "ENOENT") return;
+      throw e;
+    }
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) visit(p);
+      else if (e.isFile())
         try {
           chmodSync(p, 0o600);
-        } catch (e) {
-          if (!gone(e)) throw e;
+        } catch (err) {
+          if (err.code !== "ENOENT") throw err;
         }
     }
   };
@@ -188,12 +235,48 @@ const work = (dir) => join(dir, "work");
 const slotDir = (dir, slot) => join(dir, "work", "slots", slot);
 const readIf = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
 
-/** Whether the store holds this run: its id in the board's findings.json. */
+/**
+ * Whether the store holds this run: its id in the board's findings.json. A
+ * findings.json that cannot be read is not taken as "not stored": the command
+ * cannot run until the person has looked at it.
+ */
 function isStored(dir) {
-  const text = readIf(join(dirname(dirname(dir)), KEPT_FILE));
+  const path = join(dirname(dirname(dir)), KEPT_FILE);
+  let text;
+  try {
+    text = readIf(path);
+  } catch (e) {
+    throw new CannotRun(`${path} cannot be read (${e.code ?? e.message}), so whether this run is stored is not known; tell the person, nothing was changed`);
+  }
   if (text === null) return false;
   const k = checkKept(text);
-  return !k.errors.length && k.kept.runs.some((r) => r.id === basename(dir));
+  if (k.errors.length) throw new CannotRun(`${path} cannot be read, so whether this run is stored is not known; tell the person, nothing was changed:\n  ${k.errors.join("\n  ")}`);
+  return k.kept.runs.some((r) => r.id === basename(dir));
+}
+
+/** The store's lock is taken over once it is this old (security-store.mjs). */
+const LOCK_STALE_S = 120;
+
+/**
+ * Take the run's lock (the store's lock, on work/). When another command
+ * holds it for longer than the store waits, say how long until a lock left
+ * by a command that was stopped is taken over.
+ */
+function lockRun(dir) {
+  try {
+    return takeLock(work(dir));
+  } catch (e) {
+    let age = null;
+    try {
+      age = Math.round((Date.now() - statSync(join(work(dir), ".merge.lock")).mtimeMs) / 1000);
+    } catch {
+      throw e;
+    }
+    const wait = Math.max(1, LOCK_STALE_S - age);
+    throw new CannotRun(
+      `another command holds this run's lock (work/.merge.lock, taken ${age} s ago). If none is running (one was stopped part-way), the lock is taken over once it is ${LOCK_STALE_S / 60} minutes old: wait ${wait} s, then run the command again. Nothing was changed.`,
+    );
+  }
 }
 
 /** The ledger as it stands: { state: NEW | BROKEN | OK, ledger?, errors? }. */
@@ -222,8 +305,8 @@ function mapNow(root) {
 
 /**
  * Write a step's result: folders made, then the outputs deleted, then the
- * ledger, then old slots removed and readers' inputs written. A command
- * stopped anywhere is finished by running it again.
+ * ledger, then old slots removed and readers' inputs written, then the
+ * outputs. A command stopped anywhere is finished by running it again.
  */
 function apply(dir, { ledger, effects, unchanged }) {
   if (!unchanged) {
@@ -236,49 +319,77 @@ function apply(dir, { ledger, effects, unchanged }) {
     mkdirSync(slotDir(dir, x.slot), { recursive: true, mode: 0o700 });
     writeWhole(join(slotDir(dir, x.slot), x.name), x.text);
   }
-  // join's five files: after the ledger, so a join cut short is finished by joining again.
-  if (effects.outputs) for (const f of OUTPUTS) writeWhole(join(dir, f), effects.outputs[f]);
+  // The run's files: after the ledger, so a join cut short is finished by joining again.
+  if (effects.outputs) for (const [f, text] of Object.entries(effects.outputs)) writeWhole(join(dir, f), text);
+}
+
+/** The run's files that are missing or differ from what the ledger makes. */
+function outputsDiffer(dir, files) {
+  return OUTPUTS.filter((f) => readIf(join(dir, f)) !== files[f]);
 }
 
 /**
- * A command that changes the run: the walk, the lock, the run's state, then
- * `step(ledger)` → { ledger, effects }. NEW, BROKEN and STORED runs are
- * refused here (start handles NEW itself).
+ * A command that changes the run. The order, before anything is changed:
+ * the folder is proven a run folder (runFolder, by the caller), no link
+ * anywhere in it, then the lock, then the run's state (stored, broken, not
+ * started), then the step itself. Only when the step has nothing left to
+ * refuse are modes tightened and its result written; `inside(r)` then runs
+ * while the lock is still held. A refusal therefore changes nothing.
  */
-function mutate(dir, step, { allowNew = false, stored } = {}) {
-  walk(dir, { tighten: true });
-  if (!existsSync(work(dir))) {
+function mutate(dir, step, { allowNew = false, stored, inside } = {}) {
+  refuseLinks(dir);
+  const w = work(dir);
+  if (!existsSync(w)) {
+    if (isStored(dir)) throw new Refusal(`run ${basename(dir)} is in the store already; it cannot start again`, STORED_NEXT);
     if (!allowNew) throw new Refusal("this run has not started: there is no work/ledger.json", "start");
-    mkdirSync(work(dir), { mode: 0o700 });
+    mkdirSync(w, { recursive: true, mode: 0o700 });
   }
-  const unlock = takeLock(work(dir));
+  let done = false;
+  let unlock;
   try {
-    for (const f of readdirSync(work(dir))) if (/^\.ledger\.json\..*\.tmp$/.test(f)) rmSync(join(work(dir), f), { force: true });
+    unlock = lockRun(dir);
     const st = readLedger(dir);
-    if (st.state === "BROKEN") throw new Refusal(`work/${LEDGER} cannot be trusted:\n  ${st.errors.join("\n  ")}`, BROKEN_NEXT);
-    if (st.state === "NEW" && !allowNew) throw new Refusal("this run has not started: there is no work/ledger.json", "start");
-    if (st.state === "OK" && isStored(dir)) {
-      if (stored) return stored(st.ledger);
-      throw new Refusal(`run ${basename(dir)} is in the store already; it does not change any more`, STORED_NEXT);
+    let r;
+    if (isStored(dir)) {
+      if (!(st.state === "OK" && stored)) throw new Refusal(`run ${basename(dir)} is in the store already; it does not change any more`, STORED_NEXT);
+      r = stored(st.ledger);
+    } else {
+      if (st.state === "BROKEN") throw new Refusal(`work/${LEDGER} cannot be trusted:\n  ${st.errors.join("\n  ")}`, BROKEN_NEXT);
+      if (st.state === "NEW" && !allowNew) throw new Refusal("this run has not started: there is no work/ledger.json", "start");
+      r = step(st.state === "NEW" ? null : st.ledger);
     }
-    const r = step(st.state === "NEW" ? null : st.ledger);
+    // Nothing is left to refuse: only now is anything changed.
+    tightenAll(dir);
+    for (const f of readdirSync(w)) if (/^\.ledger\.json\..*\.tmp$/.test(f)) rmSync(join(w, f), { force: true });
     apply(dir, r);
-    return r;
+    const result = inside ? inside(r) : r;
+    done = true;
+    return result;
   } finally {
-    unlock();
+    if (unlock) unlock();
+    // A start refused in a folder it had to make work/ for leaves no work/ behind
+    // (unless another command has written into it meanwhile).
+    if (!done && allowNew)
+      try {
+        if (readdirSync(w).length === 0) rmdirSync(w);
+      } catch {
+        // already gone, or not empty: leave it
+      }
   }
 }
 
 /** What the run looks like now, for status and for every command's answer. */
 function describe(dir, l) {
   const p = phase(l);
-  const outputsPresent = OUTPUTS.every((f) => existsSync(join(dir, f)));
   const inputsMissing = (l.batches || []).filter((b) => b.state === "pending" && !existsSync(join(slotDir(dir, b.slot), "findings.jsonl"))).map((b) => b.id);
-  const map = l.kind === "audit" ? compareScope(l.scope, mapNow(l.root)) : null;
+  // Once joined, the run is judged by the map as it was at the join.
+  const map = l.kind !== "audit" ? null : l.joined ? l.joined.map : compareScope(l.scope, mapNow(l.root));
   const f = fullnessOf(l, map);
   let next = nextStep(l);
-  if (p === "JOINED") next = outputsPresent ? `merge (the store's): security-store.mjs merge ${dir}` : "join (the run's files are missing)";
-  else if (inputsMissing.length) next = `batches (the input file of ${inputsMissing.join(", ")} is missing)`;
+  if (p === "JOINED") {
+    const differ = outputsDiffer(dir, outputsOf(l).files);
+    next = differ.length ? `store (the run's files differ from its ledger: ${differ.join(", ")}; store writes them again from the ledger before the store merges them)` : "store";
+  } else if (inputsMissing.length) next = `batches (the input file of ${inputsMissing.join(", ")} is missing)`;
   const worker = (w) => ({ id: w.id, state: w.state, attempts: w.attempts, slot: slotDir(dir, w.slot), ...(w.reason ? { reason: w.reason } : {}) });
   const out = {
     run: l.run,
@@ -295,7 +406,10 @@ function describe(dir, l) {
     next,
   };
   if (map && !(map.readable && !map.added.length && !map.removed.length && !map.changed.length))
-    out.warning = map.readable ? "the map changed since the run started: this run will not be full (carry on, or start a new run)" : "the map cannot be read at the run's root: this run will not be full";
+    out.warning = l.joined
+      ? "the map had changed when the run was joined: this run is not full"
+      : map.readable
+        ? "the map changed since the run started: this run will not be full (carry on, or start a new run)" : "the map cannot be read at the run's root: this run will not be full";
   return out;
 }
 
@@ -308,7 +422,6 @@ function startCmd(args) {
   const opts = parseArgs(args, ["root", "repo", "commit", "depth", "narrow", "kinds", "closer"], ["lane"]);
   if (opts._.length !== 1) throw new CannotRun(`start needs one run folder\n${USAGE}`);
   const dir = runFolder(opts._[0]);
-  if (!RUN_ID_RE.test(basename(dir))) throw new CannotRun(`${dir} is not a run folder security-store.mjs new-run made`);
   let ask;
   if (opts.closer !== undefined) {
     for (const k of ["root", "depth", "narrow", "kinds"]) if (opts[k] !== undefined) throw new CannotRun(`a closer look takes --closer, --repo and --commit only\n${USAGE}`);
@@ -360,14 +473,40 @@ function statusCmd(args) {
   const opts = parseArgs(args, []);
   if (opts._.length !== 1) throw new CannotRun(`status needs one run folder\n${USAGE}`);
   const dir = runFolder(opts._[0]);
-  walk(dir, { tighten: false });
+  refuseLinks(dir);
   const st = readLedger(dir);
+  const stored = isStored(dir);
+  if (stored && st.state !== "OK") return print({ run: basename(dir), phase: "STORED", next: STORED_NEXT, ...(st.errors ? { errors: st.errors } : {}) }), 0;
   if (st.state === "NEW") return print({ run: basename(dir), phase: "NEW", next: "start" }), 0;
   if (st.state === "BROKEN") return print({ run: basename(dir), phase: "BROKEN", errors: st.errors, next: BROKEN_NEXT }), 0;
   const out = describe(dir, st.ledger);
-  if (isStored(dir)) Object.assign(out, { phase: "STORED", next: STORED_NEXT });
+  if (stored) Object.assign(out, { phase: "STORED", next: STORED_NEXT });
   print(out);
   return 0;
+}
+
+/**
+ * Whether a worker's slot, accepted already, would now give other claims than
+ * those the ledger keeps: its files changed (or went) since `accept` read them.
+ */
+function slotChangedSince(l, w, files) {
+  const copy = JSON.parse(JSON.stringify(l));
+  try {
+    if (w.lane !== undefined) {
+      const lane = copy.lanes.find((x) => x.id === w.lane);
+      Object.assign(lane, { state: "pending", claims: null });
+      const again = acceptLane(copy, w.lane, files).ledger.lanes.find((x) => x.id === w.lane).claims;
+      return JSON.stringify(again) !== JSON.stringify(l.lanes.find((x) => x.id === w.lane).claims);
+    }
+    const b = copy.batches.find((x) => x.id === w.batch);
+    Object.assign(b, { state: "pending", verdicts: null, verdicts_ignored: [] });
+    const again = acceptBatch(copy, w.batch, files).ledger.batches.find((x) => x.id === w.batch);
+    const was = l.batches.find((x) => x.id === w.batch);
+    return JSON.stringify([again.verdicts, again.verdicts_ignored]) !== JSON.stringify([was.verdicts, was.verdicts_ignored]);
+  } catch (e) {
+    if (e instanceof Refusal) return true;
+    throw e;
+  }
 }
 
 function acceptCmd(args) {
@@ -375,15 +514,23 @@ function acceptCmd(args) {
   if (opts._.length !== 1) throw new CannotRun(`accept needs one run folder\n${USAGE}`);
   const w = workerArg(opts, "accept");
   const dir = runFolder(opts._[0]);
+  let note = null;
   const r = mutate(dir, (l) => {
     if (w.lane !== undefined) {
       const lane = l.lanes.find((x) => x.id === w.lane);
       const at = lane ? slotDir(dir, lane.slot) : null;
-      return acceptLane(l, w.lane, at ? { findings: readIf(join(at, "findings.jsonl")), coverage: readIf(join(at, "coverage.json")), notes: readIf(join(at, "notes.jsonl")) } : {});
+      const files = at ? { findings: readIf(join(at, "findings.jsonl")), coverage: readIf(join(at, "coverage.json")), notes: readIf(join(at, "notes.jsonl")) } : {};
+      if (lane && lane.state === "accepted" && slotChangedSince(l, w, files))
+        note = `lane ${w.lane} was accepted already, and its slot has changed since. Nothing changed: the ledger keeps what was accepted. To read the new files, reopen --lane ${w.lane} and brief a finder again.`;
+      return acceptLane(l, w.lane, files);
     }
     const b = (l.batches || []).find((x) => x.id === w.batch);
-    return acceptBatch(l, w.batch, b ? readIf(join(slotDir(dir, b.slot), "verdicts.jsonl")) : null);
+    const text = b ? readIf(join(slotDir(dir, b.slot), "verdicts.jsonl")) : null;
+    if (b && b.state === "accepted" && slotChangedSince(l, w, text))
+      note = `batch ${w.batch} was accepted already, and its verdicts file has changed since. Nothing changed: the ledger keeps what was accepted. To read it again, reopen --batch ${w.batch} and brief a second reader again.`;
+    return acceptBatch(l, w.batch, text);
   });
+  if (note) process.stderr.write(`security-run: ${note}\n`);
   print(describe(dir, r.ledger));
   return 0;
 }
@@ -473,12 +620,52 @@ function joinCmd(args) {
         const same = OUTPUTS.every((f) => readIf(join(dir, f)) === files[f]);
         if (!same) throw new Refusal(`run ${basename(dir)} is in the store already, and its files differ from its ledger`, STORED_NEXT);
         result = { files, counts, stored: true };
-        return { ledger: l };
+        return { ledger: l, effects: { mkSlots: [], rmSlots: [], clearOutputs: false, inputs: [] }, unchanged: true };
       },
     },
   );
-  print({ ...result.counts, next: result.stored ? STORED_NEXT : `merge (the store's): security-store.mjs merge ${dir}` });
+  print({ ...result.counts, next: result.stored ? STORED_NEXT : "store" });
   return 0;
+}
+
+const STORE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "_shared", "scripts", "security-store.mjs");
+
+/**
+ * Keep a joined run in the findings store. Under the run's lock: the five
+ * files are worked out again from the ledger and any that differ or are
+ * missing are written again, then the store's own merge runs on the folder,
+ * its output and exit code passed through. Nothing edited after the join can
+ * reach the store, and no other command can change the run meanwhile. On a
+ * run already stored, the files are made the ledger's again and the store's
+ * merge says nothing changed.
+ */
+function storeCmd(args) {
+  const opts = parseArgs(args, []);
+  if (opts._.length !== 1) throw new CannotRun(`store needs one run folder\n${USAGE}`);
+  const dir = runFolder(opts._[0]);
+  let rewritten = [];
+  const keep = (l) => {
+    const { files } = outputsOf(l);
+    rewritten = outputsDiffer(dir, files);
+    return { ledger: l, effects: { mkSlots: [], rmSlots: [], clearOutputs: false, inputs: [], outputs: Object.fromEntries(rewritten.map((f) => [f, files[f]])) }, unchanged: true };
+  };
+  return mutate(
+    dir,
+    (l) => {
+      if (phase(l) !== "JOINED") throw new Refusal(`store keeps a joined run; this run is in ${phase(l)}`, nextStep(l));
+      return keep(l);
+    },
+    {
+      stored: keep,
+      inside: () => {
+        if (rewritten.length) process.stderr.write(`security-run: ${rewritten.join(", ")} differed from the ledger (changed or missing since the join); written again from it before the merge\n`);
+        const m = spawnSync(process.execPath, [STORE_SCRIPT, "merge", dir], { stdio: ["ignore", "inherit", "inherit"], env: process.env });
+        if (m.status === 0) return 0;
+        if (m.status === 1) process.stderr.write("next=tell the person: the findings store refused this run (above); nothing was stored\n");
+        return m.status ?? 3;
+      },
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -573,10 +760,10 @@ function triageCmd(args) {
   const store = dirname(dirname(dir));
   runIds.unshift(basename(dir));
   const keptPath = join(store, KEPT_FILE);
-  if (!existsSync(keptPath)) throw new Refusal(`run ${basename(dir)} is not in the store yet (no ${keptPath})`, `merge (the store's): security-store.mjs merge ${dir}`);
+  if (!existsSync(keptPath)) throw new Refusal(`run ${basename(dir)} is not in the store yet (no ${keptPath})`, "status, then store");
   const k = checkKept(readFileSync(keptPath, "utf8"));
   if (k.errors.length) throw new Refusal(`${keptPath} cannot be read:\n  ${k.errors.join("\n  ")}`, "tell the person; the store's file needs their attention");
-  if (!k.kept.runs.some((r) => r.id === basename(dir))) throw new Refusal(`run ${basename(dir)} is not in the store yet`, `status, then merge (the store's): security-store.mjs merge ${dir}`);
+  if (!k.kept.runs.some((r) => r.id === basename(dir))) throw new Refusal(`run ${basename(dir)} is not in the store yet`, "status, then store");
   const triagePath = join(store, TRIAGE_FILE);
   let triage = null;
   if (existsSync(triagePath)) {
@@ -588,7 +775,7 @@ function triageCmd(args) {
   // store: its finding is not lost silently, it is named.
   const stored = new Set(k.kept.runs.map((r) => r.id));
   const missing = runIds.slice(1).filter((id) => !stored.has(id));
-  for (const id of missing) process.stderr.write(`security-run: closer-look run ${id} is not in the store (cut short before join and merge); run status on it and follow its next=\n`);
+  for (const id of missing) process.stderr.write(`security-run: closer-look run ${id} is not in the store (cut short before it was stored); run status on it and follow its next=\n`);
   print({ ...triageList(k.kept, triage, runIds), also_not_in_store: missing });
   return 0;
 }
@@ -604,6 +791,7 @@ function main(argv) {
     if (cmd === "give-up") return giveUpCmd(rest);
     if (cmd === "batches") return batchesCmd(rest);
     if (cmd === "join") return joinCmd(rest);
+    if (cmd === "store") return storeCmd(rest);
     if (cmd === "triage") return triageCmd(rest);
     throw new CannotRun(`unknown command\n${USAGE}`);
   } catch (e) {
