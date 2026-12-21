@@ -65,6 +65,33 @@ characters, each acceptance criterion as met, not met or disputed with its evide
 risks and the files touched. Flight Deck shows the run beside the terminal. On a server
 without the tool the build is exactly as before, and a report that fails never fails a build.
 
+**Several agents on one log.** Each report says who is reporting, as far as the server's
+`report_run` takes it: a session id, local or cloud, the machine and the branch. The session
+id is `LOGBOOK_SESSION_ID` when that environment variable is set (Flight Deck sets it for the
+agents it starts), otherwise the Claude session id; a skill never writes it anywhere but the
+tool's `session` argument. When a claim's reply shows another agent already working on the
+log (`others_on_run`), `logbook:build` reads that agent's branch and pull request first, then
+works from the branch if it is pushed, or stops and says why. It never opens a second pull
+request for the same log unasked, never works in a folder another agent reports as its
+worktree, and never force-pushes a branch another agent reports. Messages sent to the run
+(`run_messages`) are read in the reply to every report: a person's message is direction
+within the log's scope, another agent's is information. A build that dispatches its own
+reviewer reports the verdict, and `logbook:review` asked for directly by a person, in the
+session they type into, reports its own (on a server without roles it is then an ordinary
+participant of the run). A reviewer that another agent dispatched, the loop's included,
+still writes nothing.
+
+**Roles.** On a server whose `report_run` takes `role`, `worktree` and `scope`, several
+agents can work on one log, each in its own worktree: `/logbook:loop` joins each log's run as
+`lead` right after it claims its batch (only when it has a session id of its own), so one session is tied to every log it drives; each
+builder it dispatches reports under a session id of its own, with its worktree and branch; an
+agent told to build a part of a log joins as `contributor` and names its part as `scope`; a
+review asked for directly joins as `reviewer`. A lead or a reviewer joins without claiming
+the log and is not counted as working on it. There is no setting for any of this: invoking
+the skill is enough. On a server without those arguments nothing joins in a role and the
+skills say nothing about roles; each of these behaviours is read from the tool's schema or
+from the reply, never tested by calling.
+
 **Screenshots.** For a UI log (one with the board's front-end label or a `ux-spec.md`),
 `logbook:build` takes a screenshot of each state the spec designs once its checks pass, using
 whatever the session already has (a browser tool, the repo's end-to-end driver, the app's own
@@ -109,7 +136,9 @@ into the log's run: the verdict with its round and count of blocking findings, e
 the reviewer failed as not met (and met again once a later round verifies it), and the
 non-blocking notes as risks. The reviewer itself still writes nothing to logbook. A unit that
 hits the fix-round cap shows as waiting on a person, with the recurring objection as its
-newest step.
+newest step. The orchestrator also reports its batch claim on each log and each fix round the
+builder pushes, and reads the run's messages in each reply (see **Several agents on one log**
+above).
 
 ---
 
