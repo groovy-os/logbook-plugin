@@ -430,3 +430,144 @@ describe("round 2: a symlink below the security folder", () => {
     assert.equal(existsSync(join(elsewhere, "reports", "findings.json")), false);
   });
 });
+
+describe("decide: the person's decision, into triage.json", () => {
+  const A = "access-control:lib/reports.ts#loadReports";
+  const B = "access-control:lib/teams.ts#listMembers";
+  /** A store holding two merged findings, A and B, in REPO. */
+  function withFindings() {
+    const home = freshHome();
+    assert.equal(cli(home, ["merge", writeRun(home, run({ id: "r1" }), [finding(), finding("lib/teams.ts#listMembers")])]).code, 0);
+    return home;
+  }
+  const where = ["--server", SERVER, "--board", "reports"];
+  const decide = (home, args, env) => cli(home, ["decide", ...where, "--repo", REPO, ...args], env);
+  const triagePath = (home) => join(storeOf(home), "triage.json");
+  const triage = (home) => JSON.parse(readFileSync(triagePath(home), "utf8"));
+
+  test("filed: writes triage.json whole, 0600, with the log, who and when", () => {
+    const home = withFindings();
+    const r = decide(home, ["--fingerprint", A, "--decision", "filed", "--log", "LOG-12", "--by", "Sam Rivera", "--at", "2026-12-19T11:02:00Z"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /recorded filed for access-control:lib\/reports\.ts#loadReports/);
+    assert.deepEqual(triage(home), { version: 1, decisions: [{ repo: REPO, fingerprint: A, decision: "filed", log: "LOG-12", by: "Sam Rivera", at: "2026-12-19T11:02:00Z" }] });
+    assert.equal(mode(triagePath(home)), 0o600);
+    assert.deepEqual(readdirSync(storeOf(home)).filter((f) => f.startsWith(".")), [], "no lock or temporary file left");
+  });
+
+  test("--at defaults to now, in the format's UTC form", () => {
+    const home = withFindings();
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "accepted", "--reason", "Internal tool only", "--by", "Sam"]).code, 0);
+    assert.match(triage(home).decisions[0].at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/);
+  });
+
+  test("a later decision replaces the earlier one; the same one again writes nothing", () => {
+    const home = withFindings();
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "accepted", "--reason", "Internal tool only", "--by", "Sam", "--at", "2026-12-19T11:00:00Z"]).code, 0);
+    assert.equal(decide(home, ["--fingerprint", B, "--decision", "not-a-problem", "--reason", "Members list is public by design", "--by", "Sam", "--at", "2026-12-19T11:01:00Z"]).code, 0);
+    const { ino, mtimeMs } = statSync(triagePath(home));
+    const again = decide(home, ["--fingerprint", A, "--decision", "accepted", "--reason", "Internal tool only", "--by", "Sam", "--at", "2026-12-20T09:00:00Z", "--json"]);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(JSON.parse(again.stdout).changed, false);
+    const s = statSync(triagePath(home));
+    assert.deepEqual([s.ino, s.mtimeMs], [ino, mtimeMs]);
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "filed", "--log", "LOG-40", "--by", "Ana", "--at", "2026-12-21T09:00:00Z"]).code, 0);
+    assert.deepEqual(
+      triage(home).decisions.map((d) => [d.fingerprint, d.decision, d.log ?? null, d.reason ?? null]),
+      [
+        [A, "filed", "LOG-40", null],
+        [B, "not-a-problem", null, "Members list is public by design"],
+      ],
+    );
+  });
+
+  test("refuses (exit 1, nothing written) a decision that breaks the format's rules", () => {
+    const home = withFindings();
+    const cases = [
+      [["--fingerprint", A, "--decision", "filed", "--by", "Sam"], /log/],
+      [["--fingerprint", A, "--decision", "accepted", "--by", "Sam"], /reason/],
+      [["--fingerprint", A, "--decision", "open", "--log", "LOG-1", "--by", "Sam"], /only with filed/],
+      [["--fingerprint", A, "--decision", "fixed", "--by", "Sam"], /decision/],
+      [["--fingerprint", A, "--decision", "open", "--by", "Sam", "--at", "2026-02-30T10:00:00Z"], /at/],
+    ];
+    for (const [args, why] of cases) {
+      const r = decide(home, args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.stderr, why);
+    }
+    assert.equal(existsSync(triagePath(home)), false);
+  });
+
+  test("refuses a finding the kept list does not hold, and a board with no kept list", () => {
+    const home = withFindings();
+    const r = decide(home, ["--fingerprint", "access-control:lib/other.ts#load", "--decision", "open", "--by", "Sam"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /not in .*findings\.json/);
+    const other = cli(home, ["decide", "--server", SERVER, "--board", "elsewhere", "--repo", REPO, "--fingerprint", A, "--decision", "open", "--by", "Sam"]);
+    assert.equal(other.code, 1);
+    assert.match(other.stderr, /no findings\.json/);
+    assert.equal(existsSync(triagePath(home)), false);
+    assert.equal(cli(home, ["decide", ...where, "--repo", "example-org/other-app", "--fingerprint", A, "--decision", "open", "--by", "Sam"]).code, 1);
+  });
+
+  test("a triage.json from a newer format, or one that does not parse, is refused and left as it was", () => {
+    const home = withFindings();
+    for (const body of [text({ version: 2, decisions: [] }), "{ not json"]) {
+      writeFileSync(triagePath(home), body);
+      const r = decide(home, ["--fingerprint", A, "--decision", "open", "--by", "Sam"]);
+      assert.equal(r.code, 1);
+      assert.equal(readFileSync(triagePath(home), "utf8"), body);
+    }
+    writeFileSync(triagePath(home), text({ version: 2, decisions: [] }));
+    assert.match(decide(home, ["--fingerprint", A, "--decision", "open", "--by", "Sam"]).stderr, /newer version/);
+  });
+
+  test("keeps unknown keys: the file's own and other entries'", () => {
+    const home = withFindings();
+    const other = { repo: REPO, fingerprint: B, decision: "accepted", reason: "Sandbox only", by: "Ana", at: "2026-12-18T08:00:00Z", seen_by_viewer: true };
+    writeFileSync(triagePath(home), text({ version: 1, viewer: { sort: "severity" }, decisions: [other] }));
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "open", "--by", "Sam", "--at", "2026-12-19T10:00:00Z"]).code, 0);
+    const t = triage(home);
+    assert.deepEqual(t.viewer, { sort: "severity" });
+    assert.deepEqual(t.decisions[1], other);
+  });
+
+  test("waits for the merge lock; takes over a stale one", () => {
+    const home = withFindings();
+    const lockPath = join(storeOf(home), ".merge.lock");
+    writeFileSync(lockPath, "held\n");
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(lockPath, old, old);
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "open", "--by", "Sam"]).code, 0);
+    assert.equal(existsSync(lockPath), false);
+  });
+
+  test("never changes findings.json, and a later merge keeps the decision", () => {
+    const home = withFindings();
+    const before = readFileSync(join(storeOf(home), "findings.json"), "utf8");
+    assert.equal(decide(home, ["--fingerprint", A, "--decision", "filed", "--log", "LOG-12", "--by", "Sam"]).code, 0);
+    assert.equal(readFileSync(join(storeOf(home), "findings.json"), "utf8"), before);
+    const t = readFileSync(triagePath(home), "utf8");
+    assert.equal(cli(home, ["merge", writeRun(home, run({ id: "r2", at: "2026-12-08T10:00:00Z" }), [])]).code, 0);
+    assert.equal(readFileSync(triagePath(home), "utf8"), t);
+  });
+
+  test("usage problems cannot run (exit 3)", () => {
+    const home = withFindings();
+    assert.equal(cli(home, ["decide", "--board", "reports", "--repo", REPO, "--fingerprint", A, "--decision", "open", "--by", "Sam"]).code, 3);
+    assert.equal(cli(home, ["decide", ...where, "--fingerprint", A, "--decision", "open", "--by", "Sam"]).code, 3);
+    assert.equal(cli(home, ["decide", ...where, "--repo", REPO, "--decision", "open", "--by", "Sam"]).code, 3);
+    assert.equal(cli(home, ["decide", ...where, "--repo", REPO, "--fingerprint", A, "--by", "Sam"]).code, 3);
+    assert.equal(cli(home, ["decide", ...where, "--repo", REPO, "--fingerprint", A, "--decision", "open"]).code, 3);
+    assert.equal(cli(home, ["decide", ...where, "--repo", REPO, "--fingerprint", A, "--decision", "open", "--by", "Sam", "--colour", "red"]).code, 3);
+  });
+
+  test("refuses a store folder inside a git working tree", () => {
+    const home = freshHome();
+    execFileSync("git", ["init", "-q"], { cwd: home });
+    const r = cli(home, ["decide", ...where, "--repo", REPO, "--fingerprint", A, "--decision", "open", "--by", "Sam"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /git working tree/);
+    assert.equal(existsSync(join(home, ".logbook")), false);
+  });
+});

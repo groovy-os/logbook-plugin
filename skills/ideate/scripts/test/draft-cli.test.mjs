@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readyDraft, openingDraft, liveSource } from "./fixtures.mjs";
+import { readyDraft, openingDraft, liveSource, auditDraft } from "./fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECK = join(HERE, "..", "draft-check.mjs");
@@ -262,5 +262,53 @@ describe("draft path and list", () => {
     const r = run(DRAFT, ["list"], { cwd: dir });
     assert.equal(r.code, 0);
     assert.match(r.stdout, /no saved drafts/i);
+  });
+});
+
+describe("draft next: where a resumed session goes on", () => {
+  const save = (d, slug) => {
+    const path = draftAt("reports-app", slug);
+    const r = run(DRAFT, ["save", path], { input: text({ ...d, slug }) });
+    assert.equal(r.code, 0, r.stderr);
+    return path;
+  };
+
+  test("an audit resumed while its run is going on: next=audit, and the run folder to ask status", () => {
+    const path = save(auditDraft("running"), "audit-running");
+    const r = run(DRAFT, ["next", path]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^next=audit$/m);
+    assert.doesNotMatch(r.stdout, /^lanes=|^batches=/m);
+    const j = JSON.parse(run(DRAFT, ["next", path, "--json"]).stdout);
+    assert.equal(j.next, "audit");
+    assert.equal(j.mode, "security");
+    assert.match(j.run, /\/\.logbook\/security\/.*\/runs\//);
+  });
+
+  test("a triage resumed after a closer look names the closer-look runs, for triage --also", () => {
+    const d = auditDraft("stored");
+    d.status = "asking";
+    d.audit.closer_runs = ["20261219T110000Z-logbook-audit-9c1d", "20261219T113000Z-logbook-audit-0e7a"];
+    const path = save(d, "audit-closer");
+    const out = run(DRAFT, ["next", path]).stdout;
+    assert.match(out, /^next=triage$/m);
+    assert.match(out, /^closer_runs=20261219T110000Z-logbook-audit-9c1d,20261219T113000Z-logbook-audit-0e7a$/m);
+  });
+
+  test("a feature draft follows its status, as before", () => {
+    const path = save({ ...readyDraft(), status: "asking" }, "feature-asking");
+    assert.match(run(DRAFT, ["next", path]).stdout, /^next=questions$/m);
+  });
+
+  test("an invalid draft exits 1; a path outside the drafts root, or none, exits 3", () => {
+    const path = draftAt("reports-app", "broken-draft");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text({ ...readyDraft(), slug: "broken-draft", status: "done" }));
+    assert.equal(run(DRAFT, ["next", path]).code, 1);
+    const outside = join(scratch, "draft.json");
+    writeFileSync(outside, text(readyDraft()));
+    assert.equal(run(DRAFT, ["next", outside]).code, 3);
+    assert.equal(run(DRAFT, ["next"]).code, 3);
+    assert.equal(run(DRAFT, ["next", draftAt("reports-app", "never-saved")]).code, 3);
   });
 });

@@ -403,7 +403,22 @@ export function checkKept(text) {
   return c.errors.length ? { errors: c.errors, warnings: c.warnings } : { errors: [], warnings: c.warnings, kept: v };
 }
 
-/** triage.json, the person's decisions. This script never writes it; the check is for its readers and writers. */
+/** One decision's own rules, into checker `c`, its keys named under `key`. */
+function checkDecisionInto(c, d, key) {
+  const at = (k) => (key ? `${key}.${k}` : k);
+  if (!isObject(d)) return c.bad(key, "must be an object");
+  c.match(d, "repo", REPO_RE, "owner/name or name", at("repo"));
+  if (!parseFingerprint(d.fingerprint)) c.bad(at("fingerprint"), "must be <kind>:<repo path>#<symbol>");
+  if (c.oneOf(d, "decision", DECISIONS, at("decision"))) {
+    if (d.decision === "filed") c.match(d, "log", LOG_REF_RE, "a log's ref, like LOG-12", at("log"));
+    if (d.decision === "accepted" || d.decision === "not-a-problem") c.text(d, "reason", at("reason"));
+  }
+  c.text(d, "by", at("by"));
+  c.time(d, "at", at("at"));
+  return true;
+}
+
+/** triage.json, the person's decisions. Only `decide` (applyDecision) writes it; the check is for its readers and writers. */
 export function checkTriage(text) {
   const p = parseJson(text, TRIAGE_FILE);
   if (p.error) return { errors: [p.error] };
@@ -414,21 +429,52 @@ export function checkTriage(text) {
   const keys = new Set();
   v.decisions.forEach((d, i) => {
     const key = `decisions[${i}]`;
-    if (!isObject(d)) return c.bad(key, "must be an object");
-    c.match(d, "repo", REPO_RE, "owner/name or name", `${key}.repo`);
-    if (!parseFingerprint(d.fingerprint)) c.bad(`${key}.fingerprint`, "must be <kind>:<repo path>#<symbol>");
+    if (!checkDecisionInto(c, d, key)) return;
     const k = `${d.repo}\n${d.fingerprint}`;
     if (keys.has(k)) c.bad(key, `${d.repo} ${d.fingerprint} has a decision already; keep one per finding`);
     keys.add(k);
-    if (c.oneOf(d, "decision", DECISIONS, `${key}.decision`)) {
-      if (d.decision === "filed") c.match(d, "log", LOG_REF_RE, "a log's ref, like LOG-12", `${key}.log`);
-      if (d.decision === "accepted" || d.decision === "not-a-problem") c.text(d, "reason", `${key}.reason`);
-    }
-    c.text(d, "by", `${key}.by`);
-    c.time(d, "at", `${key}.at`);
   });
   return c.errors.length ? { errors: c.errors } : { errors: [], triage: v };
 }
+
+/**
+ * One new decision, before it is recorded: the rules of a triage.json entry,
+ * and `log` only on `filed` (a log on any other decision would be read as
+ * where the fix is). Returns the errors, empty when it may be recorded.
+ */
+export function checkDecision(d) {
+  const c = new Checker("decision");
+  if (checkDecisionInto(c, d, "") && d.log !== undefined && d.decision !== "filed" && DECISIONS.includes(d.decision))
+    c.bad("log", "goes only with filed");
+  return c.errors;
+}
+
+/** An empty triage.json. */
+export const emptyTriage = () => ({ version: VERSION, decisions: [] });
+
+/** The keys that make two decisions the same; `at` is not one of them. */
+const DECISION_SAME = ["decision", "log", "reason", "by"];
+
+/**
+ * Record a checked decision in a triage file (from checkTriage, or
+ * emptyTriage()). It replaces the finding's earlier entry whole (repo and
+ * fingerprint); every other entry and every top-level key stays as it was.
+ * When the earlier entry already says the same (decision, log, reason, by)
+ * nothing changes, so its first `at` is kept and recording again is safe.
+ * Entries come out sorted by repo, then fingerprint. Never changes its input.
+ * Returns { triage, changed, previous }.
+ */
+export function applyDecision(triage, decision) {
+  const key = entryKey(decision.repo, decision.fingerprint);
+  const previous = triage.decisions.find((d) => entryKey(d.repo, d.fingerprint) === key) ?? null;
+  if (previous && DECISION_SAME.every((k) => (previous[k] ?? null) === (decision[k] ?? null))) return { triage, changed: false, previous };
+  const out = structuredClone(triage);
+  out.decisions = [...out.decisions.filter((d) => entryKey(d.repo, d.fingerprint) !== key), structuredClone(decision)].sort(entryOrder);
+  return { triage: out, changed: true, previous };
+}
+
+/** triage.json as it is written. */
+export const serializeTriage = (triage) => JSON.stringify(triage, null, 2) + "\n";
 
 // ---------------------------------------------------------------------------
 // Merging

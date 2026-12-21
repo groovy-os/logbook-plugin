@@ -1,7 +1,7 @@
 ---
 name: ideate
-description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — opens by asking what kind of session it is and inviting the person to say as much as they like, reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Read-only on code: it writes only its draft file and, through MCP, the board.
-argument-hint: "[feature] [--depth quick|standard|deep] [--draft <path>] [the idea in your words, or LOG-NN] | resume [slug] [--draft <path>]"
+description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — opens by asking what kind of session it is and inviting the person to say as much as they like, reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Also runs a security audit (`/logbook:ideate security`, or "audit this app for security", "find the security holes", "is this app safe to ship"): reads the app door by door from its architecture map, has a fresh second reader try to disprove every finding, and triages what survives into fix logs. Read-only on code: it writes only its draft file, an audit's findings folder under ~/.logbook/security (never in the repo) and, through MCP, the board.
+argument-hint: "[feature|security] [--depth quick|standard|deep] [--draft <path>] [the idea in your words, or LOG-NN] | resume [slug] [--draft <path>]"
 ---
 
 # Ideate: from an idea to logs a builder can run with
@@ -27,13 +27,17 @@ for word, and never asked again.
 
 **The terminal is the whole experience, and you lead it.** The session runs as six numbered
 steps the person can see. Each step starts with a one-line banner and ends with a short plain
-summary before the next begins. There is no other UI to rely on.
+summary before the next begins. There is no other UI to rely on. An **audit-led** mode
+(`security`) keeps the six steps, their banners, the draft and the filing, and runs its own
+steps 3 and 4 (see **Audit-led modes**).
 
 ## Read-only on code
 
 This skill **never edits the repo**: no source, no tests, no config, no map files, no
 commits. It writes exactly two things: its **draft file** (outside the repo) and, after
-approval, **items on the board** through the logbook MCP tools.
+approval, **items on the board** through the logbook MCP tools. An audit-led mode writes a
+third: its **findings**, in the findings folder under `~/.logbook/security/` (never in the
+repo), only through the findings store's scripts.
 
 If the person asks mid-session to "just build it", say no in one line and point forward:
 *"I only plan here. Once it's filed, `/logbook:loop LOG-NN` builds it."* Then carry on from
@@ -49,15 +53,16 @@ where you were, or file now if they want that.
 /logbook:ideate resume --draft <path>
 ```
 
-- **`mode`** is the first word when it names a file in `references/modes/` (`feature` today).
-  When the first word is not a mode, the mode is `feature` and the whole text is the idea.
-  When it names a planned mode that has no file yet (`security`, `cleanup`, `e2e`,
+- **`mode`** is the first word when it names a file in `references/modes/` (`feature` and
+  `security` today). When the first word is not a mode, the mode is `feature` and the whole
+  text is the idea. When it names a planned mode that has no file yet (`cleanup`, `e2e`,
   `frontend`, `backend`), say in one line that the mode is not built yet and offer
-  `feature`.
+  `feature`. "Audit this app for security" and the like mean `security`.
 - **`--depth`**: `standard` unless given; never asked up front. After the reading, suggest
   deep in one line when the idea touches money, permissions or another repo (step 2). The
   person may also say "quick" or "go deep" at any point; switch and say so in one line. What
-  each depth does is in the mode file.
+  each depth does is in the mode file. In `security`, `deep` is not available yet: say so
+  in one line and run `standard` (the mode file has the words).
 - **A log ref as the idea** (the idea text is just `LOG-46`): start from that log. See
   **Starting from a log**, below.
 - **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose the draft's folder,
@@ -73,9 +78,11 @@ where you were, or file now if they want that.
 ## Before step 1
 
 1. **Read the mode file** (`references/modes/<mode>.md`) in full: its checklist, its depth
-   rules, what it files. Read `references/interview.md` (how to ask) and
-   `references/draft-format.md` (the draft) once per session. The log template, the feature
-   spec template and the UX spec template are read at step 5.
+   rules, what it files. Its `Shape:` line decides the steps: `audit-led` runs the mode's own
+   steps 3 and 4 (**Audit-led modes**, below), and **checks for the map before anything is
+   saved**. Read `references/interview.md` (how to ask) and `references/draft-format.md`
+   (the draft) once per session. The log template, the feature spec template and the UX
+   spec template are read at step 5.
 2. **Where you are.** `git rev-parse --show-toplevel`; `git remote get-url origin` reduced to
    `owner/name` (the draft's `repo`; `null` with no remote).
 3. **Start the draft.** (`<skill dir>` is the base directory shown when this skill loads.)
@@ -138,6 +145,7 @@ viewer may be reading it while you work. Never write the draft any other way.
 | Step 1 summary | The two-line restatement, one line on who it's for, then the confirm question |
 | Step 2 summary | At most 5 lines |
 | Step 3 picture | At most about 30 lines (at most 6 file lines per repo with no map), then at most 2 lines of summary |
+| Step 3 findings (audit-led) | At most about 30 lines, the coverage line first, as the mode file shows |
 | A question round | One intro line, then the question tool; after it, the readiness list (one line per item) and one line on what's next |
 | Step 5 plan | The table (with a Repo column when the plan spans repos), at most 6 lines of assumptions, then the approval question (which says what happens to a source log) |
 | Step 6 | The refs (one line each), the next command (one line per repo when the logs span repos), and a plain paragraph of at most 80 words |
@@ -165,17 +173,22 @@ question tool, header "Session":
 > **What kind of session is this?**
 >
 > - A new feature or a change
-> - A security audit (not built yet)
+> - A security audit
 > - UI and UX work (not built yet)
 > - Cleanup or tests (not built yet)
 
 Built modes come first, by the plain name in their mode file (`Name:`); planned ones fill the
-remaining places, marked "not built yet" (`security`; `frontend`; `cleanup` and `e2e`). As
+remaining places, marked "not built yet" (`frontend`; `cleanup` and `e2e`). As
 more modes are built they take places first; the question tool allows four, and "Other" is
 always there. **This is the one question with no recommendation**: only the person knows what
 they came to do. Choosing a planned mode: say in one line that it is not built yet, and ask
 "Run it as a feature session" (Recommended) or "Stop here". Save the `mode` (`feature` when
 they run it as one; the planned id when they stop, so the draft records what they wanted).
+Choosing an audit-led mode (**A security audit**): read its mode file and go on as
+**Audit-led modes** says, from its map check. The draft already saved (`mode: null`) is
+kept, at its path and under its slug, whether that slug was made here or handed in with a
+path: with no map, it is left exactly as it was (nothing more is saved); with a map, it is
+saved with `mode: "security"` and the audit goes on in it.
 
 **b. The invitation.** In plain text, not the question tool, then wait:
 
@@ -315,7 +328,9 @@ exposes, and collapse them if it exposes one.
 | **Board scout** | a fast, cheap model | Board search, related open and done logs, `history_for_files`. Returns refs and one-liners. |
 | **Area reader** | a mid-tier coding model | One area or one other repo: the code behind its touched nodes, which checklist items the code settles (with `file:line`), what the mode's Reading asks for. Read-only. |
 | **Brief writer** | a mid-tier coding model | Step 6, plans of more than three logs: one log's brief and overview, returned as text. See step 6. |
-| **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing. |
+| **Finder** | a mid-tier or better coding model | Audit-led modes, step 3: one lane of the audit (a door, or a cross-cutting kind). Reads code; writes only into its own slot folder under the run folder's `work/`. See `references/security/audit.md`. |
+| **Second reader** | the strongest model available | Audit-led modes, step 3 (and Look closer in step 4): a fresh worker that tries to disprove a batch of at most eight findings from the code, and grades what it cannot. Writes only its verdicts file, in its own slot folder. |
+| **Director** | you | The touches, the picture, every question, the draft, the plan, checking every brief, the filing; in an audit, the lanes, accepting or giving up each worker's work through `security-run.mjs`, and every decision. |
 
 Give each area reader its node ids and paths, the checklist items with their "settled when",
 the person's words (`said`), and the rule that every claim carries `file:line`. Ask it to end its report with a **reading
@@ -340,6 +355,9 @@ If an open log already covers the idea (other than the log you started from), st
 so: offer to enrich that log (`logbook:add` style, `add_note`) instead of planning a twin.
 
 ### Step 3 of 6 · Where it lands
+
+*An audit-led mode runs its own step 3 here (`Step 3 of 6 · Findings` for `security`); see
+**Audit-led modes**.*
 
 Show the picture: what the idea changes in the architecture. Plain text that reads well in a
 monospace terminal, at most about 30 lines. No boxes, no box-drawing characters, no lines
@@ -421,6 +439,8 @@ everything the depth requires.
 
 ### Step 4 of 6 · Questions
 
+*An audit-led mode runs its own step 4 here (`Step 4 of 6 · Triage` for `security`).*
+
 **The map writes the questions.** Each touched node or edge raises a question of a known
 kind — and the question is asked **only if the code and the map do not already settle it**:
 
@@ -478,7 +498,9 @@ the depth decides which open items may become assumptions instead of questions.
 ### Step 5 of 6 · The plan
 
 Draft the epic and its logs (the mode file's "What is filed" says how to split them) and
-show them as one short table, then the assumptions:
+show them as one short table, then the assumptions. In an audit-led mode the plan is the
+triage's **File a log** choices: one log per fix, each naming the findings it closes
+(`closes`, by fingerprint):
 
 ```
 Step 5 of 6 · The plan
@@ -734,14 +756,35 @@ Then, in this order:
      nothing, so nothing looks ready early. Every sub-step is safe to repeat: `blocks`
      shrinks as dependents move, links are deduplicated, `link_items` reports a pair
      already linked, the note and the close each look first.
-9. Save with `status: "filed"`.
+9. **An audit's decisions** (audit-led modes only). For each log and each fingerprint in its
+   `closes`, record the decision with the log's ref:
+
+   ```bash
+   node <skill dir>/../_shared/scripts/security-store.mjs decide --server <audit.server> \
+     --board <audit.board> --repo <owner/name> --fingerprint "<fp>" --decision filed \
+     --log <its ref> --by "<the person's name>"
+   ```
+
+   The same decision recorded again changes nothing, so this is safe to repeat. A log's
+   `not_a_problem` fingerprints record nothing here: their decision was recorded at
+   triage.
+
+   **If a `decide` fails** (exit 1 or 3), the log is already filed: **never file it
+   again**. Run the other `decide` calls, then tell the person, one line per failure, which
+   decision was not recorded, why (the script's message), and the exact command that
+   records it once the cause is fixed, e.g. "Not recorded: LOG-51 closes
+   access-control:lib/reports.ts#loadReports (findings.json is locked by another merge).
+   To record it: node …/security-store.mjs decide … --decision filed --log LOG-51 --by
+   \"Sam\"". Until then the finding shows as `open` in the store; resuming this draft runs
+   step 9 again and records it.
+10. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
 is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`;
 on a board that isn't the connection's, `list_backlog(board, search: …)`, so a retry can't file a twin)
 and the refs already in `filed`; never file a title twice.
 
-**Steps 3 to 8 are safe to run again**, which is what a resume does. `create_items` with
+**Steps 3 to 9 are safe to run again**, which is what a resume does. `create_items` with
 `external_id` returns the items that exist instead of filing twins; the in-place update
 writes the same fields and only adds missing tasks; `blocked_by` replaces the set, and the
 set is computed from things the run never changes; `link_items` says a pair is already
@@ -786,6 +829,86 @@ Next, each from inside its repo:
 Then one plain paragraph (at most 80 words) a non-developer could read: what will be built,
 for whom, what was assumed, and what happens next.
 
+## Audit-led modes
+
+A mode whose file says `Shape: audit-led` (`security` today) investigates first, then the
+person triages what it found. It keeps the six steps, their banners, the draft and the
+filing; its file's **Steps** replace steps 3 and 4. Read `references/security/audit.md` with
+its mode file. Everything above applies except where this section says otherwise.
+
+- **A map first.** An audit takes its scope from the map. Before the first draft is saved
+  (when the invocation named the mode) or anything more is saved (when it was picked in the
+  opener), check: `node <skill dir>/scripts/security-scope.mjs "<repo root>" --text`. Exit 1
+  means there is no `.logbook/map/`. Say so in one line: "A security audit needs this
+  repo's architecture map: it is how I find every way in. `/logbook:map init` draws one;
+  then run `/logbook:ideate security` again." Then stop, and **write nothing**: no draft
+  save, no run folder, nothing on the board. (`/logbook:map` is its own session; do not
+  start it from here.)
+- **The slug.** An audit session's slug is `security-audit-<YYYYMMDD>` (the day it starts,
+  e.g. `security-audit-20261219`), with `-2`, `-3` … added when that folder already holds a
+  draft the person does not resume. A path handed in keeps its own slug, as for any session.
+- **Step 1 · Understanding the idea.** The invitation, in plain text: "Anything I should
+  know before I start? What worries you, what is public on purpose, what to leave out. Or
+  just say go." Their words go to `said`, as always. The restatement says what will be
+  audited, in two lines: the repo and its commit (`git rev-parse --short HEAD`), the depth
+  (`standard` unless they said otherwise), and the scope (the whole repo, unless they named
+  a door, a kind or a branch's changes). One confirm question: "Start the audit"
+  (Recommended) or "Change the scope". Save `title` ("Security audit of <repo name>"),
+  `pitch` (the two lines), `readiness` with the mode's checklist, `status: "reading"`.
+- **Step 2 · Reading your code** runs as written (the map, the board, the repo's rules, the
+  harness's plan stage) plus the mode file's Reading. The board resolved here is where the
+  run's findings are kept and where fix logs are filed. No area readers: the audit's own
+  workers read. Then, before the run starts, at most one round of the mode's **Questions
+  this mode raises**, only for checklist items the depth says to settle that the code and
+  the docs left open; the rest become assumptions. Show the readiness list after it, as
+  step 4 does.
+- **Step 3 · Findings** is the mode's step 3: `references/security/audit.md`, from the run
+  folder to `security-run.mjs store` (which keeps the run in the findings store), then the findings shown. The draft's `audit` record keeps the
+  run folder (`stage: "running"`, then `"stored"`); the run's own ledger keeps how far it
+  got; **the draft never holds a finding's text**. Status stays `reading`. Once the run is stored, mark `coverage` (the summary's
+  first line) and `second-reader` (the batches read) `code` in `readiness`.
+- **Step 4 · Triage** is the mode's step 4, `status: "asking"`. Rounds of at most four, each
+  with a recommendation, through the question tool. Record each decision the moment it is
+  made, through the store script (never by writing the file yourself):
+
+  ```bash
+  node <skill dir>/../_shared/scripts/security-store.mjs decide --server <audit.server> \
+    --board <audit.board> --repo <owner/name> --fingerprint "<fp>" \
+    --decision accepted|not-a-problem --reason "<their words>" --by "<the person's name>"
+  ```
+
+  Which findings to ask about comes from `security-run.mjs triage` (`references/security/
+  audit.md`, the end of section 7), never from `last_run`: pass `--also` with each id in
+  `audit.closer_runs`. A resumed triage runs it again and goes on with `to_decide`. When
+  its `also_not_in_store` names a closer-look run (cut short before it was stored), tell the
+  person that closer look did not finish and offer to look again (`references/security/
+  audit.md`, **A closer look cut short**); never drop it quietly.
+
+  The person's name is the one Logbook shows (`whoami`, or `list_team`). **File a log** is
+  recorded at filing (step 6.9). After each round, show the readiness list and what is left
+  ("6 decided, 2 to go"). Exit 0 is recorded or unchanged; exit 1 is refused: say why, in
+  one line, and ask again.
+- **Step 5 · The plan** is built from the File a log choices (the mode's **What is filed**):
+  one log per fix, `closes` naming its findings, an epic over more than three. **A "Not a
+  problem" doc line enters here**: when the person accepted the offer to write the reason
+  into the repo's docs (step 4), the plan gets one more log, "Document what is public on
+  purpose" (or similar), that adds those lines to the doc the repo keeps for it. It names
+  the findings in `not_a_problem`, not `closes`, so filing records nothing new for them;
+  one log holds every such line of the session. When the person declined, there is no such
+  log. The touches
+  are the map nodes the fixes change. The approval question is the same.
+- **Step 6 · Filing** runs as written. Each brief is written from the store's
+  `findings.json` entries of its `closes` (who can do what, the steps, the evidence with
+  `file:line`, the finding ids) and the mode's **What is filed**; never a secret's value.
+  A documentation log's brief is written from its `not_a_problem` findings and the reasons
+  `triage.json` holds for them. Then step 6.9 records each `filed` decision.
+- **Workers never write to the board.** Finders and second readers get the ground rules of
+  `references/security/audit.md`, word for word, in every brief, and return text; they never
+  call a Logbook tool. You are the only writer to the board, the draft, the run's files and
+  `triage.json`.
+- **"File it" at any step** files only what the person chose to file: nothing they have not
+  decided becomes a log. Findings not decided stay `open` in the store, to triage later.
+
 ## "File it" at any step
 
 The person can say "file it" (or "that's enough", "just file it") at any point:
@@ -828,14 +951,23 @@ Check it with `draft-check.mjs`, and continue from its `status`:
 | `ready` | Step 6 from its step 1, every step run again, refs in `filed` or not (below) |
 | `filed` | Show the refs and the next command(s); nothing to do |
 
+`node <skill dir>/scripts/draft.mjs next "<path>"` prints where to go on (`next=`), from
+the table above. **For an audit-led draft** still running (`audit.stage` `running`) it prints
+`next=audit`: run `node <skill dir>/scripts/security-run.mjs status <audit.run>` and do what
+its `next` says (`references/security/audit.md`, **Where the run stands**), so a session that
+stopped anywhere goes on from there, not back to the start. Once stored, `findings` (show
+them), and `triage` at `asking`. Never start a second run for a draft that has one: the run
+folder is kept, and so is its id.
+
 **Resuming at `ready`.** The draft does not record how far filing got: refs are saved at
 step 6.4, before the blockers, documents and source log (6.5 to 6.8), so a session that
 stopped anywhere after 6.3 resumes with some refs in `filed` and some of the rest undone.
 Run step 6 again from its step 1, refs or not; do not skip a step because its refs are
 there. Re-running `create_items` with the same `external_id`s reconciles: it hands back
 the items that exist (and files any the earlier run did not reach), so save the refs it
-returns over `filed`. Steps 5 to 8 then run in full; they are safe to repeat (**Steps 3 to 8
-are safe to run again**, in step 6), and where the board may have changed since (a document
+returns over `filed`. Steps 5 to 9 then run in full, step 9 included (an audit's `decide`
+calls, which a session that stopped before them never made); they are safe to repeat
+(**Steps 3 to 9 are safe to run again**, in step 6), and where the board may have changed since (a document
 refined, the source reopened or started) they compare it with the draft's record and ask
 before changing anything. Without `external_id`, reconcile by searching the board for the
 titles and the refs in `filed` first, as **If a call fails** says.
@@ -869,8 +1001,17 @@ so before going on.
 - **Next commands without a repo.** When logs are built in different repos, every brief
   names its repo and the hand-off groups the commands by repo: `logbook:loop` builds in the
   repo it is run from.
-- **Workers writing.** Area readers and brief writers return text. You are the only writer
-  of the draft and the only caller of board tools.
+- **Workers writing.** Area readers and brief writers return text; finders and second
+  readers write only their claims (findings, coverage, notes, verdicts), each into its own
+  slot folder under the run folder's `work/`. The run's ledger and its own files are
+  written by `security-run.mjs`, never by hand: you run it. You are the only writer of the
+  draft and the only caller of board tools; `triage.json` changes only through `decide`.
+- **A finding in the draft, the repo or the map.** Findings live in the findings folder; the
+  draft names the run folder, never a finding's text. A fix log carries the details.
+- **"Secure".** An audit says what it checked and what it found. Never "secure", "passed" or
+  "no issues"; never a coverage line rounded up.
+- **An audit without a map**, or one that starts again from the scope when its draft
+  already has a run. Resume where it stopped (`draft.mjs next`).
 - **A picture that wraps**: boxes, long lines, more than about 30 lines.
 - **Thin logs under a fat epic.** Every log carries the full template; the epic does not
   excuse a one-line child.

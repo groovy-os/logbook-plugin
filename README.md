@@ -52,7 +52,7 @@ as [Which board](#which-board) explains.
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
-| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
+| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. `/logbook:ideate security` runs a security audit instead and triages what it finds into fix logs. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself; or you want an honest read of how the app could be misused. |
 | `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it, `export` writes a snapshot of it into the repo as one pull request. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
@@ -191,14 +191,35 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 - **Features across repos.** Each log says which repo it is built in, and the hand-off
   groups the `/logbook:loop` commands by repo, since the loop builds in the repo it is run
   from. Repos without a map are shown by the files the idea touches.
-- **Read-only on code.** It never edits the repo. It writes a draft file and, after you
-  approve, the board.
+- **Read-only on code.** It never edits the repo. It writes a draft file, an audit's
+  findings in the findings folder, and, after you approve, the board.
 - **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json`, never in the repo;
   `/logbook:ideate resume` picks one up where you left it. A viewer can choose the slug folder
   with `--draft <absolute path>` (or `$LOGBOOK_DRAFT`), still under that folder; the draft's
   folder name is then its slug. The script refuses any other path.
-- **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
-  added as files under `skills/ideate/references/modes/`.
+- **Modes.** `feature` (an idea, through the interview above) and `security` (an audit,
+  below). Others (cleanup, end-to-end tests, UI work) will be added as files under
+  `skills/ideate/references/modes/`.
+
+**A security audit** (`/logbook:ideate security`, or pick it when the session asks) reads
+the app door by door instead of asking about an idea. It needs the repo's map: the map's
+entry points are what it checks, and in a repo without one it says so and points you to
+`/logbook:map init`. Finders read one door (or one cross-cutting concern) each, a fresh
+second reader tries to disprove every finding from the code, and only what survives is
+graded. Step 3 shows what was found, starting with "Checked N of M entry points" and what was
+only partly read; it never calls the app secure. Only a full run can mark an earlier finding
+gone, by the rule below. A worker that fails is sent again, split or given up through the
+run's own commands, and the summary says what was not read. Step 4 goes through the confirmed findings with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
+reason), or **Look closer**. Your decisions are kept in the findings folder (below); the
+logs you approve are filed as usual, one per fix. `--depth quick` reads only access control
+on the doors that reach your most important data; `standard` is the default; `deep`
+(trying findings against the running app) is not available yet. The audit reads code only,
+and its workers never write to the board.
+
+**The audit's full runs.** An audit run (`source: logbook-audit`) is full only when it read
+every entry point of the map and every kind, each by the lane that owns it, with nothing
+given up and the map unchanged during the run: the rule, sign by sign, is in
+`skills/ideate/references/security/audit.md`, **The audit's rule for a full run**.
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
@@ -336,12 +357,15 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
-| `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
+| `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store
 script refuses to write inside a git working tree. A finding names a secret's file, line and
 variable, never its value. The files' shapes are in
-`skills/_shared/references/security-findings.md`; the skills that fill it come later.
+`skills/_shared/references/security-findings.md`. `/logbook:ideate security` fills it (an
+audit run reaches it only through `security-run.mjs store`, which writes the run's files
+again from its ledger first), and records your triage decisions through the store's `decide`
+command.
 
 **Bringing in a Claude Security report.** After a Claude Security scan, leave its
 `CLAUDE-SECURITY-<timestamp>/` folder where it wrote it, inside the repo, and run, from the
