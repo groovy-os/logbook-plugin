@@ -3,6 +3,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,6 +88,19 @@ test("a worktree reached through a symlinked path resolves, relative gitdir or n
   mkdirSync(join(scratch, "elsewhere"));
   symlinkSync(rel.tree, join(scratch, "elsewhere", "link-rel"));
   assert.equal(mainCheckout(join(scratch, "elsewhere", "link-rel")), rel.main);
+});
+
+test("a worktree record that is not a plain file is never opened", { skip: process.platform === "win32" }, () => {
+  const hostile = join(scratch, "hostile-pipe");
+  mkdirSync(join(hostile, "meta"), { recursive: true });
+  writeFileSync(join(hostile, ".git"), "gitdir: meta\n");
+  execFileSync("mkfifo", [join(hostile, "meta", "gitdir")]);
+  assert.equal(mainCheckout(hostile), null, "a pipe with no writer would block a read for ever");
+  const linked = repoWithWorktree("linked-record");
+  const record = join(linked.main, ".git", "worktrees", "audit", "commondir");
+  rmSync(record);
+  symlinkSync(join(scratch, "nowhere"), record);
+  assert.equal(mainCheckout(linked.tree), null);
 });
 
 test("a worktree of a bare repo, and a commondir that is no .git folder, lead nowhere", () => {

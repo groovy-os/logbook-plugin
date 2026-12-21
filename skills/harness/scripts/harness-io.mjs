@@ -48,6 +48,15 @@ export const readText = (file) => {
   }
 };
 
+/** A plain file's text, or null. Never opens a link, a pipe or a device: reading one could wait for ever. */
+const plainText = (file) => {
+  try {
+    return lstatSync(file).isFile() ? readText(file) : null;
+  } catch {
+    return null;
+  }
+};
+
 const sameFile = (a, b) => {
   try {
     return realpathSync(a) === realpathSync(b);
@@ -91,9 +100,9 @@ export function mainCheckout(dir) {
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGit) ?? "");
       if (!m) return null;
       const gitDir = isAbsolute(m[1]) ? m[1] : resolve(at, m[1]);
-      const back = (readText(join(gitDir, "gitdir")) ?? "").trim();
+      const back = (plainText(join(gitDir, "gitdir")) ?? "").trim();
       if (!back || !sameFile(isAbsolute(back) ? back : resolve(gitDir, back), dotGit)) return null;
-      const common = (readText(join(gitDir, "commondir")) ?? "").trim();
+      const common = (plainText(join(gitDir, "commondir")) ?? "").trim();
       if (!common) return null;
       let realGitDir, realCommon;
       try {

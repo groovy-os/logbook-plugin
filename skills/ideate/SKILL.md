@@ -317,12 +317,12 @@ Read before you ask anything.
    rule by number. A file that opens with "cached copy … (stale)" is the last copy fetched:
    use it, and say once that it may be out of date.
 
-   Nothing printed has two causes: the board has no harness, or the script found no key for
-   this folder (the person's `logbook` entry is kept under another folder, or is a connector
-   the script cannot read). When this session opened with the board's harness core, it is
-   the second: say once that the plan stage's rules could not be loaded here, and carry on;
-   never tell the person the board has no harness. `LOGBOOK_HARNESS_DEBUG=1` makes the
-   script say which, on stderr.
+   Nothing printed has three causes: the board has no harness; its plan stage has no
+   entries yet; or the script found no key for this folder (the person's `logbook` entry is
+   kept under another folder, or is a connector the script cannot read). Do not guess which.
+   When this session opened with the board's harness core, run the command once more with
+   `LOGBOOK_HARNESS_DEBUG=1`: only when stderr says `no-key`, `no-server` or `no-board`, say
+   once that the plan stage's rules could not be loaded here. Carry on either way.
 
 **Larger repos.** When the idea touches more than about three areas or another repo, fan the
 reading out: you are the single writer of the draft and the only one who talks to the person.
