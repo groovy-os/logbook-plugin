@@ -18,7 +18,7 @@
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,17 +68,25 @@ const sameFile = (a, b) => {
  *     being claimed, where only `git worktree add` in that repo writes;
  *   - that record's own `gitdir` file names this folder's `.git` back.
  * A `.git` file that points at files the folder itself carries (an unpacked
- * archive can hold them) fails the second.
+ * archive can hold them) fails the second; a `.git` that is a symbolic link
+ * is never followed.
  */
 export function mainCheckout(dir) {
-  let at = resolve(dir);
+  let at;
+  try {
+    at = realpathSync(resolve(dir));
+  } catch {
+    return null;
+  }
   for (let i = 0; i < 64; i++) {
     const dotGit = join(at, ".git");
     let st = null;
     try {
-      st = statSync(dotGit);
+      st = lstatSync(dotGit);
     } catch {}
     if (st) {
+      // A plain file only: a `.git` that is a link to another worktree's would
+      // pass every check below as that worktree.
       if (!st.isFile()) return null;
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGit) ?? "");
       if (!m) return null;

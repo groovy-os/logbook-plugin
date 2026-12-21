@@ -3,7 +3,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mainCheckout } from "../harness-io.mjs";
@@ -68,6 +68,25 @@ test("a folder that carries its own worktree record, pointing at a repo, leads n
   writeFileSync(join(hostile, "meta", "gitdir"), "../.git\n");
   writeFileSync(join(hostile, "meta", "commondir"), join(victim.main, ".git") + "\n");
   assert.equal(mainCheckout(hostile), null);
+});
+
+test("a folder whose .git is a link to a real worktree's .git leads nowhere", () => {
+  const victim = repoWithWorktree("linked-victim");
+  const hostile = join(scratch, "hostile-link");
+  mkdirSync(hostile);
+  symlinkSync(join(victim.tree, ".git"), join(hostile, ".git"));
+  assert.equal(mainCheckout(hostile), null);
+  assert.equal(mainCheckout(victim.tree), victim.main, "the worktree itself still resolves");
+});
+
+test("a worktree reached through a symlinked path resolves, relative gitdir or not", () => {
+  const abs = repoWithWorktree("via-link");
+  symlinkSync(abs.tree, join(scratch, "link-abs"));
+  assert.equal(mainCheckout(join(scratch, "link-abs")), abs.main);
+  const rel = repoWithWorktree("via-link-rel", { relative: true });
+  mkdirSync(join(scratch, "elsewhere"));
+  symlinkSync(rel.tree, join(scratch, "elsewhere", "link-rel"));
+  assert.equal(mainCheckout(join(scratch, "elsewhere", "link-rel")), rel.main);
 });
 
 test("a worktree of a bare repo, and a commondir that is no .git folder, lead nowhere", () => {
