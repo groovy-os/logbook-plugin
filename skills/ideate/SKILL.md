@@ -317,6 +317,13 @@ Read before you ask anything.
    rule by number. A file that opens with "cached copy … (stale)" is the last copy fetched:
    use it, and say once that it may be out of date.
 
+   Nothing printed has three causes: the board has no harness; its plan stage has no
+   entries yet; or the script found no key for this folder (the person's `logbook` entry is
+   kept under another folder, or is a connector the script cannot read). Do not guess which.
+   When this session opened with the board's harness core, run the command once more with
+   `LOGBOOK_HARNESS_DEBUG=1`: only when stderr says `no-key`, `no-server` or `no-board`, say
+   once that the plan stage's rules could not be loaded here. Carry on either way.
+
 **Larger repos.** When the idea touches more than about three areas or another repo, fan the
 reading out: you are the single writer of the draft and the only one who talks to the person.
 Route each worker to the cheapest model that fits (the Agent tool's `model:` option); the
@@ -631,8 +638,8 @@ Then, in this order:
    since that label is what makes `logbook:loop` require a UX spec. With `ui_label: null`,
    every surface log is `ux: "attached"` (step 4).
 2. **Read the tool schemas as loaded in this session** — never probe by sending an argument.
-   Note whether `create_items` entries take `external_id`, `epic_index`, `overview` and
-   `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
+   Note whether `create_items` entries take `external_id`, `epic_index`, `epic` (a ref, for
+   logs that go under an epic the board already has), `overview` and `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
    is there.
    **On a board that isn't the connection's** (`../_shared/board.md`): `create_items(board)`
    still files the epic and the logs, but every other write in this list takes a number and
@@ -889,7 +896,9 @@ its mode file. Everything above applies except where this section says otherwise
   ("6 decided, 2 to go"). Exit 0 is recorded or unchanged; exit 1 is refused: say why, in
   one line, and ask again.
 - **Step 5 · The plan** is built from the File a log choices (the mode's **What is filed**):
-  one log per fix, `closes` naming its findings, an epic over more than three. **A "Not a
+  one log per fix, `closes` naming its findings, an epic over more than three, or no new
+  epic at all when the person names one that exists: the logs go under it (`epic: "<ref>"`
+  on each `create_items` entry, in place of `epic_index`). **A "Not a
   problem" doc line enters here**: when the person accepted the offer to write the reason
   into the repo's docs (step 4), the plan gets one more log, "Document what is public on
   purpose" (or similar), that adds those lines to the doc the repo keeps for it. It names
@@ -897,6 +906,14 @@ its mode file. Everything above applies except where this section says otherwise
   one log holds every such line of the session. When the person declined, there is no such
   log. The touches
   are the map nodes the fixes change. The approval question is the same.
+- **The saves a short session still makes.** The draft's check looks at what a status
+  needs, not at the statuses a draft passed through, so a session in which the person
+  takes every default in one answer may go from `reading` to `ready` without an `asking`
+  or a `drafting` save. Three saves are never skipped: the one right after `new-run`
+  (`audit.run`, so a stopped session finds its run); the one once the run is stored
+  (`audit.stage: "stored"`); and `ready`, with the approved plan, **before the first
+  `create_items` call**, so a session that stops while filing goes on with filing. Never
+  save `filed` from `reading` in one step.
 - **Step 6 · Filing** runs as written. Each brief is written from the store's
   `findings.json` entries of its `closes` (who can do what, the steps, the evidence with
   `file:line`, the finding ids) and the mode's **What is filed**; never a secret's value.

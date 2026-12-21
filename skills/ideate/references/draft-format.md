@@ -424,6 +424,9 @@ settled in step 2). Show it as a new,
   `reading` → steps 2 and 3 (reading the code, where it lands); `asking` → step 4
   (questions); `drafting` → step 5 (the plan is shown, waiting for approval); `ready` →
   approved, step 6 (filing) in progress; `filed` → done, `filed` holds the refs. Status only
-  moves forward, except that a change at step 5 may send it back to `asking`.
+  moves forward, except that a change at step 5 may send it back to `asking`. It may pass
+  over a status when a step asked nothing (an audit whose every default was taken has no
+  `asking` or `drafting` save), but `ready` is always saved, with the plan, before the
+  first log is filed.
 - **Unknown keys.** New optional keys may appear in a later release without a version change;
   ignore keys you do not know. `version` changes only when an existing key changes meaning.

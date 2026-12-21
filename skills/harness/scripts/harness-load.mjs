@@ -18,7 +18,9 @@
 //                        otherwise that entry's bearer header. The entry is
 //                        read by this script from the person's own Claude
 //                        Code config ($CLAUDE_CONFIG_DIR/.claude.json or
-//                        ~/.claude.json: local scope, then user scope). A
+//                        ~/.claude.json: local scope, then user scope; in
+//                        a linked git worktree, the local scope of the
+//                        repo's main checkout as well). A
 //                        repo's .mcp.json is never read, and nothing is
 //                        ${VAR}-expanded.
 //   LOGBOOK_BOARD        and .logbook/logbook.json (its board only; its server

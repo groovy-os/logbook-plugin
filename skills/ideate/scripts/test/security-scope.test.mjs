@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync, realpathSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { scopeFromMap } from "../security-scope.mjs";
+import { asText, scopeFromMap } from "../security-scope.mjs";
 import { writeMap, ENTRY_POINTS } from "./security-fixtures.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -67,6 +67,20 @@ describe("the command line", () => {
     assert.equal(JSON.parse(r.stdout).counts.entry_points, 6);
     const t = cli([app, "--text"]);
     assert.match(t.stdout, /^6 entry points, 2 stores, 1 outside services/);
+  });
+
+  test("--text shortens a long list of paths; --text --full prints every one", () => {
+    const paths = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"].map((f) => `app/api/reports/${f}`);
+    const scope = { counts: { entry_points: 1, stores: 0, outside: 0 }, entry_points: [{ id: "reports-api", kind: "route", area: "reports", paths, reaches: [] }] };
+    assert.match(asText(scope), /d\.ts \+2$/m);
+    const full = asText(scope, { full: true });
+    for (const p of paths) assert.ok(full.includes(p), p);
+    assert.doesNotMatch(full, / \+\d/);
+    const t = cli([app, "--text", "--full"]);
+    assert.equal(t.code, 0, t.stderr);
+    assert.match(t.stdout, /^6 entry points/);
+    assert.equal(cli([app, "--text", "--all"]).code, 3);
+    assert.equal(cli([app, "--full"]).code, 3);
   });
 
   test("runs through a symlinked path to the script", () => {

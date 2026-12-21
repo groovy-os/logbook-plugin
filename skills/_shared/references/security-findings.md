@@ -34,6 +34,11 @@ Every example below is invented: the app, its paths, names and commits describe 
     work/                   the scanner's own working files      (optional; nobody else reads it)
 ```
 
+Everything in a run folder is written by a scanner's scripts or its workers, with one
+exception: the Logbook audit's director writes `work/doors.md` by hand (how each door of
+the app identifies its caller; never a finding). No script reads it and the store never
+looks inside `work/`.
+
 - `<server host>` is the Logbook server's host and port as the harness cache names it
   (`hostDir()` in `skills/harness/scripts/harness-rules.mjs`): `www.logbk.dev`,
   `localhost_3000`. `<board>` is the board's slug. A board can hold several repos, so every
