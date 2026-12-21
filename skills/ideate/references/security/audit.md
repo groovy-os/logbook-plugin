@@ -71,7 +71,7 @@ next "<draft path>"` prints `next=audit` while the run goes on: then run `status
 | File | Written by | Read by | What a full run relies on from it |
 |---|---|---|---|
 | `work/ledger.json` | `security-run.mjs`, every command that changes the run, whole and sealed | Every command, which refuses it when its seal or shape is wrong | Everything: the scope, which lane owns which entry point and kind, which batch reads which finding, and the claims accepted |
-| `work/doors.md` | You, the director: a reading of the code | Workers, as a starting point; no script | Nothing |
+| `work/doors.md` | You, the director, by hand: a reading of the code. The one file in a run folder that no script and no worker writes | Workers, as a starting point; no script | Nothing |
 | `work/slots/<lane>.<n>/findings.jsonl`, `coverage.json`, `notes.jsonl` | That lane's finder, in the slot `status` names for that attempt | `accept --lane`, once: checked and copied into the ledger. Never read again | Only the copy in the ledger: `every-entry-point-checked`, `whole-repo-kinds-examined` |
 | `work/slots/<batch>.<n>/findings.jsonl` | `batches`, from the ledger | That batch's second reader; no script reads it back | Nothing |
 | `work/slots/<batch>.<n>/verdicts.jsonl` | That batch's second reader | `accept --batch`, once: checked against the ledger and copied in. Never read again | The states and grades in `findings.jsonl`; not fullness |
@@ -100,6 +100,16 @@ whoever wrote it.
    its `note=` once: it says which case it was. The board is the one resolved
    in step 2 (`<skill dir>/../_shared/board.md`); with only the connection's default, its
    slug from `list_boards`.
+
+   **This command decides the folder, and nothing else does.** `board.sh` also prints a
+   `connected_server`, and the two can differ in spelling: `board.sh` drops a leading
+   `www.` to compare servers, while the folder keeps the host as the entry spells it
+   (`www.logbk.dev`). Never pass `connected_server` to `new-run`. Run `server` from the
+   repo being audited (or with `CLAUDE_PROJECT_DIR` set to it): an entry added for one
+   repo is kept under that repo's folder, and is found from a linked git worktree of the
+   same repo as well. `from=default` in a session whose Logbook tools work means the
+   entry is kept somewhere this command does not read (another repo's folder, a
+   connector): ask the person for the address once and do not assume the hosted one.
 2. **The run folder**, made by the findings store, outside every repo:
 
    ```bash
@@ -114,6 +124,10 @@ whoever wrote it.
    ```bash
    node <skill dir>/scripts/security-scope.mjs <repo root> --text
    ```
+
+   `--text` shows an entry point's first four paths and counts the rest (`+3`), which is
+   enough to choose lanes by. Add `--full` for every path: a finder's brief (step 4) is
+   written from that output, never from memory of the map.
 
    - **Entry points**: `route`, `surface` and `job` nodes. A parent with no paths is a
      group; its children are the entry points.
@@ -157,9 +171,16 @@ A lane is a set of entry points one worker can read properly in one sitting.
 Each door lane reads **every** door kind in `<skill dir>/references/security/kinds/` (all of
 them but `secrets-and-config` and `dependencies`) on every one of its entry points.
 
-**At the quick depth**: the doors and access control only, on the entry points that reach
-the stores that matter most. One finder per door, reading only `access-control`, and no
-whole-repo lanes; then one second reader for all the findings (step 6). Every other entry
+**At the quick depth**: the doors and access control only. One finder per door, reading
+only `access-control`, and no whole-repo lanes; then one second reader for all the findings
+(step 6). Which entry points go into the lanes is a rule, not a choice:
+
+- every `route` and every `job` that reaches a store, by the scope's `reaches` line;
+- no `surface` (a page or a screen): what it shows comes through a route or a server
+  function, which is read there;
+- no `route` or `job` that reaches no store.
+
+When the person named something to leave out in step 1, leave it out too. Every other entry
 point stays in the scope and is counted as not checked; the coverage line says "(access
 control only)", and the run is never full.
 
@@ -176,7 +197,9 @@ scope, one in two lanes, at the standard depth one left out, and a name of its o
 records the start time itself. Run with the same arguments again, it changes nothing; with
 others, it is refused: a run's lanes change only through `reopen` (below).
 
-Then write `<run folder>/work/doors.md` from your notes of step 2.
+Then write `<run folder>/work/doors.md` from your notes of step 2. It is the only file you
+write in the run folder yourself; it holds how each door identifies its caller, never a
+finding, and no script reads it.
 
 ## 4. Finders
 
@@ -193,8 +216,8 @@ Repo: <absolute path>, at commit <sha>. Output folder: <the lane's slot>.
 <the ground rules, word for word>
 
 Your lane: <lane name>
-Entry points (map node id, kind, paths, one-line summary):
-  <list>
+Entry points (map node id, kind, every path, one-line summary):
+  <list, copied from the scope's --text --full output, no path left out>
 Stores these reach: <list>
 Kinds to read on every one of these entry points, each marked in your coverage: <the lane's
 kinds, as status lists them>
@@ -228,17 +251,22 @@ check could live that you did not find.
 Write, in your output folder
 - findings.jsonl: one finding per line, in the shape in security-findings.md. Every
   finding names its "sink": "<repo path>#<function>", the one place where the check is
-  missing or wrong and a fix would go. Always write this file: when you found nothing,
-  write it empty.
+  missing or wrong and a fix would go. Every finding's "state" is "suspected", and no
+  other value: a verdict is the second reader's to give. Always write this file: when you
+  found nothing, write it empty.
 - coverage.json: { "lane": "<lane name>", "entry_points": [...] }, every entry point in
   your lane and no other, with every kind you were given marked "examined", "partly" (say
   what was left), "not" (it applies and you did not read it; say why) or "n/a" (it cannot
   apply here). Every "n/a" needs its reason in that entry point's "notes", in the form
   "<kind>: <reason>" ("money: no payment on this path."); an "n/a" without one counts as
-  not read. "access-control" and "sign-in-and-sessions" always apply: never "n/a". A kind
-  or an entry point you leave out counts as not read. A lane across the whole repo writes
-  one entry, { "node": "*", "kinds": { "<its kind>": … } }.
-- notes.jsonl: one line per hardening note.
+  not read. "access-control" and "sign-in-and-sessions" always apply: never "n/a". An
+  entry point's "notes" is a sentence or null, never an empty string ("notes": null when
+  there is nothing to say); an empty one gets the whole file refused. A kind or an entry
+  point you leave out counts as not read. A lane across the whole repo writes one entry,
+  { "node": "*", "kinds": { "<its kind>": … } }.
+- notes.jsonl: one line per hardening note. Its "owner_decision" is true or false, never
+  a string or a sentence: true when only the owner can decide it ("owner_decision": true).
+  Always write this file too: with no notes, write it empty.
 
 Report back, in at most 300 words: how many findings, the three you are surest of in one
 line each, the hardening notes, and anything in doors.md the code contradicts.

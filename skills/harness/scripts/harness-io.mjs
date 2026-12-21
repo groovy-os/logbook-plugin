@@ -7,7 +7,8 @@
 //
 //   - the key and the server come only from the person: LOGBOOK_API_KEY, or
 //     the `logbook` MCP server in their own Claude Code config (local scope,
-//     then user scope). A repo's .mcp.json is never read and nothing is
+//     then user scope; from a linked git worktree, the local scope of the
+//     repo's main checkout too). A repo's .mcp.json is never read and nothing is
 //     ${VAR}-expanded (see mcpFromConfig and resolveServer in
 //     harness-rules.mjs);
 //   - a repo file supplies only a board, through the shared board resolver;
@@ -17,9 +18,9 @@
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FETCH_TIMEOUT_MS, MAX_REDIRECTS, mcpFromConfig, parseBoardSh, sameLogbookHost } from "./harness-rules.mjs";
 
@@ -47,18 +48,73 @@ export const readText = (file) => {
   }
 };
 
+const sameFile = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The main checkout of the git worktree `dir` is in, or null: `dir` is not in
+ * a linked worktree (a plain checkout, or no repo at all), or its `.git` file
+ * cannot be followed. Read from the files git keeps (`.git` → `gitdir:` →
+ * `commondir`); no command is run. The repo must name the worktree back (its
+ * own `gitdir` file, which only `git worktree add` in that repo writes): a
+ * `.git` file alone, which any unpacked folder can carry, leads nowhere.
+ */
+export function mainCheckout(dir) {
+  let at = resolve(dir);
+  for (let i = 0; i < 64; i++) {
+    const dotGit = join(at, ".git");
+    let st = null;
+    try {
+      st = statSync(dotGit);
+    } catch {}
+    if (st) {
+      if (!st.isFile()) return null;
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGit) ?? "");
+      if (!m) return null;
+      const gitDir = isAbsolute(m[1]) ? m[1] : resolve(at, m[1]);
+      const back = (readText(join(gitDir, "gitdir")) ?? "").trim();
+      if (!back || !sameFile(isAbsolute(back) ? back : resolve(gitDir, back), dotGit)) return null;
+      const common = (readText(join(gitDir, "commondir")) ?? "").trim();
+      if (!common) return null;
+      const commonDir = isAbsolute(common) ? common : resolve(gitDir, common);
+      const main = dirname(commonDir);
+      return main === at ? null : main;
+    }
+    const up = dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+  return null;
+}
+
 /**
  * The `logbook` MCP server's URL and key from the person's own Claude Code
  * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
- * does for Claude Code.
+ * does for Claude Code. A local-scope entry is kept under the folder it was
+ * added in, so from a linked git worktree the repo's main checkout is tried
+ * after the folder itself: the same repo, the same person's entry.
  */
 export function readMcpConfig(dir) {
   const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
   const dirs = [dir];
+  const add = (d) => {
+    if (d && !dirs.includes(d)) dirs.push(d);
+  };
   try {
-    const real = realpathSync(dir);
-    if (real !== dir) dirs.push(real);
+    add(realpathSync(dir));
   } catch {}
+  const main = mainCheckout(dir);
+  if (main) {
+    add(main);
+    try {
+      add(realpathSync(main));
+    } catch {}
+  }
   return mcpFromConfig({ claudeJson: readText(join(configDir, ".claude.json")), projectDirs: dirs });
 }
 

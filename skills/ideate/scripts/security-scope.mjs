@@ -5,7 +5,7 @@
 // JSON. The number of entry points is the denominator of the audit's coverage
 // line, so it comes from the map and not from a model's reading. No dependencies.
 //
-//   node security-scope.mjs <repo root> [--text]
+//   node security-scope.mjs <repo root> [--text [--full]]
 //
 // The audit's run reads the same scope through scopeFromMap: security-run.mjs
 // start keeps each entry point's id and paths in the run's ledger, and join
@@ -142,7 +142,8 @@ export function scopeFromMap(mapDir) {
   };
 }
 
-function asText(scope) {
+/** The scope as text. `full`: every path of an entry point, not the first four. */
+export function asText(scope, { full = false } = {}) {
   const lines = [
     `${scope.counts.entry_points} entry points, ${scope.counts.stores} stores, ${scope.counts.outside} outside services`,
     "",
@@ -154,7 +155,8 @@ function asText(scope) {
     for (const e of list) {
       const marks = [e.kind, e.parent ? "under " + e.parent : "", e.contract ? "contract" : ""].filter(Boolean).join(" · ");
       lines.push(`  ${e.id.padEnd(28)} ${marks}`);
-      lines.push(`      ${e.paths.slice(0, 4).join(" ")}${e.paths.length > 4 ? ` +${e.paths.length - 4}` : ""}${e.paths_from_parent ? " (parent's)" : ""}`);
+      const shown = full ? e.paths : e.paths.slice(0, 4);
+      lines.push(`      ${shown.join(" ")}${e.paths.length > shown.length ? ` +${e.paths.length - shown.length}` : ""}${e.paths_from_parent ? " (parent's)" : ""}`);
       if (e.reaches.length) lines.push(`      reaches ${e.reaches.map((r) => r.id).join(", ")}`);
     }
   }
@@ -162,9 +164,9 @@ function asText(scope) {
 }
 
 function main(argv) {
-  const [root, flag] = argv;
-  if (!root || (flag !== undefined && flag !== "--text") || argv.length > 2) {
-    process.stderr.write("usage: node security-scope.mjs <repo root> [--text]\n");
+  const [root, flag, more] = argv;
+  if (!root || (flag !== undefined && flag !== "--text") || (more !== undefined && more !== "--full") || argv.length > 3) {
+    process.stderr.write("usage: node security-scope.mjs <repo root> [--text [--full]]\n");
     return 3;
   }
   const mapDir = join(root, ".logbook", "map");
@@ -182,7 +184,7 @@ function main(argv) {
     process.stderr.write(`security-scope: cannot read the map: ${e.message}\n`);
     return 3;
   }
-  process.stdout.write((flag === "--text" ? asText(scope) : JSON.stringify(scope, null, 2)) + "\n");
+  process.stdout.write((flag === "--text" ? asText(scope, { full: more === "--full" }) : JSON.stringify(scope, null, 2)) + "\n");
   return 0;
 }
 

@@ -1,0 +1,61 @@
+// Where the harness scripts look for the person's own logbook entry: the
+// folder itself, and from a linked git worktree the repo's main checkout.
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mainCheckout } from "../harness-io.mjs";
+
+let scratch;
+before(() => {
+  scratch = realpathSync(mkdtempSync(join(tmpdir(), "harness-io-test-")));
+});
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** An invented repo with one linked worktree, as git lays them out. */
+function repoWithWorktree(name, { commondir = "../..\n", relative = false, back = true } = {}) {
+  const main = join(scratch, name, "reports-app");
+  const tree = join(scratch, name, "trees", "audit");
+  const gitDir = join(main, ".git", "worktrees", "audit");
+  mkdirSync(gitDir, { recursive: true });
+  mkdirSync(join(tree, "lib"), { recursive: true });
+  if (commondir !== null) writeFileSync(join(gitDir, "commondir"), commondir);
+  if (back) writeFileSync(join(gitDir, "gitdir"), join(tree, ".git") + "\n");
+  writeFileSync(join(tree, ".git"), `gitdir: ${relative ? "../../reports-app/.git/worktrees/audit" : gitDir}\n`);
+  return { main, tree };
+}
+
+test("a linked worktree, and any folder inside it, leads to the main checkout", () => {
+  const { main, tree } = repoWithWorktree("linked");
+  assert.equal(mainCheckout(tree), main);
+  assert.equal(mainCheckout(join(tree, "lib")), main);
+});
+
+test("a relative gitdir and an absolute commondir are followed too", () => {
+  const rel = repoWithWorktree("relative", { relative: true });
+  assert.equal(mainCheckout(rel.tree), rel.main);
+  const abs = repoWithWorktree("absolute", { commondir: null });
+  writeFileSync(join(abs.main, ".git", "worktrees", "audit", "commondir"), join(abs.main, ".git") + "\n");
+  assert.equal(mainCheckout(abs.tree), abs.main);
+});
+
+test("a main checkout, a folder in no repo, and a .git file that leads nowhere give null", () => {
+  const { main } = repoWithWorktree("plain");
+  assert.equal(mainCheckout(main), null);
+  const loose = join(scratch, "loose");
+  mkdirSync(loose);
+  writeFileSync(join(loose, ".git"), "not a gitdir line\n");
+  assert.equal(mainCheckout(loose), null);
+  const broken = repoWithWorktree("broken", { commondir: null });
+  assert.equal(mainCheckout(broken.tree), null);
+});
+
+test("a .git file the repo does not name back leads nowhere: an unpacked folder cannot borrow a repo's entry", () => {
+  const { tree } = repoWithWorktree("claimed", { back: false });
+  assert.equal(mainCheckout(tree), null);
+  const other = repoWithWorktree("other");
+  writeFileSync(join(tree, ".git"), `gitdir: ${join(other.main, ".git", "worktrees", "audit")}\n`);
+  assert.equal(mainCheckout(tree), null, "that repo names another folder as its worktree");
+});

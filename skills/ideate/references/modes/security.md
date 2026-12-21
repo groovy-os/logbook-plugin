@@ -63,10 +63,11 @@ before findings are shown. `default`: assumed when the code or the docs give a c
 
 What each depth does:
 
-- **quick**: the doors and access control only, on the entry points that reach the stores
-  that matter most. One finder per door, one second reader. The coverage line still counts
-  every entry point on the map, so a quick audit never reads as a whole one, and its run is
-  never `full`.
+- **quick**: the doors and access control only, on every route and job that reaches a
+  store; pages and screens are left out, since what they show comes through a route or a
+  server function (`references/security/audit.md`, step 3, has the rule). One finder per
+  door, one second reader. The coverage line still counts every entry point on the map, so
+  a quick audit never reads as a whole one, and its run is never `full`.
 - **standard** (the default, also when the person names no depth): every lane and every
   kind in `references/security/kinds/`.
 - **deep**: **not available yet.** It would be standard, then each confirmed finding of high
@@ -163,8 +164,12 @@ are offered as one log.
 ## What is filed
 
 - **One log per fix**, not per finding: findings closed by the same change go in one log.
-  An **epic** when there are more than three logs. Each log in the plan names the findings
-  it closes by fingerprint (`closes`), so filing records each decision.
+  An **epic** when there are more than three logs. When the person names an epic that
+  already exists (the board's security epic, say), no new epic is made, however many logs
+  there are: each log is filed under it, with `epic: "<its ref>"` in `create_items` in
+  place of `epic_index`, and the draft's plan records that ref as its epic. Each log in the
+  plan names the findings it closes by fingerprint (`closes`), so filing records each
+  decision.
 - **At most one documentation log**, when the person accepted doc lines for findings that
   are not a problem: it names them in `not_a_problem` instead of `closes`, and filing
   records nothing for them (their decision is already `not-a-problem`).

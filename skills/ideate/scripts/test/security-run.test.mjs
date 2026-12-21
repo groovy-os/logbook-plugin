@@ -288,6 +288,23 @@ describe("server: the folder's server, by the harness loader's rule", () => {
     assert.match(r.stdout, /^note=.*logbook entry.*address/m);
     assert.doesNotMatch(r.stdout + r.stderr, /lb_test_in_url|lb_test_in_query/);
   });
+  test("from a linked git worktree: the entry kept under the repo's main checkout gives the origin", () => {
+    const home = freshHome();
+    const main = join(home, "reports-app");
+    const tree = join(home, "trees", "audit");
+    mkdirSync(join(main, ".git", "worktrees", "audit"), { recursive: true });
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(main, ".git", "worktrees", "audit", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "audit", "gitdir"), join(tree, ".git") + "\n");
+    writeFileSync(join(tree, ".git"), `gitdir: ${join(main, ".git", "worktrees", "audit")}\n`);
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ projects: { [main]: { mcpServers: { logbook: { type: "http", url: "https://logbook.example.test/api/mcp/reports", headers: { Authorization: "Bearer lb_test_not_a_real_key" } } } } } }));
+    const r = run(["server"], { home, env: { CLAUDE_PROJECT_DIR: tree } });
+    assert.match(r.stdout, /^server=https:\/\/logbook\.example\.test$/m);
+    assert.match(r.stdout, /^from=config$/m);
+    assert.doesNotMatch(r.stdout + r.stderr, /lb_test_not_a_real_key/);
+    const elsewhere = run(["server"], { home, env: { CLAUDE_PROJECT_DIR: join(home, "trees") } });
+    assert.match(elsewhere.stdout, /^from=default$/m, "a folder that is no worktree of the repo finds nothing");
+  });
 });
 
 describe("1. the happy paths, through the store's merge", () => {
