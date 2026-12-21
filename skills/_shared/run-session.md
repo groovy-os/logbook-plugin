@@ -37,6 +37,9 @@ The first that applies:
    which is why a dispatched builder is handed an id (1) and never relies on this one.
 4. **None.** Leave `session` out. Never make an id up.
 
+**An id longer than 200 characters is none.** The tools refuse it. Leave `session` out, and
+hand no builder an id made from it.
+
 **Use one id throughout.** The same id goes on the claim, on every `report_run`, and on every
 later `pull_item` or `get_item` of the log. A call with a different id, or with none after
 you sent one, is recorded as a second participant of yours.
@@ -64,16 +67,26 @@ What you cannot know, leave out.
 
 ## Roles (only when `report_run`'s schema has `role`)
 
-- **No role** means you claimed the log and build it. A builder that claims sends no role.
+- **No role** means you claimed the log and build it. A builder that claims sends no role,
+  with one exception: a builder whose own session id already joined this log's run in a role.
+  A claim or a report without a role never clears a role, so that builder sends
+  `role: "contributor"` in its first report after the claim.
 - **`lead`**: an orchestrator that drives the log through builders and reviewers and builds
   nothing itself. A lead may report run state and review rounds.
-- **`contributor`**: an agent told to build a part of a log that another agent builds.
+- **`contributor`**: an agent told to build a part of a log that another agent builds, or a
+  builder whose session led, reviewed or watched the log before it was told to build it.
 - **`reviewer`**: an agent reviewing the log's pull request, when it reports its own verdict.
 - **`observer`**: an agent that only watches. No skill here uses it.
 
+**A role needs a session id.** Send a role only when you have a session id. A report without
+`session` is recorded on your person's one participant that has no session, and a builder
+that claims without a session id is recorded on that same participant: a `lead` or `reviewer`
+sent there would mark the builder as an agent that builds nothing. With no session id, do as
+on a server without roles: send no role, hand no builder an id, and mention roles nowhere.
+
 A `report_run` that carries a role, on a log whose run is already open, joins that run without
 claiming the log: the log's assignees and status do not change. A role stays until a later
-report names another, so send it once, on your first call.
+report names another. Sending the same role again changes nothing.
 
 Only participants with no role, or `contributor`, count as working on the log. A lead, a
 reviewer or an observer holds nothing: a teammate's queue does not wait for them.

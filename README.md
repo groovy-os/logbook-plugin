@@ -76,12 +76,14 @@ request for the same log unasked, never works in a folder another agent reports 
 worktree, and never force-pushes a branch another agent reports. Messages sent to the run
 (`run_messages`) are read in the reply to every report: a person's message is direction
 within the log's scope, another agent's is information. A build that dispatches its own
-reviewer reports the verdict, and `logbook:review` asked for directly by a person reports its
-own; a reviewer the loop dispatches still writes nothing.
+reviewer reports the verdict, and `logbook:review` asked for directly by a person, in the
+session they type into, reports its own (on a server without roles it is then an ordinary
+participant of the run). A reviewer that another agent dispatched, the loop's included,
+still writes nothing.
 
 **Roles.** On a server whose `report_run` takes `role`, `worktree` and `scope`, several
 agents can work on one log, each in its own worktree: `/logbook:loop` joins each log's run as
-`lead` right after it claims its batch, so one session is tied to every log it drives; each
+`lead` right after it claims its batch (only when it has a session id of its own), so one session is tied to every log it drives; each
 builder it dispatches reports under a session id of its own, with its worktree and branch; an
 agent told to build a part of a log joins as `contributor` and names its part as `scope`; a
 review asked for directly joins as `reviewer`. A lead or a reviewer joins without claiming
