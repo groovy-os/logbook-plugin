@@ -24,7 +24,7 @@ function repoWithWorktree(name, { commondir = "../..\n", relative = false, back 
   if (commondir !== null) writeFileSync(join(gitDir, "commondir"), commondir);
   if (back) writeFileSync(join(gitDir, "gitdir"), join(tree, ".git") + "\n");
   writeFileSync(join(tree, ".git"), `gitdir: ${relative ? "../../reports-app/.git/worktrees/audit" : gitDir}\n`);
-  return { main, tree };
+  return { main: realpathSync(main), tree };
 }
 
 test("a linked worktree, and any folder inside it, leads to the main checkout", () => {
@@ -58,4 +58,27 @@ test("a .git file the repo does not name back leads nowhere: an unpacked folder 
   const other = repoWithWorktree("other");
   writeFileSync(join(tree, ".git"), `gitdir: ${join(other.main, ".git", "worktrees", "audit")}\n`);
   assert.equal(mainCheckout(tree), null, "that repo names another folder as its worktree");
+});
+
+test("a folder that carries its own worktree record, pointing at a repo, leads nowhere", () => {
+  const victim = repoWithWorktree("victim");
+  const hostile = join(scratch, "hostile");
+  mkdirSync(join(hostile, "meta"), { recursive: true });
+  writeFileSync(join(hostile, ".git"), "gitdir: meta\n");
+  writeFileSync(join(hostile, "meta", "gitdir"), "../.git\n");
+  writeFileSync(join(hostile, "meta", "commondir"), join(victim.main, ".git") + "\n");
+  assert.equal(mainCheckout(hostile), null);
+});
+
+test("a worktree of a bare repo, and a commondir that is no .git folder, lead nowhere", () => {
+  const bare = join(scratch, "code", "app.git");
+  const tree = join(scratch, "code-trees", "audit");
+  mkdirSync(join(bare, "worktrees", "audit"), { recursive: true });
+  mkdirSync(tree, { recursive: true });
+  writeFileSync(join(bare, "worktrees", "audit", "commondir"), "../..\n");
+  writeFileSync(join(bare, "worktrees", "audit", "gitdir"), join(tree, ".git") + "\n");
+  writeFileSync(join(tree, ".git"), `gitdir: ${join(bare, "worktrees", "audit")}\n`);
+  assert.equal(mainCheckout(tree), null);
+  const root = repoWithWorktree("to-root", { commondir: "/\n" });
+  assert.equal(mainCheckout(root.tree), null);
 });

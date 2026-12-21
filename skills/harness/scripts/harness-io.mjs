@@ -20,7 +20,7 @@
 import { execFile } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FETCH_TIMEOUT_MS, MAX_REDIRECTS, mcpFromConfig, parseBoardSh, sameLogbookHost } from "./harness-rules.mjs";
 
@@ -60,9 +60,15 @@ const sameFile = (a, b) => {
  * The main checkout of the git worktree `dir` is in, or null: `dir` is not in
  * a linked worktree (a plain checkout, or no repo at all), or its `.git` file
  * cannot be followed. Read from the files git keeps (`.git` → `gitdir:` →
- * `commondir`); no command is run. The repo must name the worktree back (its
- * own `gitdir` file, which only `git worktree add` in that repo writes): a
- * `.git` file alone, which any unpacked folder can carry, leads nowhere.
+ * `commondir`); no command is run. Three things must hold, so that no folder
+ * can claim a repo it is not a worktree of:
+ *   - the repo's git folder is a `.git` folder (not a bare repo, whose parent
+ *     is some unrelated folder);
+ *   - the worktree's record is `<that .git>/worktrees/<name>`, inside the repo
+ *     being claimed, where only `git worktree add` in that repo writes;
+ *   - that record's own `gitdir` file names this folder's `.git` back.
+ * A `.git` file that points at files the folder itself carries (an unpacked
+ * archive can hold them) fails the second.
  */
 export function mainCheckout(dir) {
   let at = resolve(dir);
@@ -81,9 +87,17 @@ export function mainCheckout(dir) {
       if (!back || !sameFile(isAbsolute(back) ? back : resolve(gitDir, back), dotGit)) return null;
       const common = (readText(join(gitDir, "commondir")) ?? "").trim();
       if (!common) return null;
-      const commonDir = isAbsolute(common) ? common : resolve(gitDir, common);
-      const main = dirname(commonDir);
-      return main === at ? null : main;
+      let realGitDir, realCommon;
+      try {
+        realGitDir = realpathSync(gitDir);
+        realCommon = realpathSync(isAbsolute(common) ? common : resolve(gitDir, common));
+      } catch {
+        return null;
+      }
+      if (basename(realCommon) !== ".git") return null;
+      if (dirname(realGitDir) !== join(realCommon, "worktrees")) return null;
+      const main = dirname(realCommon);
+      return sameFile(main, at) ? null : main;
     }
     const up = dirname(at);
     if (up === at) return null;

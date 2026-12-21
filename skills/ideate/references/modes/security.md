@@ -167,7 +167,8 @@ are offered as one log.
   An **epic** when there are more than three logs. When the person names an epic that
   already exists (the board's security epic, say), no new epic is made, however many logs
   there are: each log is filed under it, with `epic: "<its ref>"` in `create_items` in
-  place of `epic_index`, and the draft's plan records that ref as its epic. Each log in the
+  place of `epic_index`. The draft's `plan.epic` stays `null` (it describes an epic to
+  make), and the ref is saved as `filed.epic`. Each log in the
   plan names the findings it closes by fingerprint (`closes`), so filing records each
   decision.
 - **At most one documentation log**, when the person accepted doc lines for findings that

@@ -216,7 +216,7 @@ Repo: <absolute path>, at commit <sha>. Output folder: <the lane's slot>.
 <the ground rules, word for word>
 
 Your lane: <lane name>
-Entry points (map node id, kind, every path, one-line summary):
+Entry points (map node id, kind, every path):
   <list, copied from the scope's --text --full output, no path left out>
 Stores these reach: <list>
 Kinds to read on every one of these entry points, each marked in your coverage: <the lane's

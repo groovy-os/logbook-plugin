@@ -638,8 +638,8 @@ Then, in this order:
    since that label is what makes `logbook:loop` require a UX spec. With `ui_label: null`,
    every surface log is `ux: "attached"` (step 4).
 2. **Read the tool schemas as loaded in this session** — never probe by sending an argument.
-   Note whether `create_items` entries take `external_id`, `epic_index`, `overview` and
-   `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
+   Note whether `create_items` entries take `external_id`, `epic_index`, `epic` (a ref, for
+   logs that go under an epic the board already has), `overview` and `links`, and whether `update_item` takes `blocked_by`. What follows uses each only when it
    is there.
    **On a board that isn't the connection's** (`../_shared/board.md`): `create_items(board)`
    still files the epic and the logs, but every other write in this list takes a number and
