@@ -42,7 +42,11 @@ The first that applies:
    and only when you are the session's own agent, not a subagent. Read it with
    `printenv CLAUDE_CODE_SESSION_ID`: Claude Code sets it, for the shell commands a session
    runs, to that session's id. In a subagent's shell it is the parent session's id, so a
-   subagent never reads it. Empty or not set: you have none.
+   subagent never reads it. Empty or not set: you have none. Whether it is the same id as
+   the line of 3 gives is not documented, so do not count on it: a session keeps the id it
+   joined a run with first, for as long as it lasts, and never switches to the other source
+   part-way (it would show as two participants). `logbook:dispatch` gives the line of 3,
+   so an agent that came here through it uses 3, as `logbook:loop` does, and the two agree.
 5. **None.** Leave `session` out. Never make an id up.
 
 **An id longer than 200 characters is none.** The tools refuse it. Leave `session` out, and
@@ -107,13 +111,14 @@ In a reply's `others_on_run` block, each participant's `reported` entry carries 
 This holds for every agent that hands a log to a subagent to build or to review, whichever
 skill it is in, and when it is in none: an orchestrator that starts builders by hand follows
 it exactly as `logbook:loop` does. The loop's own section applies this rule to a batch; this
-is the rule.
+is the rule. An agent in no skill reaches it through `logbook:dispatch`, which resolves this
+file from its own directory, so the copy read is the installed version's.
 
 **Join the log's run as lead before you hand the log over.** Only when `report_run`'s schema
 has `role` and you have a session id. For each log you are about to hand over, send
 `report_run(ref, session, role: "lead")`, with `client` and `machine` when the schema has
 them. Your `session` is your own id, from "Which session id" above (in no skill, that is
-source 2 or 4 there, never 3). The call joins the run
+source 2 or 4 there; through `logbook:dispatch`, 3). The call joins the run
 without claiming the log, so the log's assignees and status do not change. It ties your
 session to every log you drive: a person looking at your session then sees each of those
 logs and its run, and not only the logs you claimed yourself. Without it, the work your

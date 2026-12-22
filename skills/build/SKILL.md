@@ -1,6 +1,6 @@
 ---
 name: build
-description: Builds one logbook item into a PR. Before dispatching it to a subagent, read "Dispatching a builder or a reviewer" in the plugin's skills/_shared/run-session.md and join the log's run as lead first. Implements one logbook item (or one fused cluster of items) end-to-end — pulls and claims it, branches off the repo's base branch, builds it test-first, runs the scoped tests plus a CI pre-flight, opens a pull request, and wires the branch and PR back to the item. Use when the user says "build LOG-NNN" or "work this item", and when logbook:loop dispatches the build stage for a unit.
+description: Dispatching it to a subagent yourself? Run logbook:dispatch first. Implements one logbook item (or one fused cluster of items) end-to-end — pulls and claims it, branches off the repo's base branch, builds it test-first, runs the scoped tests plus a CI pre-flight, opens a pull request, and wires the branch and PR back to the item. Use when the user says "build LOG-NNN" or "work this item", and when logbook:loop dispatches the build stage for a unit.
 ---
 
 # Building one logbook item

@@ -58,6 +58,10 @@ as [Which board](#which-board) explains.
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
 
+`logbook:dispatch` is a third skill for agents, not a command you type: an agent that hands a
+log to a builder or reviewer subagent by hand, outside the loop, runs it first, so it joins
+the log's run as lead and the work shows beside its session.
+
 **Runs.** On a server that has the `report_run` tool, `logbook:build` writes into the claimed
 log's run as it works: a step at the claim, the branch, each task ticked, each test run, each
 subagent it launches (and what for) and the pull request; then a summary of at most 280
