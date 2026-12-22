@@ -1,9 +1,11 @@
 # Who is reporting: your session id, where you work, and your role
 
-A log's run records each agent working on it as a participant: one per session. The skills
-that write into a run (`logbook:build`, `logbook:loop`, and `logbook:review` when a person
-asked for the review directly) say who is reporting, so that two agents on one log are never
-taken for one, and a person reading the run sees who works where.
+A log's run records each agent working on it as a participant: one per session. Whoever
+writes into a run says who is reporting: the skills that do (`logbook:build`, `logbook:loop`,
+and `logbook:review` when a person asked for the review directly), and any agent, in a skill
+or in none, that hands a log to a builder or a reviewer subagent ("Dispatching a builder or a
+reviewer" below). That way two agents on one log are never taken for one, and a person
+reading the run sees who works where.
 
 Read this file only when your session lists `report_run`. Without the tool, none of it
 applies.
@@ -35,7 +37,13 @@ The first that applies:
    line still shows a placeholder (a dollar sign and a name in braces) or nothing at all, you
    have none. What a subagent is given here is not documented: it may be its parent's id,
    which is why a dispatched builder is handed an id (1) and never relies on this one.
-4. **None.** Leave `session` out. Never make an id up.
+4. **Outside a skill: `CLAUDE_CODE_SESSION_ID`.** Only when no skill sent you here (you are
+   about to dispatch a builder or a reviewer by hand, so no skill gave you the line of 3),
+   and only when you are the session's own agent, not a subagent. Read it with
+   `printenv CLAUDE_CODE_SESSION_ID`: Claude Code sets it, for the shell commands a session
+   runs, to that session's id. In a subagent's shell it is the parent session's id, so a
+   subagent never reads it. Empty or not set: you have none.
+5. **None.** Leave `session` out. Never make an id up.
 
 **An id longer than 200 characters is none.** The tools refuse it. Leave `session` out, and
 hand no builder an id made from it.
@@ -104,7 +112,8 @@ is the rule.
 **Join the log's run as lead before you hand the log over.** Only when `report_run`'s schema
 has `role` and you have a session id. For each log you are about to hand over, send
 `report_run(ref, session, role: "lead")`, with `client` and `machine` when the schema has
-them. Your `session` is your own id, from "Which session id" above. The call joins the run
+them. Your `session` is your own id, from "Which session id" above (in no skill, that is
+source 2 or 4 there, never 3). The call joins the run
 without claiming the log, so the log's assignees and status do not change. It ties your
 session to every log you drive: a person looking at your session then sees each of those
 logs and its run, and not only the logs you claimed yourself. Without it, the work your
@@ -113,7 +122,11 @@ subagents do is recorded on runs your session is not on, and never shows beside 
 - **A log nobody has claimed yet has no run to join.** The call is then refused with
   `no_open_run` and writes nothing. Never claim the log just to join it: the builder's claim
   opens the run. Send the same call once more as soon as the builder has claimed (at the
-  latest when it hands its result back). A join that fails never holds the dispatch.
+  latest when it hands its result back). When you dispatch only a reviewer, on a log nobody
+  has claimed, there is no claim to wait for: skip the join.
+- **A join that fails never holds the dispatch.** On any other refusal, an error or a
+  timeout, try once more at most. It is never a failure of the work: carry on, and say once,
+  in your report to the person, which joins did not land and why.
 - **Keep the role on every later report you send on that log**, so a report that did not
   land is covered by the next one. Sending the same role again changes nothing.
 - **A lead that only joined holds nothing.** It is not counted as working on the log, so no
@@ -122,9 +135,14 @@ subagents do is recorded on runs your session is not on, and never shows beside 
 - **If you claimed the log and build it yourself, you are not its lead.** You are on its run
   already, as the agent that builds it. Send no role when you start a helper or a reviewer:
   a `lead` sent from your session id would mark you as an agent that builds nothing.
-- **When the schema has no `role`, or you have no session id:** send no role, hand no
-  subagent an id, and mention roles nowhere. The dispatch is then exactly as it was before
-  roles existed.
+- **When the schema has no `role`, or you have no session id, make no join call at all.**
+  Never send the call without a role in its place: a participant with no role counts as
+  working on the log, so a dispatcher that has not claimed the log would hold it, and a
+  teammate's queue would wait for an agent that builds nothing. Mention roles nowhere.
+  `logbook:loop` differs in this one case, because it claimed the batch itself: it is on each
+  log's run already through its claim, so it still sends its own reports, without a role.
+  That is for an agent that claimed the log, never for one that only dispatches. Whether a
+  builder is handed an id does not depend on `role`: the next paragraph decides it.
 
 **Tell a builder its own session id.** Only when you have a session id yourself, of at most
 200 characters, and the schemas of `pull_item` and `report_run` take `session`. A subagent
@@ -133,7 +151,9 @@ participant. Give each builder `<your session id>:<the first ref it builds>` (`�
 kept within 200 characters by cutting your own id's part, never the ref. Put it in the
 builder's dispatch and say there: pass it as `session` on the claim and on every report, and
 that you, its orchestrator, are on the log's run and build nothing. Two builders never share
-an id, and none uses yours.
+an id, and none uses yours: when two builders each build a part of one log, add a short
+label of the part after the ref (`…:LOG-42:api` and `…:LOG-42:ui`; lowercase letters, digits
+and hyphens).
 
 **A reviewer you dispatch gets no session id and joins no run.** It writes nothing to the
 log: you report its verdict. You still join the run of the log it reviews as lead first (or

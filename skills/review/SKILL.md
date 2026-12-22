@@ -1,6 +1,6 @@
 ---
 name: review
-description: Reviews a logbook item's pull request with fresh eyes — reads the item's spec, checks the diff against the acceptance criteria and the repo's own gates, and posts one structured PR comment carrying a READY FOR HUMAN REVIEW or CHANGES REQUESTED verdict. Use when logbook:loop dispatches a review round, or when the user asks for a fresh-eyes review of the PR for LOG-NNN.
+description: Reviews a logbook item's PR. Before dispatching it to a subagent, read "Dispatching a builder or a reviewer" in the plugin's skills/_shared/run-session.md and join the log's run as lead first. Reviews a logbook item's pull request with fresh eyes — reads the item's spec, checks the diff against the acceptance criteria and the repo's own gates, and posts one structured PR comment carrying a READY FOR HUMAN REVIEW or CHANGES REQUESTED verdict. Use when logbook:loop dispatches a review round, or when the user asks for a fresh-eyes review of the PR for LOG-NNN.
 ---
 
 # Fresh-eyes review of a logbook PR

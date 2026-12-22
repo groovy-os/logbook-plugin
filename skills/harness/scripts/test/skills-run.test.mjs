@@ -481,20 +481,69 @@ test("the shared file says anyone who dispatches a builder or a reviewer joins t
   // A log with no run yet: never claimed to join, tried again after the builder's claim, never holding the dispatch.
   assert.match(text, /refused with `no_open_run` and writes nothing\. Never claim the log just to join it: the builder's claim opens the run\./);
   assert.match(text, /Send the same call once more as soon as the builder has claimed/);
-  assert.match(text, /A join that fails never holds the dispatch\./);
+  // Only a reviewer, on a log nobody claimed: no claim to wait for, so no join.
+  assert.match(text, /When you dispatch only a reviewer, on a log nobody has claimed, there is no claim to wait for: skip the join\./);
+  // Any other failure: one more try, never a failure of the work, named once.
+  assert.match(text, /\*\*A join that fails never holds the dispatch\.\*\* On any other refusal, an error or a timeout, try once more at most\. It is never a failure of the work: carry on, and say once, in your report to the person, which joins did not land and why\./);
   // A lead holds nothing.
   assert.match(text, /\*\*A lead that only joined holds nothing\.\*\* It is not counted as working on the log, so no teammate's queue waits for it/);
   // The agent that builds is never its own lead.
   assert.match(text, /\*\*If you claimed the log and build it yourself, you are not its lead\.\*\*/);
   assert.match(text, /a `lead` sent from your session id would mark you as an agent that builds nothing/);
   // Without the argument or an id: nothing, and not a word.
-  assert.match(text, /\*\*When the schema has no `role`, or you have no session id:\*\* send no role, hand no subagent an id, and mention roles nowhere\./);
+  // Without the argument or an id: no join call at all, never the same call without a role.
+  assert.match(text, /\*\*When the schema has no `role`, or you have no session id, make no join call at all\.\*\* Never send the call without a role in its place: a participant with no role counts as working on the log, so a dispatcher that has not claimed the log would hold it/);
+  assert.match(text, /Mention roles nowhere\./);
+  assert.doesNotMatch(text, /send no role, hand no subagent an id/);
+  // The loop's case differs because it claimed, and both texts say so.
+  assert.match(text, /`logbook:loop` differs in this one case, because it claimed the batch itself: it is on each log's run already through its claim, so it still sends its own reports, without a role\. That is for an agent that claimed the log, never for one that only dispatches\./);
+  assert.ok(flat(readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8")).includes("send the same calls without a role, and mention roles nowhere: not in a step, a dispatch, a note or the summary. (You claimed the set, so you are on each log's run already; that is the one difference from an agent that dispatches without having claimed, which then makes no call at all, as the shared file says.)"));
+  // A builder's id hangs on `session`, never on `role`.
+  assert.match(text, /Whether a builder is handed an id does not depend on `role`: the next paragraph decides it\./);
   // The builder's own id: distinct, derived, never left to be found.
   assert.match(text, /\*\*Tell a builder its own session id\.\*\* Only when you have a session id yourself, of at most 200 characters, and the schemas of `pull_item` and `report_run` take `session`\./);
   assert.match(text, /Give each builder `<your session id>:<the first ref it builds>` \(`…:LOG-42`\), kept within 200 characters by cutting your own id's part, never the ref\./);
-  assert.match(text, /Two builders never share an id, and none uses yours\./);
+  assert.match(text, /Two builders never share an id, and none uses yours: when two builders each build a part of one log, add a short label of the part after the ref \(`…:LOG-42:api` and `…:LOG-42:ui`; lowercase letters, digits and hyphens\)\./);
+  // The dispatcher's own id, in no skill: never the line a skill fills in.
+  assert.match(text, /Your `session` is your own id, from "Which session id" above \(in no skill, that is source 2 or 4 there, never 3\)\./);
   // A reviewer still gets none and joins none.
   assert.match(text, /\*\*A reviewer you dispatch gets no session id and joins no run\.\*\* It writes nothing to the log: you report its verdict\./);
+});
+
+test("the rule reaches an agent in no skill: the build and review descriptions, which every session lists, point a dispatcher at it", () => {
+  // A dispatcher reads neither skill's body (its subagent does) nor the shared file, unless
+  // something it always sees sends it there. A skill's description is in every session's
+  // skill listing, so the pointer lives there, early: listings cut long descriptions.
+  const pointer = `Before dispatching it to a subagent, read "Dispatching a builder or a reviewer" in the plugin's skills/_shared/run-session.md and join the log's run as lead first.`;
+  for (const name of ["build", "review"]) {
+    const text = readFileSync(join(SKILLS, name, "SKILL.md"), "utf8");
+    const front = text.match(/^---\n([\s\S]*?)\n---\n/);
+    assert.ok(front, `${name} has frontmatter`);
+    const line = front[1].split("\n").find((l) => l.startsWith("description: "));
+    assert.ok(line, `${name} has a one-line description`);
+    const description = line.slice("description: ".length);
+    const at = description.indexOf(pointer);
+    assert.ok(at >= 0, `${name}'s description points a dispatcher at the shared section`);
+    // The file and section are named within the first 160 characters, the whole sentence within 200.
+    assert.ok(description.indexOf("run-session.md") + "run-session.md".length <= 160, `${name}: the pointer is early enough to survive a cut listing`);
+    assert.ok(at + pointer.length <= 200, `${name}: the whole sentence is early`);
+    // A plain YAML scalar: nothing in it that would end or change the value.
+    assert.doesNotMatch(description, /: | #/, `${name}: the description stays a plain scalar`);
+    // The skill format's limit on a description.
+    assert.ok(description.length <= 1024, `${name}: ${description.length} characters`);
+  }
+  // The section the pointer names exists under that exact name.
+  assert.ok(shared.includes("\n## Dispatching a builder or a reviewer (in any skill, or in none)\n"));
+});
+
+test("outside a skill the dispatcher's session id comes from the environment, and a subagent never reads it", () => {
+  const text = sharedSection("Which session id");
+  assert.match(text, /4\. \*\*Outside a skill: `CLAUDE_CODE_SESSION_ID`\.\*\* Only when no skill sent you here/);
+  assert.match(text, /and only when you are the session's own agent, not a subagent\. Read it with `printenv CLAUDE_CODE_SESSION_ID`/);
+  assert.match(text, /In a subagent's shell it is the parent session's id, so a subagent never reads it\. Empty or not set: you have none\./);
+  assert.match(text, /5\. \*\*None\.\*\* Leave `session` out\. Never make an id up\./);
+  // The opening names an agent in no skill among those that write into a run.
+  assert.match(flat(shared.split("\n## ")[0]), /and any agent, in a skill or in none, that hands a log to a builder or a reviewer subagent/);
 });
 
 test("the dispatch rule is never tested by calling the tool, and is one rule, not a copy in each skill", () => {
