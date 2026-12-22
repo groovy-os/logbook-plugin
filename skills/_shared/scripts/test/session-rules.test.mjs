@@ -49,7 +49,12 @@ test("joining a run counts for whoever drives or builds the log, not for one who
   assert.deepEqual(join("lead"), [{ kind: "claim", ref: "LOG-12", role: "lead" }]);
   assert.deepEqual(join("contributor").map((c) => c.ref), ["LOG-12"]);
   assert.deepEqual(join(null).map((c) => c.ref), ["LOG-12", "LOG-13"]);
-  for (const role of ["reviewer", "observer"]) assert.deepEqual(join(role), []);
+  for (const role of ["reviewer", "observer"]) assert.deepEqual(join(role), [{ kind: "watching", ref: "LOG-12" }, { kind: "watching", ref: "LOG-13" }]);
+  // A role stays until another is named: a reviewer's later report, naming none, is still a reviewer's.
+  const after = (...calls) => readEvents(calls.flat().map((e) => eventLine(e, "2026-12-22T14:00:00.000Z")).join("")).logs.map((l) => l.ref);
+  assert.deepEqual(after(join("reviewer"), join(null)), []);
+  assert.deepEqual(after(join("reviewer"), join("lead")), ["LOG-12"]);
+  assert.deepEqual(after(join("reviewer"), claimsIn(post("mcp__logbook__pull_item", { claim: true }, blocks(claimed("LOG-12")))), join(null)), ["LOG-12"]);
   assert.deepEqual(join(null, run("merged")), []);
   assert.deepEqual(join(null, { error: "no_open_run", message: "claim the log first" }), []);
 });
@@ -78,6 +83,7 @@ test("the session's id: Flight Deck's, else the hook's, else none; never one the
   assert.equal(sessionId({ env: { LOGBOOK_SESSION_ID: "fd-1" }, input: { session_id: ID } }), "fd-1");
   assert.equal(sessionId({ env: { LOGBOOK_SESSION_ID: " " }, input: { session_id: ID } }), ID);
   assert.equal(sessionId({ env: { LOGBOOK_SESSION_ID: "x".repeat(201) }, input: { session_id: "a`b" } }), null);
+  for (const id of ['a"b', "a\\b", "a\nb"]) assert.equal(sessionId({ input: { session_id: id } }), null);
   assert.equal(sessionId({}), null);
 });
 

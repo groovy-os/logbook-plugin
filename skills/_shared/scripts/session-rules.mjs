@@ -56,7 +56,8 @@ export function sessionId({ env = {}, input = null }) {
   for (const v of [env.LOGBOOK_SESSION_ID, input && input.session_id]) {
     if (typeof v !== "string") continue;
     const id = v.trim();
-    if (id && id.length <= SESSION_MAX && !/[\u0000-\u001f\u007f`]/.test(id)) return id;
+    // (the card shows it inside quotes, inside a code span)
+    if (id && id.length <= SESSION_MAX && !/[\u0000-\u001f\u007f`"\\]/.test(id)) return id;
   }
   return null;
 }
@@ -100,7 +101,10 @@ const claimEvent = (ref, board, role = null) => ({ kind: "claim", ref, ...(board
  * The claims a finished tool call made: [] for every other call, and for a
  * claim Logbook refused. Read from the reply, not from what was asked for:
  *   pull_item / pull_items with claim: true
- *   report_run, which joins a log's run without claiming it (a lead does)
+ *   report_run, which joins a log's run without claiming it (a lead does).
+ *     Joining to review or observe is remembered as that: a role stays until
+ *     another is named, so that session's later reports, which may name none,
+ *     are not work on the log either (readEvents)
  *   `logbook claim LOG-12` in a shell, and `logbook call pull_item …`
  */
 export function claimsIn(input) {
@@ -115,9 +119,12 @@ export function claimsIn(input) {
   const board = slug(asked.board) ?? replyBoard(texts);
 
   if (tool === "report_run") {
-    if (!isRef(reply.ref) || !isObject(reply.run) || reply.run.status !== "open" || WATCHING.has(asked.role)) return [];
-    const logs = Array.isArray(reply.logs) && !asked.role ? reply.logs.filter(isRef) : [reply.ref];
-    return logs.map((ref) => claimEvent(ref, board, asked.role === "lead" ? "lead" : null));
+    if (!isRef(reply.ref) || !isObject(reply.run) || reply.run.status !== "open") return [];
+    // A role is on the run, so watching one of its logs is watching them all.
+    const watching = WATCHING.has(asked.role);
+    const logs = Array.isArray(reply.logs) && (!asked.role || watching) ? reply.logs.filter(isRef) : [reply.ref];
+    if (watching) return logs.map((ref) => ({ kind: "watching", ref, ...(board ? { board } : {}) }));
+    return logs.map((ref) => claimEvent(ref, board, asked.role === "lead" || asked.role === "contributor" ? asked.role : "unnamed"));
   }
   if (asked.claim !== true) return [];
   const taken = tool === "pull_item" ? (reply.claimed === true ? [reply] : []) : reply.claimed ? (Array.isArray(reply.items) ? reply.items : []) : [];
@@ -154,12 +161,16 @@ export const eventLine = (event, at) => `${JSON.stringify({ v: 1, ...event, at }
  */
 export function readEvents(text) {
   const logs = new Map();
+  const watching = new Set();
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
-    if (e.kind === "claim" && isRef(e.ref)) {
-      const board = slug(e.board);
-      const key = `${board ?? ""}/${e.ref}`;
+    if (!isRef(e.ref)) continue;
+    const board = slug(e.board);
+    const key = `${board ?? ""}/${e.ref}`;
+    if (e.kind === "watching") watching.add(key);
+    else if (e.kind === "claim" && !(e.role === "unnamed" && watching.has(key))) {
+      watching.delete(key);
       if (!logs.has(key)) logs.set(key, { ref: e.ref, board });
     }
   }
@@ -187,7 +198,7 @@ export function startCard({ board, session = null, logs = [], started = [] }) {
   const claim = (ref) => `\`pull_item(query: "${ref}", claim: true, board: "${board}"${session ? `, session: "${session}"` : ""})\``;
   const waiting = started.filter((ref) => !logs.some((l) => l.ref === ref && (!l.board || l.board === board)));
   const lines = ["# This session", "", `- **Board:** \`${board}\``];
-  lines.push(session ? `- **Session id:** \`${session}\`. Send it as \`session\` on every claim and every \`report_run\`, and nowhere else.` : "- **Session id:** none found. Leave `session` out; never make one up.");
+  lines.push(session ? `- **Session id:** \`${session}\`. Send it as \`session\` whenever you claim, read or report on a log, and write it nowhere else.` : "- **Session id:** none found. Leave `session` out; never make one up.");
   lines.push(`- **Logs claimed here:** ${logs.length ? nameLogs(logs, board) : "none"}`);
   if (waiting.length) lines.push(`- **Started for:** ${nameLogs(waiting.map((ref) => ({ ref, board })), board)}`);
   lines.push("");

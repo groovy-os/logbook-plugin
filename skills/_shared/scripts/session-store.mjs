@@ -7,7 +7,7 @@
 // nothing. session-rules.mjs says what an event is and reads them back.
 
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { KEEP_DAYS, eventLine, readEvents } from "./session-rules.mjs";
@@ -32,6 +32,18 @@ export function loadSession(session, home = homedir()) {
   }
 }
 
+/** Whether a file of this size ends part way through a line: a write that failed. */
+function cutShort(file, size) {
+  if (size === 0) return false;
+  const fd = openSync(file, "r");
+  try {
+    const last = Buffer.alloc(1);
+    return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Remember `events`. True when they were written. */
 export function remember(session, events, { home = homedir(), now = new Date() } = {}) {
   if (!session || events.length === 0) return false;
@@ -39,10 +51,13 @@ export function remember(session, events, { home = homedir(), now = new Date() }
   const file = sessionFile(session, home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
+  let start = "";
   try {
-    if (statSync(file).size > FILE_MAX) return false;
+    const { size } = statSync(file);
+    if (size > FILE_MAX) return false;
+    if (cutShort(file, size)) start = "\n";
   } catch {}
-  appendFileSync(file, events.map((e) => eventLine(e, now.toISOString())).join(""), { mode: 0o600 });
+  appendFileSync(file, start + events.map((e) => eventLine(e, now.toISOString())).join(""), { mode: 0o600 });
   return true;
 }
 
