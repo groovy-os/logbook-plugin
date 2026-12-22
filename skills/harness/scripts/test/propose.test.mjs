@@ -64,6 +64,41 @@ test("a failure a rule already covers is an edit of that rule, at the version lo
   assert.deepEqual(got[0].evidence.map((e) => e.ref), ["LOG-4", "LOG-7"]);
 });
 
+test("a repeat is of a kind, not of a rule: a broad rule named by two kinds is no repeat, one kind under two rules is", () => {
+  const broad = [pr(1, comment("LOG-1", 1, ["x [kind: orange-link · rule #9]"]), comment("LOG-1", 2, ["y [kind: missing-empty-state · rule #9]"]))];
+  assert.deepEqual(candidates(broad), []);
+  const moved = [pr(1, comment("LOG-1", 1, ["x [kind: k · rule #9]"]), comment("LOG-1", 2, ["y [kind: k · rule #12]"]))];
+  assert.deepEqual(candidates(moved).map((c) => [c.action, c.number, c.evidence.length]), [["edit", 12, 2]], "the rule named last");
+  const mostly = [pr(1, comment("LOG-1", 1, ["x [kind: k · rule #9]"]), comment("LOG-1", 2, ["y [kind: k · rule #9]"]), comment("LOG-1", 3, ["z [kind: k · rule #12]"]))];
+  assert.deepEqual(candidates(mostly).map((c) => c.number), [9], "the rule named most");
+});
+
+test("a finding is its whole bullet: wrapped, with sub-points, its tag in backticks or followed by a full stop", () => {
+  const shapes = [
+    "`a.ts:3` — it wraps\n  onto a second line [kind: k]",
+    "`a.ts:3` — lazily wrapped\nwith no indent [kind: k · rule #9]",
+    "one line, `[kind: k]`",
+    "one line [kind: k].",
+    "tag first [kind: k]\n  then more words",
+    "a point\n  - and a sub-point\n\n  and a paragraph `[kind: k · rule #9]`.",
+    "other spacing [Kind: k, rule #9]",
+  ];
+  for (const shape of shapes) {
+    const [f, ...more] = reviewFindings([pr(1, comment("LOG-1", 1, [shape, "`b.ts:1` — untagged"]))]);
+    assert.deepEqual([f?.failure, more.length], ["k", 0], shape);
+    assert.ok(!/kind:/i.test(f.quote) && !f.quote.includes("untagged"), f.quote);
+  }
+  // a tag quoted mid-sentence is words, not a tag
+  assert.deepEqual(reviewFindings([pr(1, comment("LOG-1", 1, ["the text `[kind: x]` is wrong here"]))]), []);
+});
+
+test("a huge comment costs nothing: an outsider's is never parsed, a reviewer's is read in one pass", () => {
+  const body = `## Review — ${"A-1 ".repeat(16_000)}`;
+  const t = performance.now();
+  reviewFindings([pr(1, { authorAssociation: "NONE", body }, { authorAssociation: "MEMBER", body }, { authorAssociation: "MEMBER", body: "## Review — ".repeat(5_000) })]);
+  assert.ok(performance.now() - t < 200, `${performance.now() - t} ms`);
+});
+
 test("a rule of a stage not loaded here is still an edit, with no version to claim", () => {
   const [c] = candidates([pr(1, comment("LOG-1", 1, ["x [kind: k · rule #18]"]), comment("LOG-1", 2, ["y [kind: k · rule #18]"]))]);
   assert.deepEqual([c.action, c.number, "expected_version" in c], ["edit", 18, false]);
@@ -122,12 +157,12 @@ test("no harness, nothing emitted", () => {
 });
 
 // The runner, with a stand-in `gh` and a stand-in loader.
-const run = (args, { prs = [], view = { number: 3, comments: [] }, harness = HARNESS, ghFails = false, input = "" } = {}) => {
+const run = (args, { prs = [], view = { number: 3, comments: [] }, harness = HARNESS, ghFails = false, needRepo = "", input = "" } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "harness-learn-"));
   try {
     writeFileSync(join(dir, "list.json"), JSON.stringify(prs));
     writeFileSync(join(dir, "view.json"), JSON.stringify(view));
-    writeFileSync(join(dir, "gh"), `#!/bin/sh\n${ghFails ? "echo nope >&2; exit 1" : `[ "$2" = list ] && cat "${dir}/list.json" || cat "${dir}/view.json"`}\n`);
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\n${needRepo ? `case "$*" in *"--repo ${needRepo}"*) ;; *) echo no repo >&2; exit 1;; esac\n` : ""}${ghFails ? "echo nope >&2; exit 1" : `[ "$2" = list ] && cat "${dir}/list.json" || cat "${dir}/view.json"`}\n`);
     chmodSync(join(dir, "gh"), 0o755);
     writeFileSync(join(dir, "load.mjs"), `process.stdout.write(process.argv[2] === "core" ? "" : ${JSON.stringify(harness)});`);
     return execFileSync(process.execPath, [LEARN, ...args], {
@@ -150,6 +185,16 @@ test("harness-learn repeats: reads this pull request and the recent ones, prints
   // a repeat this pull request had no part in is not this review's to file
   const old = pr(9, comment("LOG-8", 1, ["a [kind: z]"]), comment("LOG-8", 2, ["b [kind: z]"]));
   assert.equal(run(["repeats", "--pr", "3"], { prs: [old], view: mine }), "[]\n");
+});
+
+test("harness-learn kinds: the slugs already in use, most used first; --repo names the repo", () => {
+  const prs = [pr(12, comment("LOG-4", 1, ["x [kind: b-kind]", "y [kind: a-kind]"])), pr(9, comment("LOG-2", 1, ["z [kind: a-kind · rule #9]"]))];
+  assert.equal(run(["kinds"], { prs }), "a-kind\nb-kind\n");
+  assert.equal(run(["kinds"], { prs: [] }), "none yet\n");
+  assert.equal(run(["kinds"], { prs, harness: "" }), "none yet\n");
+  assert.match(run(["args", "--repo", "o/r", "--pr", "3"], {}), /not checked/);
+  assert.equal(run(["repeats", "--pr", "3", "--repo", "groovy-os/logbook"], { needRepo: "groovy-os/logbook" }), "[]\n");
+  for (const bad of ["--help", "a b", "x"]) assert.match(run(["repeats", "--pr", "3", "--repo", bad]), /not checked: --repo/);
 });
 
 test("harness-learn never fails a review: no harness, no gh, bad arguments", () => {
@@ -206,8 +251,28 @@ test("the shared rules: per tool, never decided or applied by the skill, never f
   assert.match(text, /No secrets and no customer data/);
 });
 
-test("loop: the harness tools are the reviewer's one write, and proposals reach the person", () => {
-  const text = flat(read("loop", "SKILL.md"));
-  assert.match(text, /`report_harness_usage` and `propose_harness_change`/);
-  assert.match(text, /harness proposals/i);
+test("loop: a builder and a reviewer may call the two harness tools, said the same everywhere it says who writes", () => {
+  const loop = read("loop", "SKILL.md");
+  const TOOLS = "`report_harness_usage` and `propose_harness_change`";
+  const lines = loop.split("\n").filter((l) => /read-only against logbook/.test(l));
+  assert.equal(lines.length, 3, "the single-writer rule, the reviewer's session, and who sends the verdict");
+  for (const line of lines) assert.ok(line.includes(TOOLS), line.slice(0, 120));
+  const single = lines.find((l) => l.startsWith("**Single-writer rule.**"));
+  assert.match(single, /builder or a reviewer may also call/);
+  assert.match(flat(loop), /harness proposals/i);
+});
+
+test("review: tags only when there is a harness and the tool to propose with; which session id, when", () => {
+  const text = flat(read("review", "SKILL.md"));
+  assert.match(text, /only when the review stage printed rules and this session lists `propose_harness_change`/);
+  assert.match(text, /harness-learn\.mjs" kinds/);
+  assert.match(text, /Dispatched, the `session` is the Claude session id/);
+  assert.match(text, /asked directly, the one you report the verdict under/);
+});
+
+test("the shared rules: nothing to report is no call, a retired rule is an add, and where a reviewer says what it couldn't", () => {
+  const text = flat(read("_shared", "harness-learning.md"));
+  assert.match(text, /Nothing cited and nothing broken: skip the call/);
+  assert.match(text, /has been retired since: file an `add`/);
+  assert.match(text, /A reviewer has no such list/);
 });

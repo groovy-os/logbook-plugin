@@ -459,65 +459,106 @@ export function entryVersions(markdown) {
 // Who may write to the repo, as GitHub labels a comment's author. Anyone can
 // comment on a public pull request; only these can send work back.
 const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
-const REVIEW_RE = /^## Review — .*?([A-Z][A-Z0-9]*-\d+).* — round (\d+)\s*$/m;
-const TAG_RE = /\s*\[kind: ([a-z0-9][a-z0-9-]*)(?: · rule #(\d+))?\]\s*$/;
+// The heading logbook:review posts; an older or hand-written one ("## Review: …") is not read.
+const REVIEW_RE = /^## Review — (.*) — round (\d+)\s*$/;
+const REF_RE = /[A-Z][A-Z0-9]*-\d+/;
+// A tag ends a line of the finding, in backticks or not, with a full stop or not.
+const TAG_RE = /`?\[kind:\s*([a-z0-9][a-z0-9-]*)(?:\s*[·,;|]\s*rule\s*#(\d+))?\s*\]`?[.,;]?[ \t]*$/gim;
+
+/** A review's log and round, from its heading; null when the comment isn't one. */
+function reviewHeading(body) {
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("## Review — ")) continue;
+    const m = line.slice(0, 300).match(REVIEW_RE);
+    const ref = m && m[1].match(REF_RE);
+    if (ref) return { ref: ref[0], round: Number(m[2]) };
+  }
+  return null;
+}
+
+/** The findings under Must fix: each top-level bullet, with every line that belongs to it. */
+function mustFix(body) {
+  const section = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
+  const out = [];
+  for (const line of section.split("\n").slice(1)) {
+    if (/^[-*] /.test(line)) out.push(line.slice(2));
+    else if (out.length) out[out.length - 1] += `\n${line}`;
+  }
+  return out;
+}
 
 /**
- * The tagged Must fix lines of every review that sent work back, from pull
+ * The tagged Must fix findings of every review that sent work back, from pull
  * requests as `gh pr … --json number,comments` gives them:
- * [{ ref, pr, round, failure, rule, quote }], in the order given. A line with
- * no `[kind: …]` tag has no kind, so it is no repeat of anything.
+ * [{ ref, pr, round, failure, rule, quote }], in the order given. A finding
+ * with no `[kind: …]` tag has no kind, so it is no repeat of anything.
  */
 export function reviewFindings(prs) {
   const out = [];
   for (const pr of prs || []) {
     for (const c of pr.comments || []) {
-      const body = typeof c.body === "string" ? c.body.replace(/\r\n/g, "\n") : "";
-      const head = body.match(REVIEW_RE);
-      if (!head || !REVIEWERS.includes(c.authorAssociation)) continue;
-      if (!/\*\*Verdict: CHANGES REQUESTED\*\*/.test(body)) continue;
-      const mustFix = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
-      for (const line of mustFix.split("\n")) {
-        const tag = line.startsWith("- ") && line.match(TAG_RE);
+      // The author first: nothing an outsider wrote is read at all.
+      if (!REVIEWERS.includes(c.authorAssociation) || typeof c.body !== "string") continue;
+      const body = c.body.replace(/\r\n/g, "\n");
+      const head = reviewHeading(body);
+      if (!head || !body.includes("**Verdict: CHANGES REQUESTED**")) continue;
+      for (const finding of mustFix(body)) {
+        const tag = [...finding.matchAll(TAG_RE)].at(-1);
         if (!tag) continue;
-        const quote = line.slice(2, tag.index);
-        out.push({ ref: head[1], pr: pr.number, round: Number(head[2]), failure: tag[1], rule: tag[2] ? Number(tag[2]) : null, quote });
+        out.push({
+          ref: head.ref,
+          pr: pr.number,
+          round: head.round,
+          failure: tag[1].toLowerCase(),
+          rule: tag[2] ? Number(tag[2]) : null,
+          quote: oneLine(finding.replace(TAG_RE, ""), QUOTE_MAX),
+        });
       }
     }
   }
   return out;
 }
 
+/** The kinds in use, the most used first, so a reviewer reuses one instead of making up another. */
+export function kindsInUse(findings) {
+  const n = new Map();
+  for (const f of findings) n.set(f.failure, (n.get(f.failure) || 0) + 1);
+  return [...n].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([k]) => k);
+}
+
+/** The rule most of these findings name, the last named on a tie; null when none names one. */
+function ruleOf(findings) {
+  const n = new Map();
+  let best = null;
+  for (const { rule } of findings) {
+    if (!rule) continue;
+    n.set(rule, (n.get(rule) || 0) + 1);
+    if (best === null || n.get(rule) >= n.get(best)) best = rule;
+  }
+  return best;
+}
+
 /**
  * The kinds of failure sent back at least twice, each as one candidate citing
- * every send-back: an edit of the rule that already covers it (it was not
- * enough), else an add. Two findings of one kind in one round are one
- * send-back. A finding that names no rule joins the rule another finding of its
- * kind names. `pr`, when given, keeps only repeats that pull request is part of.
+ * every send-back: an edit of the rule its findings name (it was not enough),
+ * else an add. Two findings of one kind in one round are one send-back, and
+ * two kinds that name one broad rule are two kinds. `pr`, when given, keeps
+ * only repeats that pull request is part of.
  */
 export function repeatedFailures({ findings, harness, pr = null }) {
   const versions = entryVersions(harness);
   if (!versions.size) return [];
-  const ruleOf = new Map();
-  for (const f of findings) if (f.rule && !ruleOf.has(f.failure)) ruleOf.set(f.failure, f.rule);
-  const groups = new Map();
-  for (const f of findings) {
-    const rule = f.rule || ruleOf.get(f.failure) || null;
-    const key = rule ? `#${rule}` : f.failure;
-    if (!groups.has(key)) groups.set(key, { rule, failure: f.failure, sent: new Map() });
-    const { sent } = groups.get(key);
-    const round = `${f.pr}:${f.round}`;
-    if (!sent.has(round)) sent.set(round, f);
-  }
   const out = [];
-  for (const { rule, failure, sent } of groups.values()) {
-    const all = [...sent.values()];
-    if (all.length < EVIDENCE_MIN || (pr !== null && !all.some((f) => f.pr === pr))) continue;
+  for (const failure of new Set(findings.map((f) => f.failure))) {
+    const all = findings.filter((f) => f.failure === failure);
+    const sent = all.filter((f, i) => i === all.findIndex((g) => g.pr === f.pr && g.round === f.round));
+    if (sent.length < EVIDENCE_MIN || (pr !== null && !sent.some((f) => f.pr === pr))) continue;
+    const rule = ruleOf(all);
     out.push({
       ...(rule ? { action: "edit", number: rule } : { action: "add" }),
       ...(versions.has(rule) ? { expected_version: versions.get(rule) } : {}),
       failure,
-      evidence: all.slice(-EVIDENCE_MAX).map((f) => ({
+      evidence: sent.slice(-EVIDENCE_MAX).map((f) => ({
         kind: "review",
         ref: f.ref,
         quote: oneLine(`Round ${f.round} of PR #${f.pr}: ${f.quote}`, QUOTE_MAX),

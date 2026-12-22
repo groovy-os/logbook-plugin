@@ -19,9 +19,10 @@ Only when this session lists `report_harness_usage`. One call, once your work ha
 
 - `stage`: the stage you loaded, as your skill names it.
 - `session`: your session id, as `run-session.md` beside this file orders them. It is
-  required: with no id, skip the call. A dispatched reviewer sends the Claude session id its
-  skill gives it, even if that turns out to be its dispatcher's: here an id only counts
-  sessions, and the stage tells the two apart. Never write the id anywhere else.
+  required: with no id, skip the call. Only a dispatched reviewer goes past that order: it
+  sends the Claude session id its skill gives it, even if that turns out to be its
+  dispatcher's. Here an id only counts sessions, and the stage tells the two apart. Never
+  write the id anywhere else.
 - `cited`: the numbers you name as applied or checked, the same ones a person can read in
   your pull request, comment or spec. Only rules that shaped the work: a rule you loaded and
   never needed is not cited. A rule nobody cites for weeks is proposed for retirement, so
@@ -30,7 +31,10 @@ Only when this session lists `report_harness_usage`. One call, once your work ha
 - `ref`: the log. `round`: the review round, for a review only. In a fused cluster, one call
   on the first log's `ref`.
 
-The same report sent twice counts once. `unknown` in the reply lists numbers the board has no
+Nothing cited and nothing broken: skip the call. The tool refuses an empty report, and a
+number added to get past that is a lie about a rule.
+
+The same report sent twice in a day counts once. `unknown` in the reply lists numbers the board has no
 entry for: you misread one, so check it and send the right one.
 
 ## Propose a change
@@ -59,10 +63,11 @@ JSON
 
 Then:
 
-1. **Look first.** `list_harness_proposals(status: "all")`. Skip yours when an open proposal
-   is about the same entry or the same failure. When an earlier one, whatever was decided,
-   already quotes this evidence, it takes two new pieces to ask again: a declined proposal
-   is an answer.
+1. **Look first.** Read `list_harness_proposals(status: "all")`. Skip yours when an open
+   proposal is about the same entry or the same failure. When an earlier one, whatever was
+   decided, already quotes this evidence, it takes two new pieces to ask again: a declined
+   proposal is an answer. An `edit` the helper prints may name a rule that has been retired
+   since: file an `add` instead, or nothing when it was retired on purpose.
 2. **Write the words yourself.** One rule, short enough to read at a glance, that a reviewer
    can check. Read an entry's whole body (`get_harness_entry`) before you edit it, and change
    only what the evidence is about. Prefer an edit to an add. File an add under the stage
@@ -85,7 +90,8 @@ proposal, and approving it is a person's decision.
 
 - **On another board:** pass `board` when `list_boards`' `accepts_board` lists the tool. When
   it doesn't, don't call it; name the rules, or the change you would propose, under **Writes
-  not made**.
+  not made**. A reviewer has no such list: it says so under the block it returns, or to the
+  person.
 - **A failed call never fails the work.** On a refusal, fix what the message names and send
   it once more. On anything else try once more at most, then carry on, and say in one line
   what did not land. The same goes for a `harness-learn: not checked` line.

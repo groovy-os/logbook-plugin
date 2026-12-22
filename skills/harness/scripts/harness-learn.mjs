@@ -5,12 +5,15 @@
 //
 //   node harness-learn.mjs repeats --pr <number>   a kind of failure review
 //       sent back twice, on this pull request or across the repo's last 30
+//   node harness-learn.mjs kinds                   the kinds already in use there
 //   node harness-learn.mjs conflict < <json>       a rule that contradicts
 //       another, or the code: {"rule": {"number", "quote"},
 //       "against": {"where", "quote"}, "body": "<new words>" | absent}
 //
-// Prints JSON: a list for `repeats`, one object (or null) for `conflict`. With
-// no harness loaded: `[]` or `null`. It never fails its caller: when something
+// `repeats` and `kinds` read the repo of the folder they run in; `--repo
+// <owner/name>` names another. Prints JSON: a list for `repeats`, one object
+// (or null) for `conflict`; `kinds` prints one a line. With no harness loaded:
+// `[]`, `null` or `none yet`. It never fails its caller: when something
 // can't be read it prints one `harness-learn: not checked: <why>` line and
 // exits 0. The rules are in harness-rules.mjs; this gathers the inputs (`gh`,
 // and the harness through harness-load.mjs, which reads LOGBOOK_BOARD).
@@ -20,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { conflictProposal, repeatedFailures, reviewFindings } from "./harness-rules.mjs";
+import { conflictProposal, entryVersions, kindsInUse, repeatedFailures, reviewFindings } from "./harness-rules.mjs";
 
 const exec = promisify(execFile);
 const RECENT = 30;
@@ -38,14 +41,30 @@ async function gh(...args) {
   return JSON.parse(stdout);
 }
 
+const option = (argv, name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] || "" : null);
+
+function repoArgs(argv) {
+  const repo = option(argv, "--repo");
+  if (repo === null) return [];
+  if (!/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9_.][\w.-]*$/.test(repo)) throw new Error("--repo needs <owner/name>");
+  return ["--repo", repo];
+}
+
+const recentPrs = (repo) => gh("pr", "list", ...repo, "--state", "all", "--limit", String(RECENT), "--json", "number,comments");
+
+async function kinds(argv) {
+  const [rules, prs] = await Promise.all([harness(), recentPrs(repoArgs(argv))]);
+  return entryVersions(rules).size ? kindsInUse(reviewFindings(prs)) : [];
+}
+
 async function repeats(argv) {
-  const at = argv.indexOf("--pr");
-  const pr = Number(at >= 0 ? argv[at + 1] : NaN);
+  const pr = Number(option(argv, "--pr") || NaN);
   if (!Number.isSafeInteger(pr) || pr < 1) throw new Error("repeats needs --pr <number>");
+  const repo = repoArgs(argv);
   const [rules, mine, recent] = await Promise.all([
     harness(),
-    gh("pr", "view", String(pr), "--json", "number,comments"),
-    gh("pr", "list", "--state", "all", "--limit", String(RECENT), "--json", "number,comments"),
+    gh("pr", "view", String(pr), ...repo, "--json", "number,comments"),
+    recentPrs(repo),
   ]);
   const others = recent.filter((p) => p.number !== pr).sort((a, b) => a.number - b.number);
   // Older pull requests first, so the newest send-backs are the ones kept as evidence.
@@ -60,9 +79,10 @@ async function conflict() {
 
 const [command, ...argv] = process.argv.slice(2);
 try {
-  if (command !== "repeats" && command !== "conflict") throw new Error("say repeats or conflict");
-  const out = command === "repeats" ? await repeats(argv) : await conflict();
-  console.log(JSON.stringify(out, null, out === null || (Array.isArray(out) && !out.length) ? 0 : 2));
+  if (!["repeats", "kinds", "conflict"].includes(command)) throw new Error("say repeats, kinds or conflict");
+  const out = await { repeats, kinds, conflict }[command](argv);
+  if (command === "kinds") console.log(out.join("\n") || "none yet");
+  else console.log(JSON.stringify(out, null, out === null || (Array.isArray(out) && !out.length) ? 0 : 2));
 } catch (e) {
   const why = String((e && (e.stderr || e.message)) || e).trim().split("\n")[0].slice(0, 300);
   console.log(`harness-learn: not checked: ${why}`);

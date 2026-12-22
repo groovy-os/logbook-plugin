@@ -317,7 +317,7 @@ kind of failure twice, it proposes a new rule, or a change to the rule that shou
 stopped it, citing both. A rule that contradicts another, or the code, or can no longer
 apply is proposed for an edit or retirement. A proposal changes nothing until a person
 approves it; no skill approves one. Review tags each blocking finding with its kind
-(`[kind: edited-migration]`), and `skills/harness/scripts/harness-learn.mjs` finds the
+(`[kind: edited-migration]`) when the server can take a proposal, and `skills/harness/scripts/harness-learn.mjs` finds the
 repeats in this pull request's reviews and the repo's last 30. It reads them with `gh` and
 counts only reviews by people who can write to the repo. All of it needs a Logbook server
 with the harness usage and proposal tools; without them, or without a harness, the skills
