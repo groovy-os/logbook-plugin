@@ -1,0 +1,63 @@
+// Where what a session did is remembered: one file a session in
+// ~/.logbook/sessions/, 0600 in a 0700 folder, named by a digest of the
+// session's id (the id itself is written nowhere). No dependencies.
+//
+// Events are only ever added, each in one write of one line, so hooks that run
+// at the same moment (several subagents claiming) need no lock and lose
+// nothing. session-rules.mjs says what an event is and reads them back.
+
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { KEEP_DAYS, eventLine, readEvents } from "./session-rules.mjs";
+
+/** Past this a session's file is left as it is: nothing real gets near it. */
+const FILE_MAX = 1 << 20;
+
+export const sessionsDir = (home = homedir()) => join(home, ".logbook", "sessions");
+
+export function sessionFile(session, home = homedir()) {
+  const name = createHash("sha256").update(`logbook.session\n${session}`).digest("hex").slice(0, 32);
+  return join(sessionsDir(home), `${name}.jsonl`);
+}
+
+/** What is remembered of the session; nothing remembered when it can't be read. */
+export function loadSession(session, home = homedir()) {
+  if (!session) return readEvents("");
+  try {
+    return readEvents(readFileSync(sessionFile(session, home), "utf8"));
+  } catch {
+    return readEvents("");
+  }
+}
+
+/** Remember `events`. True when they were written. */
+export function remember(session, events, { home = homedir(), now = new Date() } = {}) {
+  if (!session || events.length === 0) return false;
+  const dir = sessionsDir(home);
+  const file = sessionFile(session, home);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  try {
+    if (statSync(file).size > FILE_MAX) return false;
+  } catch {}
+  appendFileSync(file, events.map((e) => eventLine(e, now.toISOString())).join(""), { mode: 0o600 });
+  return true;
+}
+
+/** Remove the files of sessions nothing has happened in for KEEP_DAYS. */
+export function forgetOld({ home = homedir(), now = new Date() } = {}) {
+  const dir = sessionsDir(home);
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.jsonl$/.test(n));
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    try {
+      if (now.getTime() - statSync(join(dir, n)).mtimeMs > KEEP_DAYS * 86_400_000) rmSync(join(dir, n), { force: true });
+    } catch {}
+  }
+}

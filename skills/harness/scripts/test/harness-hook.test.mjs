@@ -12,8 +12,7 @@ const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load
 
 test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs the loader", () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
-  const events = Object.keys(hooks.hooks);
-  assert.deepEqual(events, ["SessionStart"]);
+  assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "PostToolUse"]);
   const groups = hooks.hooks.SessionStart;
   assert.equal(groups.length, 1);
 
@@ -30,4 +29,23 @@ test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs 
 
   const script = hook.command.match(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"/)[1];
   assert.ok(existsSync(join(ROOT, script)), `${script} exists`);
+});
+
+test("hooks/hooks.json: a claim is noticed on Logbook's claim tools and on the logbook command, never on anything else", () => {
+  const { hooks } = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
+  const [tools, shell] = hooks.PostToolUse;
+  assert.equal(hooks.PostToolUse.length, 2);
+  const re = new RegExp(tools.matcher);
+  for (const name of ["mcp__logbook__pull_item", "mcp__logbook__pull_items", "mcp__logbook__report_run", "mcp__plugin_x_logbook__pull_item", "mcp__claude_ai_Logbook__pull_item"])
+    assert.ok(re.test(name), name);
+  for (const name of ["mcp__logbook__get_item", "mcp__logbook__pull_item_x", "mcp__github__pull_item", "Edit", "Bash"]) assert.ok(!re.test(name), name);
+  // Every other shell command starts no process of ours.
+  assert.equal(shell.matcher, "Bash");
+  assert.equal(shell.hooks[0].if, "Bash(logbook *)");
+  for (const group of [tools, shell]) {
+    const [hook] = group.hooks;
+    assert.equal(hook.type, "command");
+    assert.ok(Number.isInteger(hook.timeout) && hook.timeout <= 10);
+    assert.ok(existsSync(join(ROOT, hook.command.match(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"/)[1])));
+  }
 });

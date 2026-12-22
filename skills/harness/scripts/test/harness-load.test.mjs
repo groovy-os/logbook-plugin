@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { remember } from "../../../_shared/scripts/session-store.mjs";
 
 const LOADER = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-load.mjs");
 const KEY = "lgbk_test_key";
@@ -575,4 +576,81 @@ test("the key never reaches stdout or stderr, on any path", async (t) => {
   }
   assert.equal(requests.length, 0, "a malformed key is never sent");
   assert.deepEqual(leaks, []);
+});
+
+// ---------------------------------------------------------------------------
+// The card at a session's start (logbook LOG-568)
+
+const SESSION = "11111111-2222-4333-8444-555555555555";
+
+/** The loader as Claude Code runs it: a hook's input on stdin, which then ends. */
+function start(sb, input, env = {}) {
+  const { MCP_URL, MCP_KEY, ...rest } = env;
+  writeConfig(sb, MCP_URL, MCP_KEY);
+  const base = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_PROJECT_DIR: sb.project };
+  return new Promise((resolve) => {
+    const p = execFile(process.execPath, [LOADER, "core"], { env: { ...base, ...rest }, timeout: 20_000 }, (err, stdout, stderr) =>
+      resolve({ code: err ? err.code : 0, stdout, stderr }),
+    );
+    p.stdin.end(typeof input === "string" ? input : JSON.stringify(input));
+  });
+}
+const starting = (source) => ({ session_id: SESSION, cwd: "/x", hook_event_name: "SessionStart", source });
+
+test("the card follows the core at every kind of start, and names what the session claimed since", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const first = await start(sb, starting("startup"), mcpEnv());
+  assert.equal(first.code, 0);
+  assert.ok(first.stdout.startsWith(`${CORE}\n# This session\n`), first.stdout);
+  assert.match(first.stdout, /\*\*Board:\*\* `logbook`/);
+  assert.ok(first.stdout.includes(SESSION));
+  assert.match(first.stdout, /claimed here:\*\* none/);
+  remember(SESSION, [{ kind: "claim", ref: "LOG-12", board: "logbook" }], { home: sb.home });
+  for (const source of ["resume", "clear", "compact"]) {
+    const r = await start(sb, starting(source), mcpEnv());
+    assert.ok(r.stdout.startsWith(CORE), source);
+    assert.match(r.stdout, /claimed here:\*\* LOG-12\n/, source);
+  }
+});
+
+test("a board with no harness, and one that can't be reached, still get the card", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, EMPTY_CORE);
+  assert.ok((await start(sb, starting("startup"), mcpEnv())).stdout.startsWith("# This session\n"));
+  handler = serve(503);
+  assert.match((await start(sb, starting("startup"), mcpEnv())).stdout, /^> \*\*Harness unavailable\.\*\*[^\n]+\n\n# This session\n/);
+});
+
+test("no board, no key: nothing at all, as before", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  assert.equal((await start(sb, starting("startup"), {})).stdout, "");
+  assert.equal((await start(sb, starting("startup"), { MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY })).stdout, "");
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")));
+});
+
+test("a run by hand, another event or a broken input prints the core alone; a card that fails does not stop it", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  for (const input of ["", "not json", { hook_event_name: "PreCompact", session_id: SESSION }]) assert.equal((await start(sb, input, mcpEnv())).stdout, CORE);
+  // Where the sessions folder should be there is a file: no logs are known, and the start goes on.
+  mkdirSync(join(sb.home, ".logbook"), { recursive: true });
+  writeFileSync(join(sb.home, ".logbook", "sessions"), "x");
+  const r = await start(sb, starting("startup"), mcpEnv());
+  assert.equal(r.code, 0);
+  assert.ok(r.stdout.startsWith(CORE) && r.stdout.includes("claimed here:** none"));
+});
+
+test("a terminal started for a log says so, under Flight Deck's own id", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  const r = await start(sb, starting("startup"), { ...mcpEnv(), LOGBOOK_ITEM: "LOG-12", LOGBOOK_SESSION_ID: "fd-1" });
+  assert.match(r.stdout, /Started for:\*\* LOG-12/);
+  assert.ok(r.stdout.includes('session: "fd-1"') && !r.stdout.includes(SESSION));
 });

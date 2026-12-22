@@ -310,8 +310,9 @@ script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`
 **Sessions load it over HTTP, not MCP.** The plugin ships a SessionStart hook
 (`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
 on resume, after `/clear` and after compaction, so the board's always-on core (at most
-8,000 characters) is in context from the first message. Each stage loads when its work
-starts:
+8,000 characters) is in context from the first message. A short card about the session
+itself follows it (**What a session is told about itself**, below). Each stage loads when
+its work starts:
 
 | Stage | Loaded by |
 |---|---|
@@ -348,10 +349,30 @@ and one line says so), or a board-bound MCP URL. It keeps a copy in
 `~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
 copy marked stale with its date, and with no cached copy, one line saying the harness is
-unavailable. **A board with no harness, no board, or no key (a claude.ai connector) prints
-nothing, and every skill works exactly as it did before.** The skills treat the
+unavailable. **No board, or no key (a claude.ai connector), prints nothing, a board with no
+harness prints only the session's card, and every skill works exactly as it did before.** The
+skills treat the
 "Harness unavailable" and "Harness not loaded" lines the same way. The session never waits more
 than a few seconds and never fails to start.
+
+### What a session is told about itself
+
+An agent that never claims a log leaves no record of its work: the claim is what opens the
+log's run. So the same SessionStart hook ends with a card, at startup, on resume, after
+`/clear` and after compaction:
+
+- the **board** and the **session id** to send on each claim and report (`LOGBOOK_SESSION_ID`
+  when it is set, else Claude Code's own);
+- the **logs this session has claimed**, and the ones its terminal was started for
+  (`LOGBOOK_ITEM`, `LOGBOOK_ITEMS`);
+- **one next step**. With no log: draft one, get the person's yes, file it, then claim it.
+  With one: carry on, and give other work its own log.
+
+A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
+`logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,
+the role and the time in `~/.logbook/sessions/`, and nothing else: no prompt, no title, no
+file. The card asks; it blocks nothing. It is printed only where the loader finds a board and
+a key, and if it fails the core still loads.
 
 ---
 
@@ -413,6 +434,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store
