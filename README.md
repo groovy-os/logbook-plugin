@@ -58,6 +58,10 @@ as [Which board](#which-board) explains.
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
 
+`logbook:dispatch` is a third skill for agents, not a command you type: an agent that hands a
+log to a builder or reviewer subagent by hand, outside the loop, runs it first, so it joins
+the log's run as lead and the work shows beside its session.
+
 **Runs.** On a server that has the `report_run` tool, `logbook:build` writes into the claimed
 log's run as it works: a step at the claim, the branch, each task ticked, each test run, each
 subagent it launches (and what for) and the pull request; then a summary of at most 280
@@ -80,6 +84,16 @@ reviewer reports the verdict, and `logbook:review` asked for directly by a perso
 session they type into, reports its own (on a server without roles it is then an ordinary
 participant of the run). A reviewer that another agent dispatched, the loop's included,
 still writes nothing.
+
+**Whoever dispatches joins as lead.** On a server whose `report_run` takes `role`, an agent
+that hands a log to a builder or a reviewer subagent first joins that log's run as `lead`
+with its own session id, in `logbook:loop`, in any other skill, or in none (an orchestrator
+that starts builders by hand). It tells each builder a session id of its own, made from its
+own id and the log's ref. That way one session's panel shows every log the session drives,
+each with its run, and not only the logs it claimed itself. A lead that only joined holds
+nothing: it is not counted as working on the log, so no teammate's queue waits for it. An
+agent that claimed the log and builds it is already on its run and sends no role. The rule
+is in `skills/_shared/run-session.md`.
 
 **Roles.** On a server whose `report_run` takes `role`, `worktree` and `scope`, several
 agents can work on one log, each in its own worktree: `/logbook:loop` joins each log's run as

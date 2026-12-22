@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SKILLS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -462,4 +462,157 @@ test("every place a role is sent names both conditions: the schema has `role`, a
   for (const [name, text, where] of sent) {
     for (const line of text.split("\n").filter((l) => /role: "(lead|contributor|reviewer|observer)"/.test(l))) assert.match(line, where, `${name}: ${line.slice(0, 70)}`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Anyone who dispatches joins the log's run as lead: the rule is general
+
+/** A skill's one-line frontmatter description. */
+const descriptionOf = (name) => {
+  const front = readFileSync(join(SKILLS, name, "SKILL.md"), "utf8").match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(front, `${name} has frontmatter`);
+  const line = front[1].split("\n").find((l) => l.startsWith("description: "));
+  assert.ok(line, `${name} has a one-line description`);
+  return line.slice("description: ".length);
+};
+
+test("the shared file says anyone who dispatches a builder or a reviewer joins the run as lead first, in any skill or none", () => {
+  const text = sharedSection("Dispatching a builder or a reviewer (in any skill, or in none)");
+  // General: not the loop's alone.
+  assert.match(text, /This holds for every agent that hands a log to a subagent to build or to review, whichever skill it is in, and when it is in none/);
+  assert.match(text, /an orchestrator that starts builders by hand follows it exactly as `logbook:loop` does/);
+  // The join: both conditions, the exact call, and what it does not do.
+  assert.match(text, /\*\*Join the log's run as lead before you hand the log over\.\*\* Only when `report_run`'s schema has `role` and you have a session id\./);
+  assert.match(text, /send `report_run\(ref, session, role: "lead"\)`, with `client` and `machine` when the schema has them/);
+  assert.match(text, /The call joins the run without claiming the log, so the log's assignees and status do not change\./);
+  // Why: the session's own view of the logs it drives.
+  assert.match(text, /a person looking at your session then sees each of those logs and its run, and not only the logs you claimed yourself/);
+  // A log with no run yet: never claimed to join, tried again after the builder's claim, never holding the dispatch.
+  assert.match(text, /refused with `no_open_run` and writes nothing\. Never claim the log just to join it: the builder's claim opens the run\./);
+  assert.match(text, /Send the same call once more as soon as the builder has claimed/);
+  // Only a reviewer, on a log nobody claimed: no claim to wait for, so no join.
+  assert.match(text, /When you dispatch only a reviewer, on a log nobody has claimed, there is no claim to wait for: skip the join\./);
+  // Any other failure: one more try, never a failure of the work, named once.
+  assert.match(text, /\*\*A join that fails never holds the dispatch\.\*\* On any other refusal, an error or a timeout, try once more at most\. It is never a failure of the work: carry on, and say once, in your report to the person, which joins did not land and why\./);
+  // A lead holds nothing.
+  assert.match(text, /\*\*A lead that only joined holds nothing\.\*\* It is not counted as working on the log, so no teammate's queue waits for it/);
+  // The agent that builds is never its own lead.
+  assert.match(text, /\*\*If you claimed the log and build it yourself, you are not its lead\.\*\*/);
+  assert.match(text, /a `lead` sent from your session id would mark you as an agent that builds nothing/);
+  // Without the argument or an id: nothing, and not a word.
+  // Without the argument or an id: no join call at all, never the same call without a role.
+  assert.match(text, /\*\*When the schema has no `role`, or you have no session id, make no join call at all\.\*\* Never send the call without a role in its place: a participant with no role counts as working on the log, so a dispatcher that has not claimed the log would hold it/);
+  assert.match(text, /Mention roles nowhere\./);
+  assert.doesNotMatch(text, /send no role, hand no subagent an id/);
+  // The loop's case differs because it claimed, and both texts say so.
+  assert.match(text, /`logbook:loop` differs in this one case, because it claimed the batch itself: it is on each log's run already through its claim, so it still sends its own reports, without a role\. That is for an agent that claimed the log, never for one that only dispatches\./);
+  assert.ok(flat(readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8")).includes("send the same calls without a role, and mention roles nowhere: not in a step, a dispatch, a note or the summary. (You claimed the set, so you are on each log's run already; that is the one difference from an agent that dispatches without having claimed, which then makes no call at all, as the shared file says.)"));
+  // A builder's id hangs on `session`, never on `role`.
+  assert.match(text, /Whether a builder is handed an id does not depend on `role`: the next paragraph decides it\./);
+  // The builder's own id: distinct, derived, never left to be found.
+  assert.match(text, /\*\*Tell a builder its own session id\.\*\* Only when you have a session id yourself, of at most 200 characters, and the schemas of `pull_item` and `report_run` take `session`\./);
+  assert.match(text, /Give each builder `<your session id>:<the first ref it builds>` \(`…:LOG-42`\), kept within 200 characters by cutting your own id's part, never the ref\./);
+  assert.match(text, /Two builders never share an id, and none uses yours: when two builders each build a part of one log, add a short label of the part after the ref \(`…:LOG-42:api` and `…:LOG-42:ui`; lowercase letters, digits and hyphens\)\./);
+  // The dispatcher's own id, in no skill: never the line a skill fills in.
+  assert.match(text, /Your `session` is your own id, from "Which session id" above \(in no skill, that is source 2 or 4 there; through `logbook:dispatch`, 3\)\./);
+  // A reviewer still gets none and joins none.
+  assert.match(text, /\*\*A reviewer you dispatch gets no session id and joins no run\.\*\* It writes nothing to the log: you report its verdict\./);
+});
+
+test("the rule reaches an agent in no skill: the build and review descriptions, which every session lists, send a dispatcher to logbook:dispatch", () => {
+  // A dispatcher reads neither skill's body (its subagent does) nor the shared file, unless
+  // something it always sees sends it there. A skill's description is in every session's
+  // skill listing. What the skill is comes first, the clause second, still inside the
+  // first 160 characters: listings cut long descriptions.
+  const clause = "Dispatching it to a subagent yourself? Run logbook:dispatch first. ";
+  for (const name of ["build", "review"]) {
+    const description = descriptionOf(name);
+    const opening = name === "build"
+      ? "Implements one logbook item (or one fused cluster of items) end-to-end into a pull request. "
+      : "Reviews a logbook item's pull request with fresh eyes. ";
+    assert.ok(description.startsWith(opening + clause), `${name}'s description says what it is, then sends a dispatcher to logbook:dispatch`);
+    assert.ok(opening.length + clause.trimEnd().length <= 160, `${name}: the clause survives a 160-character cut`);
+    assert.equal(description.split(clause).length, 2, `${name}: the clause is said once`);
+    // No file path for the reader to find: a machine holds a copy per plugin version.
+    assert.doesNotMatch(description, /run-session\.md|_shared/, `${name}: the description names the skill, never a file`);
+    assert.doesNotMatch(description, /: | #/, `${name}: the description stays a plain scalar`);
+    assert.ok(description.length <= 1024, `${name}: ${description.length} characters`);
+  }
+});
+
+test("logbook:dispatch exists, says when to run it, and resolves the shared rule from its own directory", () => {
+  const dir = join(SKILLS, "dispatch");
+  const text = readFileSync(join(dir, "SKILL.md"), "utf8");
+  assert.match(text, /^---\nname: dispatch\n/);
+  const description = descriptionOf("dispatch");
+  // When: before handing a log to a subagent yourself, in any skill or none; what it does; not inside the loop.
+  assert.match(description, /^Run this before you hand a logbook log to a builder or reviewer subagent yourself, in any skill or in none/);
+  assert.match(description, /it joins the log's run as lead/);
+  assert.match(description, /gives each builder a session id of its own/);
+  assert.match(description, /Not for a log you claimed and build yourself, even when you start its reviewer\. logbook:loop already does this for its batch; inside the loop do not run it\.$/);
+  assert.doesNotMatch(description, /: | #/);
+  assert.ok(description.length <= 1024);
+  // The shared file, relative to the skill's own directory: the path it names is a real file ...
+  const flatText = flat(text);
+  assert.ok(flatText.includes("Read `../_shared/run-session.md` **from this skill's own base directory** (the directory this file was loaded from), section **\"Dispatching a builder or a reviewer (in any skill, or in none)\"**"));
+  const target = resolve(dir, "../_shared/run-session.md");
+  assert.equal(readFileSync(target, "utf8"), shared, "the path resolves, from the skill's directory, to the shared file");
+  // ... and the section it names is in that file, under that exact name.
+  assert.ok(shared.includes("\n## Dispatching a builder or a reviewer (in any skill, or in none)\n"));
+  // Never found by searching: several plugin versions may be on the disk.
+  assert.match(flatText, /Never search the disk for the file by name\./);
+  assert.match(flatText, /If the copy you opened has no section of that name, you did not open it from this skill's directory/);
+  // It gives the session id line the shared file's order names third, as the loop does.
+  assert.ok(text.includes("This session's Claude session id, which \"Which session id\" names third: `" + SESSION_ID + "`."));
+  // The rule is stated once, in the shared file: this skill does not restate the call or its conditions.
+  assert.doesNotMatch(text, /role: "lead"/);
+  assert.doesNotMatch(text, /no_open_run/);
+  // Runs only where the tool is listed, never probed.
+  assert.match(flatText, /\*\*Only when this session lists `report_run`\.\*\*/);
+  assert.match(flatText, /Read the tool list; never test by calling the tool\./);
+  // The shared file and the loop both know of it.
+  assert.match(flat(shared), /An agent in no skill reaches it through `logbook:dispatch`, which resolves this file from its own directory, so the copy read is the installed version's\./);
+  assert.ok(flat(readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8")).includes("You already do here what `logbook:dispatch` does for an agent that dispatches by hand, so never run it inside the loop."));
+  // And the README names it.
+  assert.match(flat(readFileSync(join(SKILLS, "..", "README.md"), "utf8")), /`logbook:dispatch` is a third skill for agents, not a command you type/);
+});
+
+test("outside a skill the dispatcher's session id comes from the environment, and a subagent never reads it", () => {
+  const text = sharedSection("Which session id");
+  assert.match(text, /4\. \*\*Outside a skill: `CLAUDE_CODE_SESSION_ID`\.\*\* Only when no skill sent you here/);
+  assert.match(text, /and only when you are the session's own agent, not a subagent\. Read it with `printenv CLAUDE_CODE_SESSION_ID`/);
+  assert.match(text, /In a subagent's shell it is the parent session's id, so a subagent never reads it\. Empty or not set: you have none\./);
+  // Two sources for one session: it keeps the one it joined with first.
+  assert.match(text, /Whether it is the same id as the line of 3 gives is not documented, so do not count on it: a session keeps the id it joined a run with first, for as long as it lasts, and never switches to the other source part-way/);
+  assert.match(text, /`logbook:dispatch` gives the line of 3, so an agent that came here through it uses 3, as `logbook:loop` does, and the two agree\./);
+  assert.match(text, /5\. \*\*None\.\*\* Leave `session` out\. Never make an id up\./);
+  // The opening names an agent in no skill among those that write into a run.
+  assert.match(flat(shared.split("\n## ")[0]), /and any agent, in a skill or in none, that hands a log to a builder or a reviewer subagent/);
+});
+
+test("the dispatch rule is never tested by calling the tool, and is one rule, not a copy in each skill", () => {
+  // The schema is read, not probed: the shared file's own opening rule covers the new section.
+  assert.match(sharedSection("Send only what the schema takes"), /Read the schema \(a deferred tool's schema is fetched with ToolSearch\); never test by calling the tool\./);
+  const loop = readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8");
+  const review = readFileSync(join(SKILLS, "review", "SKILL.md"), "utf8");
+  const name = '"Dispatching a builder or a reviewer"';
+  // The loop keeps its own join and says where the general rule lives.
+  assert.match(loop, /add `role: "lead"` to that first call on each log/);
+  assert.ok(flat(loop).includes(`the shared file's rule for anyone who dispatches (${name}), applied to a batch you claimed: outside this skill the same rule holds, and that section is where it lives.`));
+  // Build and review point at it and do not restate the call.
+  assert.ok(flat(build).includes(`\`../_shared/run-session.md\` (${name}) says what anyone who hands a log to a subagent does`));
+  assert.match(flat(build), /You claimed the log and build it, so you are on its run already and join it in no other part/);
+  assert.ok(flat(review).includes(`(\`../_shared/run-session.md\`, from this skill's directory, ${name}): that is why a dispatched reviewer is handed no session id and joins no run.`));
+  for (const [which, text] of [["build", build], ["review", review]]) {
+    assert.doesNotMatch(text, /role: "lead"/, `${which} does not restate the lead's call`);
+  }
+  // The section exists once.
+  assert.equal(shared.split("\n## Dispatching a builder or a reviewer").length, 2);
+});
+
+test("the README's Runs part says whoever dispatches joins as lead", () => {
+  const readme = flat(readFileSync(join(SKILLS, "..", "README.md"), "utf8"));
+  assert.match(readme, /\*\*Whoever dispatches joins as lead\.\*\* On a server whose `report_run` takes `role`, an agent that hands a log to a builder or a reviewer subagent first joins that log's run as `lead` with its own session id, in `logbook:loop`, in any other skill, or in none/);
+  assert.match(readme, /A lead that only joined holds nothing/);
+  assert.match(readme, /The rule is in `skills\/_shared\/run-session\.md`\./);
 });
