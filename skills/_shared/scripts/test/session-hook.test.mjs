@@ -243,3 +243,38 @@ test("Logbook's answer, as JSON, as an event stream, or as something else", () =
   assert.deepEqual(closedIn(rpcResult(`event: message\r\ndata: ${JSON.stringify({ result })}\r\n\r\n`)), want);
   for (const text of ["", "<html>", '{"error":{"code":1}}', "data: x"]) assert.deepEqual(closedIn(rpcResult(text)), []);
 });
+
+// ---------------------------------------------------------------------------
+// The closing check, end to end
+
+test("after a pull request the session is asked once, the map only where there is one", async (t) => {
+  const CHECK = { kind: "gate", board: "acme", on: ["closing-check"] };
+  const HOME = place(t, CHECK, { kind: "claim", ref: "LOG-12", board: "acme" }, { kind: "claim", ref: "LOG-13", board: "acme" });
+  const stop = (more = {}) => run("stopping", { session_id: ID, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done.", ...more }, { HOME });
+  const open = (ref) => ({ session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", cwd: join(HOME, "plain"), tool_input: { command: `cd ${join(HOME, "repo")} && gh pr create --title "A secret title (${ref})"` }, tool_response: { stdout: "https://github.com/a/b/pull/7\n" } });
+
+  assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" }, "nothing opened yet");
+  await run("noted", open("LOG-12"), { HOME });
+  assert.equal((await stop({ stop_hook_active: true })).stdout, "");
+  const first = JSON.parse((await stop()).stdout);
+  assert.equal(first.decision, "block");
+  assert.match(first.reason, /^LOG-12 has a pull request open/);
+  assert.ok(!first.reason.includes("The map"));
+  assert.equal((await stop()).stdout, "", "once");
+
+  mkdirSync(join(HOME, "repo/.logbook/map"), { recursive: true });
+  await run("noted", open("LOG-13"), { HOME });
+  await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "mcp__logbook__report_harness_usage", tool_input: { stage: "build", ref: "LOG-13", cited: [4], board: "acme" }, tool_response: [{ type: "text", text: JSON.stringify({ recorded: { cited: [4], broken: [] } }) }] }, { HOME });
+  const second = JSON.parse((await stop()).stdout).reason;
+  assert.match(second, /^LOG-13 has/);
+  assert.ok(second.includes("The map") && !second.includes("Rules used"));
+  const kept = readFileSync(sessionFile(ID, HOME), "utf8");
+  for (const word of ["secret", "repo", "github", "Done"]) assert.ok(!kept.includes(word), word);
+});
+
+test("without the switch nothing is noticed and nothing is asked", async (t) => {
+  const HOME = place(t, { kind: "claim", ref: "LOG-12", board: "acme" });
+  await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create" }, tool_response: { stdout: "https://github.com/a/b/pull/7" } }, { HOME });
+  assert.ok(!readFileSync(sessionFile(ID, HOME), "utf8").includes('"pr"'));
+  assert.equal((await run("stopping", { session_id: ID, hook_event_name: "Stop", stop_hook_active: false }, { HOME })).stdout, "");
+});

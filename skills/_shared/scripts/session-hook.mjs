@@ -3,37 +3,67 @@
 // way: whatever goes wrong it exits 0 in time having said nothing, which leaves
 // a claim not remembered or a change let through.
 //
-//   node session-hook.mjs noted    PostToolUse: remember a claim
+//   node session-hook.mjs noted    PostToolUse: remember a claim and, where the
+//                                  board has a closing check, a pull request
+//                                  opened and what was reported about it
 //   node session-hook.mjs before   PreToolUse: on a board that works log first,
 //                                  refuse a change to code while the session has
 //                                  no open log
 //   node session-hook.mjs said     UserPromptSubmit: the person's "no log
 //                                  needed"; and, now and then, `closed`, in a
 //                                  process of its own so that nobody waits
+//   node session-hook.mjs stopping Stop: the closing check, once for each log
 //   node session-hook.mjs closed   ask Logbook which of the logs are closed
 //
 // A hook's input comes on standard input. Of it are read: the tool's name; a
 // Logbook call's refs, board and role, and the refs in its reply; the path of a
-// file about to be written; whether a shell command is a git commit; whether a
-// typed line starts "no log needed". Kept are refs, boards, roles, yes or no,
-// and times (session-rules.mjs has every rule, session-store.mjs the file).
+// file about to be written; whether a shell command is a git commit, or opened a
+// pull request and which of the session's logs it names; whether a typed line
+// starts "no log needed". Kept are refs, boards, roles, yes or no, and times
+// (session-rules.mjs has every rule, session-store.mjs the file).
 // `closed` alone uses the network, and sends the person's key only where the
 // harness loader does (harness-io.mjs). The card at a session's start is
 // printed by harness-load.mjs, after the core.
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { changeIn, checkDue, claimsIn, gateShut, parseHookInput, refusal, saysNoLog, sessionId, sessionLogs, startedFor } from "./session-rules.mjs";
+import { changeIn, checkDue, claimsIn, closingQuestions, endingsIn, gateShut, parseHookInput, refusal, saysNoLog, sessionId, sessionLogs, startedFor, toAsk } from "./session-rules.mjs";
 import { loadSession, remember, repoOf } from "./session-store.mjs";
 
 const say = (words) => {
   if (process.env.LOGBOOK_HARNESS_DEBUG === "1") process.stderr.write(`session-hook: ${words}\n`);
 };
 
+function noted(input, session) {
+  const events = claimsIn(input);
+  const state = loadSession(session);
+  if (state.gates.includes("closing-check")) {
+    for (const { dir, ...event } of endingsIn(input, state, startedFor(process.env))) {
+      if (event.kind !== "pr") events.push(event);
+      else {
+        const cwd = input.cwd || process.cwd();
+        const repo = repoOf(join(resolve(cwd, dir ?? "."), "x"), { cwd });
+        events.push({ ...event, map: Boolean(repo && existsSync(join(repo, ".logbook", "map"))) });
+      }
+    }
+  }
+  remember(session, events);
+}
+
+function stopping(input, session) {
+  const state = loadSession(session);
+  const prs = toAsk(input, state);
+  if (prs.length === 0) return;
+  // Remembered first, and only then asked: it can be missed, never asked twice.
+  if (!remember(session, prs.map((p) => ({ kind: "asked", ref: p.ref, ...(p.board ? { board: p.board } : {}) })))) return;
+  process.stdout.write(JSON.stringify({ decision: "block", reason: closingQuestions({ prs, board: state.board, session, proposed: state.proposed }) }));
+}
+
 function before(input, session) {
   const state = loadSession(session);
-  if (state.gates.length === 0 || state.lifted) return;
+  if (!state.gates.includes("log-first") || state.lifted) return;
   const doing = changeIn(input);
   if (!doing) return;
   const started = startedFor(process.env);
@@ -47,7 +77,7 @@ function before(input, session) {
 
 function said(input, session) {
   const state = loadSession(session);
-  if (state.gates.length === 0 || state.lifted) return;
+  if (!state.gates.includes("log-first") || state.lifted) return;
   if (saysNoLog(input.prompt)) {
     if (remember(session, [{ kind: "lifted" }])) process.stdout.write("The person said this session needs no log: changes are no longer held back.\n");
     return;
@@ -77,9 +107,10 @@ async function main(what) {
   const input = parseHookInput(readFileSync(0, "utf8"));
   const session = input && sessionId({ env: process.env, input });
   if (!session) return;
-  if (what === "noted") remember(session, claimsIn(input));
+  if (what === "noted") noted(input, session);
   else if (what === "before") before(input, session);
   else if (what === "said") said(input, session);
+  else if (what === "stopping") stopping(input, session);
 }
 
 main(process.argv[2]).catch((err) => say(`failed (${(err && err.name) || "error"})`));

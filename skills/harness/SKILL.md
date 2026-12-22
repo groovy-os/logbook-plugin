@@ -371,7 +371,7 @@ The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
 `scripts/harness-load.mjs`, with the key, the board and the fetch in
 `scripts/harness-io.mjs` (shared with the export).
 
-## Log first: a rule that is also a switch
+## Log first, and the closing check: a rule that is also a switch
 
 A board can have its sessions refuse code changes until they have claimed a log. The switch
 is one line of its own in an **always-on rule** (`core: true`, kind `rule`):
@@ -384,6 +384,11 @@ A doc or a stage's rule with that line switches nothing on, and neither does a s
 mentions it. The rule's other words are what every agent reads, so they must also say when an
 agent may file a log itself; otherwise it is told to get one and not how. The README's **Log
 first** section says what is refused, what never is, and how a person waves a session through.
+
+A second switch works the same way, alone or beside the first
+(`Gate: log-first, closing-check`): once a log's pull request is open, the session is asked
+once which rules it used, whether one should change, whether the map moved and whether it
+found a weakness (the README's **The closing check**).
 
 Whether to switch it on is the team's decision: propose the rule with
 `propose_harness_change` and let a person approve it. Never add the line to a rule on your

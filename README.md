@@ -403,6 +403,22 @@ has no open log:
 It catches an agent that forgot. It is not a security boundary: a file changed by a shell
 command is only caught at the commit. Whatever it can't tell, it lets through.
 
+### The closing check: what did the work show?
+
+A second switch, on its own (`Gate: closing-check`) or beside the first
+(`Gate: log-first, closing-check`), in an always-on rule. The first time a session stops after
+opening a pull request for a log, it is asked, once for that log:
+
+1. which harness rules the work followed or broke (`report_harness_usage`);
+2. whether a rule is missing, wrong or dead (`propose_harness_change`: a person decides);
+3. whether the architecture map needs updating;
+4. whether it found a security weakness that isn't on the board yet.
+
+What is already answered is left out: rules `logbook:build` reported, a change already
+proposed, the map in a repository without `.logbook/map`. "Nothing" is a fine answer. It never
+asks twice for a log, and never after you interrupt. A pull request is noticed from
+`gh pr create` or from `report_run`; one opened any other way isn't.
+
 ---
 
 ## Which board
@@ -463,7 +479,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
-| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed. Removed 30 days after its last entry | the session hooks |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store

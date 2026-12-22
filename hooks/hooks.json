@@ -1,5 +1,5 @@
 {
-  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. On a board whose always-on rules ask for it, refuses changes to code while the session has no open log. Prints nothing where no Logbook board or key is found.",
+  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. On a board whose always-on rules ask for it, refuses changes to code while the session has no open log, and asks once, when a pull request is open, what the work showed. Prints nothing where no Logbook board or key is found.",
   "hooks": {
     "SessionStart": [
       {
@@ -49,7 +49,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^mcp__.*[Ll]ogbook.*__(pull_item|pull_items|report_run)$",
+        "matcher": "^mcp__.*[Ll]ogbook.*__(pull_item|pull_items|report_run|report_harness_usage|propose_harness_change)$",
         "hooks": [
           {
             "type": "command",
@@ -65,6 +65,23 @@
             "type": "command",
             "if": "Bash(logbook *)",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" noted",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" noted",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" stopping",
             "timeout": 10
           }
         ]
