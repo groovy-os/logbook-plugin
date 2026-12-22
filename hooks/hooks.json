@@ -1,5 +1,5 @@
 {
-  "description": "Loads the board's harness core into every session: at startup, on resume, after /clear and after compaction. Prints nothing when the board has no harness.",
+  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. Prints nothing where no Logbook board or key is found.",
   "hooks": {
     "SessionStart": [
       {
@@ -9,6 +9,29 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs\" core",
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__.*[Ll]ogbook.*__(pull_item|pull_items|report_run)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" noted",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(logbook *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" noted",
+            "timeout": 10
           }
         ]
       }

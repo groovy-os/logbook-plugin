@@ -12,6 +12,12 @@
 // never takes longer than TOTAL_BUDGET_MS: a session must start whatever
 // happens here.
 //
+// As the SessionStart hook (its input on stdin says so) it prints one thing
+// more, after the core: a short card with the board, the session's id, the logs
+// it has claimed and what to do first (skills/_shared/scripts/session-rules.mjs).
+// The card comes whenever a board and a key were found, with or without a
+// harness, and never in a run by hand. Nothing in it can stop the core.
+//
 // Inputs:
 //   LOGBOOK_API_KEY      the key to send, to the server of the person's own
 //                        `logbook` MCP entry, else the hosted Logbook;
@@ -54,6 +60,8 @@ import {
   resolveServer,
 } from "./harness-rules.mjs";
 import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
+import { forgetOld, loadSession } from "../../_shared/scripts/session-store.mjs";
 
 const debug = process.env.LOGBOOK_HARNESS_DEBUG === "1";
 const say = (msg) => {
@@ -79,12 +87,54 @@ function writeCache(file, text) {
   }
 }
 
+/** How long to wait for a hook's input once everything else is done. */
+const STDIN_GRACE_MS = 300;
+
+/**
+ * The SessionStart hook's input, or null: read by hand, or from a skill, there
+ * is none, and what stdin is then (a terminal, a pipe nobody closes) must not
+ * hold the load up. So it is read beside the rest, and waited for only a
+ * moment at the end.
+ */
+function hookInput() {
+  if (process.stdin.isTTY) return () => Promise.resolve(null);
+  let text = "";
+  const whole = new Promise((resolve) => {
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => {
+      if (text.length < 1 << 20) text += d;
+    });
+    process.stdin.on("end", () => resolve(text));
+    process.stdin.on("error", () => resolve(""));
+  });
+  return async () => {
+    const got = await Promise.race([whole, new Promise((r) => setTimeout(() => r(text), STDIN_GRACE_MS))]);
+    const input = parseHookInput(got);
+    return input && input.hook_event_name === "SessionStart" ? input : null;
+  };
+}
+
+/** The card for this session, or "": not a session's start, or it failed. */
+async function card(waitForInput, board) {
+  try {
+    const input = await waitForInput();
+    if (!input) return "";
+    const session = sessionId({ env: process.env, input });
+    forgetOld();
+    return startCard({ board, session, logs: loadSession(session).logs, started: startedFor(process.env) });
+  } catch (err) {
+    say(`no card (${(err && err.name) || "error"})`);
+    return "";
+  }
+}
+
 async function main(argv) {
   const target = parseTarget(argv[0]);
   if (!target) {
     process.stderr.write("usage: node harness-load.mjs core | <stage key>   (plan, build, design, review)\n");
     return;
   }
+  const waitForInput = target.kind === "core" ? hookInput() : null;
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const envKey = process.env.LOGBOOK_API_KEY || "";
 
@@ -116,8 +166,11 @@ async function main(argv) {
   const out = decide({ target, cache, response, now: new Date().toISOString() });
   if (out.remove) rmSync(file, { force: true });
   if (out.write) writeCache(file, out.write);
+  // The core first and at once: the card can fail, or wait, without it.
   if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
   else say("no harness to print");
+  const more = waitForInput ? await card(waitForInput, where.board) : "";
+  if (more) process.stdout.write(out.print ? `\n${more}` : more);
 }
 
 // Whatever happens, stop in time and exit 0.
