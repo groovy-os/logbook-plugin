@@ -428,3 +428,129 @@ export function decide({ target, cache, response, now }) {
   if (!cache || isEmptyHarness(cache.markdown)) return out(unavailableNote(failure));
   return out(staleNote(cache.fetched_at, failure) + "\n" + cache.markdown);
 }
+
+// ---------------------------------------------------------------------------
+// What the harness should learn (logbook LOG-223)
+//
+// The arguments for `propose_harness_change`, as far as they can be worked out
+// without judgement: which kind of failure review sent back twice, with the
+// evidence, and what to say about a rule that contradicts something. The words
+// of a new or edited rule are the agent's. With no harness, all of it is empty.
+
+/** What the tool takes (logbook lib/harness/rules.ts). */
+const EVIDENCE_MIN = 2;
+const EVIDENCE_MAX = 10;
+const QUOTE_MAX = 1_000;
+const SESSION_QUOTE_MAX = 300;
+
+const oneLine = (s, max) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + "…";
+};
+
+/** The entries a harness file holds, as number → version, from their cite lines. */
+export function entryVersions(markdown) {
+  const out = new Map();
+  if (typeof markdown !== "string") return out;
+  for (const m of markdown.matchAll(/^\*[a-z]+ #(\d+) · v(\d+)/gm)) out.set(Number(m[1]), Number(m[2]));
+  return out;
+}
+
+// Who may write to the repo, as GitHub labels a comment's author. Anyone can
+// comment on a public pull request; only these can send work back.
+const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+const REVIEW_RE = /^## Review — .*?([A-Z][A-Z0-9]*-\d+).* — round (\d+)\s*$/m;
+const TAG_RE = /\s*\[kind: ([a-z0-9][a-z0-9-]*)(?: · rule #(\d+))?\]\s*$/;
+
+/**
+ * The tagged Must fix lines of every review that sent work back, from pull
+ * requests as `gh pr … --json number,comments` gives them:
+ * [{ ref, pr, round, failure, rule, quote }], in the order given. A line with
+ * no `[kind: …]` tag has no kind, so it is no repeat of anything.
+ */
+export function reviewFindings(prs) {
+  const out = [];
+  for (const pr of prs || []) {
+    for (const c of pr.comments || []) {
+      const body = typeof c.body === "string" ? c.body.replace(/\r\n/g, "\n") : "";
+      const head = body.match(REVIEW_RE);
+      if (!head || !REVIEWERS.includes(c.authorAssociation)) continue;
+      if (!/\*\*Verdict: CHANGES REQUESTED\*\*/.test(body)) continue;
+      const mustFix = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
+      for (const line of mustFix.split("\n")) {
+        const tag = line.startsWith("- ") && line.match(TAG_RE);
+        if (!tag) continue;
+        const quote = line.slice(2, tag.index);
+        out.push({ ref: head[1], pr: pr.number, round: Number(head[2]), failure: tag[1], rule: tag[2] ? Number(tag[2]) : null, quote });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The kinds of failure sent back at least twice, each as one candidate citing
+ * every send-back: an edit of the rule that already covers it (it was not
+ * enough), else an add. Two findings of one kind in one round are one
+ * send-back. A finding that names no rule joins the rule another finding of its
+ * kind names. `pr`, when given, keeps only repeats that pull request is part of.
+ */
+export function repeatedFailures({ findings, harness, pr = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return [];
+  const ruleOf = new Map();
+  for (const f of findings) if (f.rule && !ruleOf.has(f.failure)) ruleOf.set(f.failure, f.rule);
+  const groups = new Map();
+  for (const f of findings) {
+    const rule = f.rule || ruleOf.get(f.failure) || null;
+    const key = rule ? `#${rule}` : f.failure;
+    if (!groups.has(key)) groups.set(key, { rule, failure: f.failure, sent: new Map() });
+    const { sent } = groups.get(key);
+    const round = `${f.pr}:${f.round}`;
+    if (!sent.has(round)) sent.set(round, f);
+  }
+  const out = [];
+  for (const { rule, failure, sent } of groups.values()) {
+    const all = [...sent.values()];
+    if (all.length < EVIDENCE_MIN || (pr !== null && !all.some((f) => f.pr === pr))) continue;
+    out.push({
+      ...(rule ? { action: "edit", number: rule } : { action: "add" }),
+      ...(versions.has(rule) ? { expected_version: versions.get(rule) } : {}),
+      failure,
+      evidence: all.slice(-EVIDENCE_MAX).map((f) => ({
+        kind: "review",
+        ref: f.ref,
+        quote: oneLine(`Round ${f.round} of PR #${f.pr}: ${f.quote}`, QUOTE_MAX),
+      })),
+    });
+  }
+  return out;
+}
+
+/**
+ * The proposal for a rule that contradicts another rule, or the code: an edit
+ * when `body` gives its new words, else a retirement. `rule` is { number,
+ * quote }, the one to change; `against` is { where, quote }, where being
+ * "rule #14" or "path/to/file:42". Null when no harness is loaded; throws when
+ * a side is missing, so a contradiction is never dropped in silence.
+ */
+export function conflictProposal({ harness, rule, against, body = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return null;
+  const has = (s) => typeof s === "string" && s.trim() !== "";
+  if (!rule || !Number.isSafeInteger(rule.number) || rule.number < 1 || !has(rule.quote))
+    throw new Error('a conflict needs "rule": {"number", "quote"}');
+  if (!against || !has(against.where) || !has(against.quote)) throw new Error('a conflict needs "against": {"where", "quote"}');
+  const where = oneLine(against.where, 200);
+  return {
+    action: has(body) ? "edit" : "retire",
+    number: rule.number,
+    ...(versions.has(rule.number) ? { expected_version: versions.get(rule.number) } : {}),
+    ...(has(body) ? { body } : {}),
+    reason: `Rule #${rule.number} contradicts ${where}.`,
+    evidence: [
+      { kind: "session", quote: oneLine(`Rule #${rule.number}: ${rule.quote}`, SESSION_QUOTE_MAX) },
+      { kind: "session", quote: oneLine(`${where}: ${against.quote}`, SESSION_QUOTE_MAX) },
+    ],
+  };
+}

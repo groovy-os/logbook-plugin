@@ -59,6 +59,8 @@ Post exactly one comment per review round (`gh pr comment <num> --body ...`). Le
 
 The **Harness rules** section appears only when the review stage printed rules; with no harness, leave it out and the comment is exactly as before. Name every rule by its number, applied or broken, so the team can see which rules pull their weight.
 
+**Tag each Must fix with its kind**, only when the review stage printed rules: end the line with `[kind: <slug>]`, or `[kind: <slug> · rule #9]` when a harness rule covers it. The slug names the kind of mistake, not this instance, in two to four lowercase words (`edited-migration`, `missing-tenancy-test`). Before you make one up, read the earlier rounds on this PR and reuse a slug that fits: that is how a repeat is found. The tag goes in the comment only, not in the block below.
+
 Return the same verdict line to whoever dispatched you; the orchestrator routes on it. Whenever you are dispatched (Inputs: another agent started you, with or without a round number), return this block under it, so whoever dispatched you can record the round without reading the PR comment again. A person who asked for the review directly gets the verdict as before, and no block:
 
 ```
@@ -101,9 +103,20 @@ Once the PR comment is posted, report the same verdict into the log's run, so a 
 - **On another board:** pass `board` when `list_boards`' `accepts_board` lists `report_run`. When it doesn't, make no run report, and tell the person the verdict is on the PR only.
 - **A failed `report_run` never fails the review.** The PR comment is the verdict; the run is a copy. On `validation_failed`, fix what the message names and send it once more. On anything else, try once more at most, then tell the person in your reply that the verdict did not reach the run, and why.
 
+## Tell the harness what you learned
+
+**Only when the review stage printed rules**, once the PR comment is posted, dispatched or not. Read `../_shared/harness-learning.md` (from this skill's directory); each half runs only when this session lists its tool.
+
+- **Report the rules you checked**: `report_harness_usage` with `stage: "review"`, the log's `ref`, the `round`, `cited` the numbers on your **Checked** line and `broken` those on **Broken**. The `session` is the Claude session id given under "Who is reporting" above; for this tool, and only this one, you send it dispatched too.
+- **The same kind of failure sent back twice becomes a proposal.** On CHANGES REQUESTED, run `LOGBOOK_BOARD=<board> node "<skill dir>/../harness/scripts/harness-learn.mjs" repeats --pr <num>` (leave off `LOGBOOK_BOARD=<board>` when the board is the connection's default). It reads the tagged Must fix lines on this pull request and the repo's recent ones, and prints a candidate for each kind sent back at least twice, with both as evidence. `[]` means none. For each, write the rule's words and file it with `propose_harness_change`: an `edit` of the rule it names, or an `add`.
+- **A rule that contradicts** another rule, the house rules or the code is proposed for an edit or a retirement, never left in place.
+- **Say what you filed**: tell the person, or, dispatched, add one line under the block you return: `HARNESS PROPOSALS: #4 (edit #9, the same failure in rounds 1 and 2)`. Filed none: no line.
+
+No harness, no change: nothing is tagged, run, reported or proposed, and the review is exactly as this skill says.
+
 ## Boundaries
 
 - **You review and comment. You do not fix.** Fixing is the builder's job in the next round — keeping the roles separate is what makes "fresh eyes" mean something.
-- **You do not write to logbook.** Read the item, post to GitHub, return your findings. Status changes, notes, and any spawned items are the orchestrator's writes — a reviewer editing the item it's judging is the same collapse of roles as fixing the code. The one exception is the verdict of a review a person asked you for directly, sent with `report_run` as "Reporting your verdict into the run" says.
+- **You do not write to logbook.** Read the item, post to GitHub, return your findings. Status changes, notes, and any spawned items are the orchestrator's writes — a reviewer editing the item it's judging is the same collapse of roles as fixing the code. The one exception is the verdict of a review a person asked you for directly, sent with `report_run` as "Reporting your verdict into the run" says. Beside the item, `report_harness_usage` and `propose_harness_change` write to the board's harness, never to the item you are judging, so they are yours to call, dispatched or not ("Tell the harness what you learned").
 - **Review against the spec as written.** If the spec itself is wrong or incomplete, say so in the comment (the orchestrator can route it back to `logbook:add`) rather than silently reviewing against a different target.
 - **Green build ≠ reviewed UI.** For a PR that changes a user-facing surface, note in your comment that a human visual pass is still required against the item's `ux-spec.md` depth bar — `logbook:loop` runs that gate before merge. Type-checkers cannot see a thin surface.
