@@ -52,7 +52,7 @@ person approves it. Propose when the work showed one of these, and only then:
 - **A rule can no longer apply**: what it names (a file, a tool, a service) is gone. `retire`.
 
 For a contradiction or a dead rule, build the call from both sides, in a quoted heredoc so
-nothing in the quotes is run by the shell (`body` only for an edit; `where` is `rule #14` or
+nothing in the quotes is run by the shell, from the folder your stage loaded in (`body` only for an edit; `where` is `rule #14` or
 `path/to/file:42`):
 
 ```bash

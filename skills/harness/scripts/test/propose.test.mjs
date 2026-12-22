@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -88,6 +88,9 @@ test("a finding is its whole bullet: wrapped, with sub-points, its tag in backti
     assert.deepEqual([f?.failure, more.length], ["k", 0], shape);
     assert.ok(!/kind:/i.test(f.quote) && !f.quote.includes("untagged"), f.quote);
   }
+  // numbered findings, and a tag naming two rules (the first is the one)
+  const numbered = { authorAssociation: "OWNER", body: comment("LOG-1", 1, []).body.replace("### Should", "1. first\n   wraps [kind: a]\n2) second [kind: b · rule #9, #12]\n10. third [kind: c, rules #3 and #4]\n\n### Should") };
+  assert.deepEqual(reviewFindings([pr(1, numbered)]).map((f) => [f.failure, f.rule, f.quote]), [["a", null, "first wraps"], ["b", 9, "second"], ["c", 3, "third"]]);
   // a tag quoted mid-sentence is words, not a tag
   assert.deepEqual(reviewFindings([pr(1, comment("LOG-1", 1, ["the text `[kind: x]` is wrong here"]))]), []);
 });
@@ -157,7 +160,7 @@ test("no harness, nothing emitted", () => {
 });
 
 // The runner, with a stand-in `gh` and a stand-in loader.
-const run = (args, { prs = [], view = { number: 3, comments: [] }, harness = HARNESS, ghFails = false, needRepo = "", input = "" } = {}) => {
+const run = (args, { prs = [], view = { number: 3, comments: [] }, harness = HARNESS, ghFails = false, needRepo = "", input = "", all = false } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "harness-learn-"));
   try {
     writeFileSync(join(dir, "list.json"), JSON.stringify(prs));
@@ -165,11 +168,13 @@ const run = (args, { prs = [], view = { number: 3, comments: [] }, harness = HAR
     writeFileSync(join(dir, "gh"), `#!/bin/sh\n${needRepo ? `case "$*" in *"--repo ${needRepo}"*) ;; *) echo no repo >&2; exit 1;; esac\n` : ""}${ghFails ? "echo nope >&2; exit 1" : `[ "$2" = list ] && cat "${dir}/list.json" || cat "${dir}/view.json"`}\n`);
     chmodSync(join(dir, "gh"), 0o755);
     writeFileSync(join(dir, "load.mjs"), `process.stdout.write(process.argv[2] === "core" ? "" : ${JSON.stringify(harness)});`);
-    return execFileSync(process.execPath, [LEARN, ...args], {
+    const r = spawnSync(process.execPath, [LEARN, ...args], {
       input,
       encoding: "utf8",
       env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, HARNESS_LEARN_LOADER: join(dir, "load.mjs") },
     });
+    assert.equal(r.status, 0, r.stderr);
+    return all ? r.stdout + r.stderr : r.stdout;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -195,6 +200,30 @@ test("harness-learn kinds: the slugs already in use, most used first; --repo nam
   assert.match(run(["args", "--repo", "o/r", "--pr", "3"], {}), /not checked/);
   assert.equal(run(["repeats", "--pr", "3", "--repo", "groovy-os/logbook"], { needRepo: "groovy-os/logbook" }), "[]\n");
   for (const bad of ["--help", "a b", "x"]) assert.match(run(["repeats", "--pr", "3", "--repo", bad]), /not checked: --repo/);
+});
+
+test("harness-learn kinds --pr: this pull request's own rounds count too, however old it is", () => {
+  const mine = pr(3, comment("LOG-5", 1, ["y [kind: mine]"]));
+  assert.equal(run(["kinds", "--pr", "3"], { prs: [pr(90, comment("LOG-6", 1, ["z [kind: theirs]"]))], view: mine }), "mine\ntheirs\n");
+  assert.equal(run(["kinds", "--pr", "3"], { prs: [mine], view: mine }), "mine\n");
+});
+
+test("harness-learn refuses an argument it doesn't know, so a mistyped --repo never reads another repo", () => {
+  for (const args of [["repeats", "--pr", "3", "--repo=o/r"], ["repeats", "--pr=3"], ["kinds", "o/r"], ["repeats", "--pr", "3", "--repo"], ["conflict", "x"]])
+    assert.match(run(args), /^harness-learn: not checked: /, args.join(" "));
+});
+
+test("harness-learn says how many findings of the latest round it couldn't read a tag on", () => {
+  const view = pr(3, comment("LOG-5", 1, ["old, untagged"]), comment("LOG-5", 2, ["a [kind: k]", "b **[kind: k]**", "c"]));
+  assert.match(run(["repeats", "--pr", "3"], { view, all: true }), /^harness-learn: 2 of 3 Must fix findings in round 2 have no tag it can read/m);
+  assert.doesNotMatch(run(["repeats", "--pr", "3"], { view: pr(3, comment("LOG-5", 1, ["a [kind: k]"])), all: true }), /harness-learn:/);
+});
+
+test("harness-learn says when no harness loaded where it ran, so [] is never mistaken for checked", () => {
+  for (const args of [["repeats", "--pr", "3"], ["kinds"]])
+    assert.match(run(args, { harness: "", all: true }), /^harness-learn: no harness loaded in this folder/m, args[0]);
+  const input = JSON.stringify({ rule: { number: 9, quote: "a" }, against: { where: "x.ts:1", quote: "d" } });
+  assert.match(run(["conflict"], { harness: "", input, all: true }), /^null\nharness-learn: no harness loaded in this folder/);
 });
 
 test("harness-learn never fails a review: no harness, no gh, bad arguments", () => {
@@ -265,7 +294,7 @@ test("loop: a builder and a reviewer may call the two harness tools, said the sa
 test("review: tags only when there is a harness and the tool to propose with; which session id, when", () => {
   const text = flat(read("review", "SKILL.md"));
   assert.match(text, /only when the review stage printed rules and this session lists `propose_harness_change`/);
-  assert.match(text, /harness-learn\.mjs" kinds/);
+  assert.match(text, /harness-learn\.mjs" kinds --pr <num>/);
   assert.match(text, /Dispatched, the `session` is the Claude session id/);
   assert.match(text, /asked directly, the one you report the verdict under/);
 });

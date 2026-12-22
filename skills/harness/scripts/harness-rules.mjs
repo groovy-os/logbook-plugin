@@ -462,8 +462,9 @@ const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 // The heading logbook:review posts; an older or hand-written one ("## Review: …") is not read.
 const REVIEW_RE = /^## Review — (.*) — round (\d+)\s*$/;
 const REF_RE = /[A-Z][A-Z0-9]*-\d+/;
-// A tag ends a line of the finding, in backticks or not, with a full stop or not.
-const TAG_RE = /`?\[kind:\s*([a-z0-9][a-z0-9-]*)(?:\s*[·,;|]\s*rule\s*#(\d+))?\s*\]`?[.,;]?[ \t]*$/gim;
+// A tag ends a line of the finding, in backticks or not, with a full stop or
+// not. Of two rules it names, the first is the one.
+const TAG_RE = /`?\[kind:\s*([a-z0-9][a-z0-9-]*)(?:\s*[·,;|]\s*rules?\s*#(\d+)(?:\s*(?:,|and)\s*#\d+)*)?\s*\]`?[.,;]?[ \t]*$/gim;
 
 /** A review's log and round, from its heading; null when the comment isn't one. */
 function reviewHeading(body) {
@@ -476,24 +477,23 @@ function reviewHeading(body) {
   return null;
 }
 
-/** The findings under Must fix: each top-level bullet, with every line that belongs to it. */
+/** The findings under Must fix: each top-level bullet or number, with every line that belongs to it. */
 function mustFix(body) {
   const section = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
   const out = [];
   for (const line of section.split("\n").slice(1)) {
-    if (/^[-*] /.test(line)) out.push(line.slice(2));
+    if (/^(?:[-*]|\d{1,3}[.)]) /.test(line)) out.push(line.slice(line.indexOf(" ") + 1));
     else if (out.length) out[out.length - 1] += `\n${line}`;
   }
   return out;
 }
 
 /**
- * The tagged Must fix findings of every review that sent work back, from pull
- * requests as `gh pr … --json number,comments` gives them:
- * [{ ref, pr, round, failure, rule, quote }], in the order given. A finding
- * with no `[kind: …]` tag has no kind, so it is no repeat of anything.
+ * The Must fix findings of every review that sent work back, from pull requests
+ * as `gh pr … --json number,comments` gives them: [{ ref, pr, round, failure,
+ * rule, quote }], in the order given. `failure` is null with no readable tag.
  */
-export function reviewFindings(prs) {
+function sentBack(prs) {
   const out = [];
   for (const pr of prs || []) {
     for (const c of pr.comments || []) {
@@ -504,19 +504,35 @@ export function reviewFindings(prs) {
       if (!head || !body.includes("**Verdict: CHANGES REQUESTED**")) continue;
       for (const finding of mustFix(body)) {
         const tag = [...finding.matchAll(TAG_RE)].at(-1);
-        if (!tag) continue;
         out.push({
           ref: head.ref,
           pr: pr.number,
           round: head.round,
-          failure: tag[1].toLowerCase(),
-          rule: tag[2] ? Number(tag[2]) : null,
+          failure: tag ? tag[1].toLowerCase() : null,
+          rule: tag && tag[2] ? Number(tag[2]) : null,
           quote: oneLine(finding.replace(TAG_RE, ""), QUOTE_MAX),
         });
       }
     }
   }
   return out;
+}
+
+/** The tagged findings. One with no `[kind: …]` tag has no kind, so it is no repeat of anything. */
+export function reviewFindings(prs) {
+  return sentBack(prs).filter((f) => f.failure);
+}
+
+/**
+ * How many findings of a pull request's latest send-back have no tag that can be
+ * read, as { round, untagged, of }; null when every one has, or there is none.
+ */
+export function untaggedFindings(pr) {
+  const all = sentBack([pr]);
+  const round = Math.max(...all.map((f) => f.round));
+  const latest = all.filter((f) => f.round === round);
+  const untagged = latest.filter((f) => !f.failure).length;
+  return untagged ? { round, untagged, of: latest.length } : null;
 }
 
 /** The kinds in use, the most used first, so a reviewer reuses one instead of making up another. */

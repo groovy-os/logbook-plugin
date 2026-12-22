@@ -419,7 +419,7 @@ test("messages to the run: only when the reply carries them; a person directs, a
 test("a build that dispatches its own reviewer reports the verdict; under the loop it reports none", () => {
   const text = section("Handoff");
   assert.match(text, /dispatch that reviewer yourself, handing it the ref\(s\), the PR number and the round number/);
-  assert.match(text, /→ report_run: a reviewer you dispatched yourself returns its verdict to you and writes nothing to logbook, so you report it, as `logbook:loop`'s "Reporting the review into the run" lays out/);
+  assert.match(text, /→ report_run: a reviewer you dispatched yourself returns its verdict to you and writes nothing to the log, so you report it, as `logbook:loop`'s "Reporting the review into the run" lays out/);
   assert.match(text, /a step `review` \(key `<ref>:review:pr<PR number>:round<n>`, the verdict, the round and the count of blocking findings as its text\), each criterion it named, its non-blocking notes added to your own `risks`, and the state \(`working` on CHANGES REQUESTED, `ready_for_review` on READY FOR HUMAN REVIEW\)/);
   assert.match(text, /Under `logbook:loop` the orchestrator dispatches the reviewer and reports its verdict: you report none of it, so nothing is reported twice\./);
 });

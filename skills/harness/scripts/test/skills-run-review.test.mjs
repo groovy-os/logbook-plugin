@@ -278,7 +278,7 @@ test("review alone reports its verdict when the session lists report_run; dispat
   const text = section(review, ALONE);
   assert.match(text, /\*\*Only when a person asked you for this review directly, and only when this session lists `report_run`\.\*\*/);
   assert.match(text, /Dispatched \(Inputs says how you tell: you run as a subagent, or another agent started you\), whether or not you were handed a round number: skip this section, make no run report, and return your verdict block to whoever dispatched you\./);
-  assert.match(text, /Whoever dispatched you reports your verdict, and you write nothing to logbook, so nothing is reported twice\./);
+  assert.match(text, /Whoever dispatched you reports your verdict, and you write nothing to the log, so nothing is reported twice\./);
   // The same gate as build and the loop, word for word.
   for (const sentence of [
     "The tool counts when the session lists it among its tools, loaded or deferred by name: a deferred tool's schema is not loaded until you fetch it (with ToolSearch), so fetch it first, then use it.",
