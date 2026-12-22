@@ -65,6 +65,14 @@ test("twenty claims at the same moment are all kept", async (t) => {
   assert.equal(loadSession(ID, HOME).logs.length, 20);
 });
 
+test("a write that failed part way costs that line, not the next one", async (t) => {
+  const HOME = home(t);
+  await run("noted", claim("LOG-12"), { HOME });
+  writeFileSync(sessionFile(ID, HOME), readFileSync(sessionFile(ID, HOME), "utf8") + '{"v":1,"kind":"cl');
+  await run("noted", claim("LOG-13"), { HOME });
+  assert.deepEqual(loadSession(ID, HOME).logs.map((l) => l.ref), ["LOG-12", "LOG-13"]);
+});
+
 test("anything else leaves nothing behind, and nothing it is given makes it fail", async (t) => {
   const HOME = home(t);
   for (const input of ["", "not json", "{}", "[]", JSON.stringify({ hook_event_name: "PostToolUse" }), JSON.stringify({ ...claim("LOG-1"), tool_name: "Edit" }), JSON.stringify({ ...claim("LOG-1"), session_id: null })])
