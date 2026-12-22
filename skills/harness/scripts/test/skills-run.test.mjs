@@ -522,15 +522,19 @@ test("the shared file says anyone who dispatches a builder or a reviewer joins t
 test("the rule reaches an agent in no skill: the build and review descriptions, which every session lists, send a dispatcher to logbook:dispatch", () => {
   // A dispatcher reads neither skill's body (its subagent does) nor the shared file, unless
   // something it always sees sends it there. A skill's description is in every session's
-  // skill listing, so the clause opens it: listings cut long descriptions.
+  // skill listing. What the skill is comes first, the clause second, still inside the
+  // first 160 characters: listings cut long descriptions.
   const clause = "Dispatching it to a subagent yourself? Run logbook:dispatch first. ";
   for (const name of ["build", "review"]) {
     const description = descriptionOf(name);
-    assert.ok(description.startsWith(clause), `${name}'s description opens by sending a dispatcher to logbook:dispatch`);
+    const opening = name === "build"
+      ? "Implements one logbook item (or one fused cluster of items) end-to-end into a pull request. "
+      : "Reviews a logbook item's pull request with fresh eyes. ";
+    assert.ok(description.startsWith(opening + clause), `${name}'s description says what it is, then sends a dispatcher to logbook:dispatch`);
+    assert.ok(opening.length + clause.trimEnd().length <= 160, `${name}: the clause survives a 160-character cut`);
+    assert.equal(description.split(clause).length, 2, `${name}: the clause is said once`);
     // No file path for the reader to find: a machine holds a copy per plugin version.
     assert.doesNotMatch(description, /run-session\.md|_shared/, `${name}: the description names the skill, never a file`);
-    // What the skill is follows at once, said once.
-    assert.match(description.slice(clause.length), name === "build" ? /^Implements one logbook item/ : /^Reviews a logbook item's pull request with fresh eyes/);
     assert.doesNotMatch(description, /: | #/, `${name}: the description stays a plain scalar`);
     assert.ok(description.length <= 1024, `${name}: ${description.length} characters`);
   }
@@ -545,7 +549,7 @@ test("logbook:dispatch exists, says when to run it, and resolves the shared rule
   assert.match(description, /^Run this before you hand a logbook log to a builder or reviewer subagent yourself, in any skill or in none/);
   assert.match(description, /it joins the log's run as lead/);
   assert.match(description, /gives each builder a session id of its own/);
-  assert.match(description, /logbook:loop already does this for its batch; inside the loop do not run it\.$/);
+  assert.match(description, /Not for a log you claimed and build yourself, even when you start its reviewer\. logbook:loop already does this for its batch; inside the loop do not run it\.$/);
   assert.doesNotMatch(description, /: | #/);
   assert.ok(description.length <= 1024);
   // The shared file, relative to the skill's own directory: the path it names is a real file ...

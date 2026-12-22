@@ -1,6 +1,6 @@
 ---
 name: review
-description: Dispatching it to a subagent yourself? Run logbook:dispatch first. Reviews a logbook item's pull request with fresh eyes — reads the item's spec, checks the diff against the acceptance criteria and the repo's own gates, and posts one structured PR comment carrying a READY FOR HUMAN REVIEW or CHANGES REQUESTED verdict. Use when logbook:loop dispatches a review round, or when the user asks for a fresh-eyes review of the PR for LOG-NNN.
+description: Reviews a logbook item's pull request with fresh eyes. Dispatching it to a subagent yourself? Run logbook:dispatch first. It reads the item's spec, checks the diff against the acceptance criteria and the repo's own gates, and posts one structured PR comment carrying a READY FOR HUMAN REVIEW or CHANGES REQUESTED verdict. Use when logbook:loop dispatches a review round, or when the user asks for a fresh-eyes review of the PR for LOG-NNN.
 ---
 
 # Fresh-eyes review of a logbook PR

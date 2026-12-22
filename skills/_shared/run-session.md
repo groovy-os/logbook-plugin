@@ -163,3 +163,9 @@ and hyphens).
 **A reviewer you dispatch gets no session id and joins no run.** It writes nothing to the
 log: you report its verdict. You still join the run of the log it reviews as lead first (or
 are on it already as its builder), so the review shows on a run your session is on.
+How to report the verdict (the step, each criterion, the state) is laid out once, in
+`logbook:loop`'s "Reporting the review into the run"; follow it from the block the reviewer
+returns, with your role on the call. When you made no join call (no `role` in the schema, no
+session id, or a join that did not land), leave the verdict report out as well, and say so
+once in your report to the person: the verdict is still in the reviewer's pull request
+comment.
