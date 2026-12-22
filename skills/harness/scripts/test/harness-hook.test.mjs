@@ -12,7 +12,7 @@ const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load
 
 test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs the loader", () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
-  assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "PostToolUse"]);
+  assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse"]);
   const groups = hooks.hooks.SessionStart;
   assert.equal(groups.length, 1);
 
@@ -47,5 +47,21 @@ test("hooks/hooks.json: a claim is noticed on Logbook's claim tools and on the l
     assert.equal(hook.type, "command");
     assert.ok(Number.isInteger(hook.timeout) && hook.timeout <= 10);
     assert.ok(existsSync(join(ROOT, hook.command.match(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"/)[1])));
+  }
+});
+
+test("hooks/hooks.json: before a change, only the tools that write a file, git in a shell, and prompts an agent schedules start the gate", () => {
+  const { hooks } = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
+  const [tools, shell] = hooks.PreToolUse;
+  assert.equal(hooks.PreToolUse.length, 2);
+  assert.deepEqual(tools.matcher.split("|").sort(), ["CronCreate", "Edit", "MultiEdit", "NotebookEdit", "ScheduleWakeup", "Write"]);
+  assert.equal(shell.matcher, "Bash");
+  assert.equal(shell.hooks[0].if, "Bash(git *)");
+  for (const [group, word] of [[tools, "before"], [shell, "before"], [hooks.UserPromptSubmit[0], "said"]]) {
+    const [hook] = group.hooks;
+    assert.ok(hook.command.endsWith(`/session-hook.mjs" ${word}`), hook.command);
+    assert.ok(hook.timeout <= 10);
+    // A hook that fails lets the change through, in every version.
+    assert.equal(hook.onFailure, undefined);
   }
 });
