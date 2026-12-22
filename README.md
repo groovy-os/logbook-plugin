@@ -310,6 +310,19 @@ A custom stage loads with every default stage it is attached to. `logbook:build`
 `logbook:review` cite the rules they applied or found broken by number in the pull
 request.
 
+**The harness learns from the work.** When their stage has rules, `logbook:build`,
+`logbook:review` and `/logbook:ux` tell Logbook which rules they followed and which were
+broken, so the board can see which ones pull their weight. When review sends back the same
+kind of failure twice, it proposes a new rule, or a change to the rule that should have
+stopped it, citing both. A rule that contradicts another, or the code, or can no longer
+apply is proposed for an edit or retirement. A proposal changes nothing until a person
+approves it; no skill approves one. Review tags each blocking finding with its kind
+(`[kind: edited-migration]`) when the server can take a proposal, and `skills/harness/scripts/harness-learn.mjs` finds the
+repeats in this pull request's reviews and the repo's last 30. It reads them with `gh` and
+counts only reviews by people who can write to the repo. All of it needs a Logbook server
+with the harness usage and proposal tools; without them, or without a harness, the skills
+work exactly as before.
+
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
 Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
 own Claude Code config (local or user scope), which the script reads itself and never
