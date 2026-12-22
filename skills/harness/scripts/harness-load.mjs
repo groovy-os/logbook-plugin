@@ -60,8 +60,8 @@ import {
   resolveServer,
 } from "./harness-rules.mjs";
 import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
-import { parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
-import { forgetOld, loadSession } from "../../_shared/scripts/session-store.mjs";
+import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
+import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
 const debug = process.env.LOGBOOK_HARNESS_DEBUG === "1";
 const say = (msg) => {
@@ -114,14 +114,31 @@ function hookInput() {
   };
 }
 
-/** The card for this session, or "": not a session's start, or it failed. */
-async function card(waitForInput, board) {
+/** The core as Logbook has it, before anything is cut off it; "" when the board has none, null when it couldn't be read. */
+function coreText(response, cache) {
+  if (response.status === 200) return response.body;
+  if (cache) return cache.markdown;
+  return response.status === 304 ? "" : null;
+}
+
+/**
+ * The card for this session, or "": not a session's start, or it failed. The
+ * gates the core asks for (session-rules.mjs) are remembered here, where the
+ * core is at hand: `core` is its text, "" for a board with none, and null when
+ * it couldn't be read, which changes nothing.
+ */
+async function card(waitForInput, board, core) {
   try {
     const input = await waitForInput();
     if (!input) return "";
     const session = sessionId({ env: process.env, input });
     forgetOld();
-    return startCard({ board, session, logs: loadSession(session).logs, started: startedFor(process.env) });
+    let state = loadSession(session);
+    const on = core === null ? state.gates : gatesIn(core);
+    if (session && core !== null && (on.join() !== state.gates.join() || (on.length && state.board !== board))) {
+      if (remember(session, [{ kind: "gate", board, on }])) state = loadSession(session);
+    }
+    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted });
   } catch (err) {
     say(`no card (${(err && err.name) || "error"})`);
     return "";
@@ -169,7 +186,7 @@ async function main(argv) {
   // The core first and at once: the card can fail, or wait, without it.
   if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
   else say("no harness to print");
-  const more = waitForInput ? await card(waitForInput, where.board) : "";
+  const more = waitForInput ? await card(waitForInput, where.board, coreText(response, cache)) : "";
   if (more) process.stdout.write(out.print ? `\n${more}` : more);
 }
 

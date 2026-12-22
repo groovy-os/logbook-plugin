@@ -371,8 +371,37 @@ log's run. So the same SessionStart hook ends with a card, at startup, on resume
 A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
 `logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,
 the role and the time in `~/.logbook/sessions/`, and nothing else: no prompt, no title, no
-file. The card asks; it blocks nothing. It is printed only where the loader finds a board and
-a key, and if it fails the core still loads.
+file. The card asks; only the switch below makes it more than that. It is printed only where
+the loader finds a board and a key, and if it fails the core still loads.
+
+### Log first: no code changes until there is a log
+
+Off unless the board asks for it. To switch it on, put this line in one of the board's
+**always-on** rules, on its own:
+
+```
+Gate: log-first
+```
+
+It takes effect at each session's next start (or resume, `/clear` or compaction), and retiring
+the rule, or taking the line out, switches it off the same way. While it is on, and the session
+has no open log:
+
+- **Refused:** a file edit inside a git repository, and a shell command that makes a
+  `git commit`. The agent is told to find or draft a log, get the person's yes, file it and
+  claim it.
+- **Never refused:** reading, every other command, and files outside a repository. Claude
+  Code's own folder (plans, memory) counts as outside, and so does a repository that is your
+  home folder.
+- **The person's way round:** start a line of a message with `no log needed`. That holds for
+  the session. Only typed words count: not a paste, not another agent's message, not a prompt
+  an agent scheduled.
+- **When every log the session claimed is closed**, the next change needs a new one. Logbook is
+  asked after a prompt, at most every three minutes, by a process nobody waits for.
+- A terminal started for a log (`LOGBOOK_ITEM`) already has one.
+
+It catches an agent that forgot. It is not a security boundary: a file changed by a shell
+command is only caught at the commit. Whatever it can't tell, it lets through.
 
 ---
 
@@ -434,7 +463,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
-| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when. Removed 30 days after its last entry | the session hooks |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store

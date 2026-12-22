@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { remember } from "../../../_shared/scripts/session-store.mjs";
+import { loadSession, remember } from "../../../_shared/scripts/session-store.mjs";
 
 const LOADER = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-load.mjs");
 const KEY = "lgbk_test_key";
@@ -653,4 +653,33 @@ test("a terminal started for a log says so, under Flight Deck's own id", async (
   const r = await start(sb, starting("startup"), { ...mcpEnv(), LOGBOOK_ITEM: "LOG-12", LOGBOOK_SESSION_ID: "fd-1" });
   assert.match(r.stdout, /Started for:\*\* LOG-12/);
   assert.ok(r.stdout.includes('session: "fd-1"') && !r.stdout.includes(SESSION));
+});
+
+test("the board's switch is remembered at the start, followed when it changes, and kept when the core can't be read", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  const gated = `${CORE}\n## Log before building\n\n*rule #9 · v1 · tier: judgement*\n\nNo code without a log.\n\nGate: log-first\n`;
+  const gates = () => loadSession(SESSION, sb.home).gates;
+  handler = serve(200, CORE);
+  await start(sb, starting("startup"), mcpEnv());
+  assert.deepEqual(gates(), []);
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")), "a board without the switch leaves no file");
+  handler = serve(200, gated);
+  assert.match((await start(sb, starting("startup"), mcpEnv())).stdout, /\*\*Log first:\*\*/);
+  assert.deepEqual(gates(), ["log-first"]);
+  handler = serve(503);
+  await start(sb, starting("compact"), mcpEnv());
+  assert.deepEqual(gates(), ["log-first"]);
+  handler = serve(200, CORE);
+  assert.ok(!(await start(sb, starting("resume"), mcpEnv())).stdout.includes("Log first"));
+  assert.deepEqual(gates(), []);
+});
+
+test("a core cut to its budget still has its switch", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, `# Harness core: X\n\n## Long\n\n*rule #1 · v1 · tier: judgement*\n\n${"words ".repeat(2_000)}\n\nGate: log-first\n`);
+  const r = await start(sb, starting("startup"), mcpEnv());
+  assert.ok(!r.stdout.includes("Gate: log-first"));
+  assert.match(r.stdout, /\*\*Log first:\*\*/);
 });

@@ -1,5 +1,5 @@
 {
-  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. Prints nothing where no Logbook board or key is found.",
+  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. On a board whose always-on rules ask for it, refuses changes to code while the session has no open log. Prints nothing where no Logbook board or key is found.",
   "hooks": {
     "SessionStart": [
       {
@@ -9,6 +9,40 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs\" core",
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" said",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|ScheduleWakeup|CronCreate",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" before",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" before",
+            "timeout": 10
           }
         ]
       }

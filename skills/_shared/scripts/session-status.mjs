@@ -1,0 +1,61 @@
+// Which of a session's logs are closed: one question to Logbook for each board,
+// with the person's own key, sent only to the person's own Logbook server (the
+// rules in skills/harness/scripts/harness-io.mjs). It reads and changes nothing.
+
+import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
+import { resolveServer } from "../../harness/scripts/harness-rules.mjs";
+
+/** For one board's question. Nobody waits for it. */
+const TIMEOUT_MS = 8_000;
+/** The most logs one question names (pull_items takes 50). */
+const REFS_MAX = 40;
+
+/** The JSON-RPC answer in a reply, sent as JSON or as an event stream; null when there is none. */
+export function rpcResult(text) {
+  const parts = /^\s*\{/.test(text) ? [text] : text.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5));
+  for (const p of parts) {
+    try {
+      const v = JSON.parse(p);
+      if (v && typeof v === "object" && v.result) return v.result;
+    } catch {}
+  }
+  return null;
+}
+
+/** pull_items' reply as [[ref, closed]]: a log done, or archived, is closed. */
+export function closedIn(result) {
+  for (const block of Array.isArray(result?.content) ? result.content : []) {
+    try {
+      const v = JSON.parse(block.text);
+      if (Array.isArray(v.items)) return v.items.filter((i) => typeof i.ref === "string" && typeof i.status === "string").map((i) => [i.ref, i.status === "done" || i.archived === true]);
+    } catch {}
+  }
+  return [];
+}
+
+/**
+ * `logs` ([{ ref, on }], `on` the board) as a map of `board/ref` to whether it
+ * is closed. One Logbook didn't answer for is left out.
+ */
+export async function statuses(logs, dir) {
+  const known = new Map();
+  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
+  if (server.skip) return known;
+  await Promise.all(
+    [...new Set(logs.map((l) => l.on).filter(Boolean))].map(async (board) => {
+      const refs = [...new Set(logs.filter((l) => l.on === board).map((l) => l.ref))].slice(-REFS_MAX);
+      try {
+        const res = await fetch(new URL("/api/mcp", server.origin), {
+          method: "POST",
+          headers: { Authorization: `Bearer ${server.key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pull_items", arguments: { queries: refs, board, notes_limit: 1 } } }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+          redirect: "error", // never carry the key anywhere else
+        });
+        if (res.status !== 200) return void (await res.body?.cancel());
+        for (const [ref, closed] of closedIn(rpcResult(await res.text()))) if (refs.includes(ref)) known.set(`${board}/${ref}`, closed);
+      } catch {}
+    }),
+  );
+  return known;
+}

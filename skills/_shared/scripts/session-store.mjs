@@ -7,9 +7,9 @@
 // nothing. session-rules.mjs says what an event is and reads them back.
 
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { KEEP_DAYS, eventLine, readEvents } from "./session-rules.mjs";
 
 /** Past this a session's file is left as it is: nothing real gets near it. */
@@ -59,5 +59,34 @@ export function forgetOld({ home = homedir(), now = new Date() } = {}) {
     try {
       if (now.getTime() - statSync(join(dir, n)).mtimeMs > KEEP_DAYS * 86_400_000) rmSync(join(dir, n), { force: true });
     } catch {}
+  }
+}
+
+/** A path as it really is, whether or not the last parts of it exist yet. */
+function realPath(path) {
+  const rest = [];
+  for (let at = path; ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      if (dirname(at) === at) return path;
+      rest.unshift(basename(at));
+    }
+  }
+}
+
+/**
+ * The git repository a file is in, or null. A file in Claude Code's own folder
+ * (plans, memory) or in ~/.logbook is in none, and neither is one whose only
+ * repository is the home folder itself, which some people keep their settings in.
+ */
+export function repoOf(path, { cwd = process.cwd(), home = homedir(), configDir = process.env.CLAUDE_CONFIG_DIR || join(home, ".claude") } = {}) {
+  const file = realPath(resolve(cwd, path));
+  for (const own of [configDir, join(home, ".logbook")]) if (file.startsWith(realPath(own) + sep)) return null;
+  const homeAt = realPath(home);
+  for (let at = dirname(file); ; at = dirname(at)) {
+    if (at === homeAt) return null;
+    if (existsSync(join(at, ".git"))) return at;
+    if (dirname(at) === at) return null;
   }
 }

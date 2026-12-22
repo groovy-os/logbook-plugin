@@ -321,6 +321,9 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
   loads `design`; `ideate`, `add` and `plan` load `plan`. A default stage's file already
   holds any custom stage attached to it, so there is no stage list to read.
 
+- **The session's card, after the core.** The same hook ends with the board, the session id,
+  the logs this session has claimed and one next step. A run by hand never prints it.
+
 ```bash
 LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-load.mjs core | plan | build | design | review | <custom stage key>
 ```
@@ -367,6 +370,24 @@ exits `0`:
 The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
 `scripts/harness-load.mjs`, with the key, the board and the fetch in
 `scripts/harness-io.mjs` (shared with the export).
+
+## Log first: a rule that is also a switch
+
+A board can have its sessions refuse code changes until they have claimed a log. The switch
+is one line of its own in an **always-on rule** (`core: true`, kind `rule`):
+
+```
+Gate: log-first
+```
+
+A doc or a stage's rule with that line switches nothing on, and neither does a sentence that
+mentions it. The rule's other words are what every agent reads, so they must also say when an
+agent may file a log itself; otherwise it is told to get one and not how. The README's **Log
+first** section says what is refused, what never is, and how a person waves a session through.
+
+Whether to switch it on is the team's decision: propose the rule with
+`propose_harness_change` and let a person approve it. Never add the line to a rule on your
+own, and never take it out to get past a refusal.
 
 ## What this skill never does
 
