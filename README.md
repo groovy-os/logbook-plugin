@@ -81,6 +81,16 @@ session they type into, reports its own (on a server without roles it is then an
 participant of the run). A reviewer that another agent dispatched, the loop's included,
 still writes nothing.
 
+**Whoever dispatches joins as lead.** On a server whose `report_run` takes `role`, an agent
+that hands a log to a builder or a reviewer subagent first joins that log's run as `lead`
+with its own session id, in `logbook:loop`, in any other skill, or in none (an orchestrator
+that starts builders by hand). It tells each builder a session id of its own, made from its
+own id and the log's ref. That way one session's panel shows every log the session drives,
+each with its run, and not only the logs it claimed itself. A lead that only joined holds
+nothing: it is not counted as working on the log, so no teammate's queue waits for it. An
+agent that claimed the log and builds it is already on its run and sends no role. The rule
+is in `skills/_shared/run-session.md`.
+
 **Roles.** On a server whose `report_run` takes `role`, `worktree` and `scope`, several
 agents can work on one log, each in its own worktree: `/logbook:loop` joins each log's run as
 `lead` right after it claims its batch (only when it has a session id of its own), so one session is tied to every log it drives; each

@@ -93,3 +93,48 @@ reviewer or an observer holds nothing: a teammate's queue does not wait for them
 
 In a reply's `others_on_run` block, each participant's `reported` entry carries its `role`,
 `worktree` and `scope`, each only when that agent set it.
+
+## Dispatching a builder or a reviewer (in any skill, or in none)
+
+This holds for every agent that hands a log to a subagent to build or to review, whichever
+skill it is in, and when it is in none: an orchestrator that starts builders by hand follows
+it exactly as `logbook:loop` does. The loop's own section applies this rule to a batch; this
+is the rule.
+
+**Join the log's run as lead before you hand the log over.** Only when `report_run`'s schema
+has `role` and you have a session id. For each log you are about to hand over, send
+`report_run(ref, session, role: "lead")`, with `client` and `machine` when the schema has
+them. Your `session` is your own id, from "Which session id" above. The call joins the run
+without claiming the log, so the log's assignees and status do not change. It ties your
+session to every log you drive: a person looking at your session then sees each of those
+logs and its run, and not only the logs you claimed yourself. Without it, the work your
+subagents do is recorded on runs your session is not on, and never shows beside it.
+
+- **A log nobody has claimed yet has no run to join.** The call is then refused with
+  `no_open_run` and writes nothing. Never claim the log just to join it: the builder's claim
+  opens the run. Send the same call once more as soon as the builder has claimed (at the
+  latest when it hands its result back). A join that fails never holds the dispatch.
+- **Keep the role on every later report you send on that log**, so a report that did not
+  land is covered by the next one. Sending the same role again changes nothing.
+- **A lead that only joined holds nothing.** It is not counted as working on the log, so no
+  teammate's queue waits for it, and a builder that reads `others_on_run` does not stop for
+  it.
+- **If you claimed the log and build it yourself, you are not its lead.** You are on its run
+  already, as the agent that builds it. Send no role when you start a helper or a reviewer:
+  a `lead` sent from your session id would mark you as an agent that builds nothing.
+- **When the schema has no `role`, or you have no session id:** send no role, hand no
+  subagent an id, and mention roles nowhere. The dispatch is then exactly as it was before
+  roles existed.
+
+**Tell a builder its own session id.** Only when you have a session id yourself, of at most
+200 characters, and the schemas of `pull_item` and `report_run` take `session`. A subagent
+must never be left to find an id: it could report as you, and be recorded as the lead's
+participant. Give each builder `<your session id>:<the first ref it builds>` (`…:LOG-42`),
+kept within 200 characters by cutting your own id's part, never the ref. Put it in the
+builder's dispatch and say there: pass it as `session` on the claim and on every report, and
+that you, its orchestrator, are on the log's run and build nothing. Two builders never share
+an id, and none uses yours.
+
+**A reviewer you dispatch gets no session id and joins no run.** It writes nothing to the
+log: you report its verdict. You still join the run of the log it reviews as lead first (or
+are on it already as its builder), so the review shows on a run your session is on.

@@ -208,7 +208,7 @@ You are the one worker permitted to write to logbook, and only for the item(s) y
 
 ## Handoff
 
-When the build is up and the PR is open, the next stage is review (`logbook:review`, dispatched as a **fresh subagent that did not write this code**). If you're running standalone (not under `logbook:loop`), dispatch that reviewer yourself, handing it the ref(s), the PR number and the round number — do not review your own diff. If you're blocked, `status=stuck` + `add_note` explaining what's blocking; notes notify assignees and are the handoff channel.
+When the build is up and the PR is open, the next stage is review (`logbook:review`, dispatched as a **fresh subagent that did not write this code**). If you're running standalone (not under `logbook:loop`), dispatch that reviewer yourself, handing it the ref(s), the PR number and the round number — do not review your own diff. You claimed the log and build it, so you are on its run already and join it in no other part: `../_shared/run-session.md` ("Dispatching a builder or a reviewer") says what anyone who hands a log to a subagent does, and that a builder dispatching its own reviewer or helper changes nothing about how it reports. If you're blocked, `status=stuck` + `add_note` explaining what's blocking; notes notify assignees and are the handoff channel.
 
 → report_run: blocked means `state: "waiting_on_person"`, with a step `note` saying what blocks you.
 
