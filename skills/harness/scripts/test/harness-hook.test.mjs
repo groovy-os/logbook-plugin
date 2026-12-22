@@ -12,7 +12,7 @@ const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load
 
 test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs the loader", () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
-  assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse"]);
+  assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]);
   const groups = hooks.hooks.SessionStart;
   assert.equal(groups.length, 1);
 
@@ -36,14 +36,13 @@ test("hooks/hooks.json: a claim is noticed on Logbook's claim tools and on the l
   const [tools, shell] = hooks.PostToolUse;
   assert.equal(hooks.PostToolUse.length, 2);
   const re = new RegExp(tools.matcher);
-  for (const name of ["mcp__logbook__pull_item", "mcp__logbook__pull_items", "mcp__logbook__report_run", "mcp__plugin_x_logbook__pull_item", "mcp__claude_ai_Logbook__pull_item"])
+  for (const name of ["mcp__logbook__pull_item", "mcp__logbook__pull_items", "mcp__logbook__report_run", "mcp__logbook__report_harness_usage", "mcp__logbook__propose_harness_change", "mcp__plugin_x_logbook__pull_item", "mcp__claude_ai_Logbook__pull_item"])
     assert.ok(re.test(name), name);
   for (const name of ["mcp__logbook__get_item", "mcp__logbook__pull_item_x", "mcp__github__pull_item", "Edit", "Bash"]) assert.ok(!re.test(name), name);
   // Every other shell command starts no process of ours.
   assert.equal(shell.matcher, "Bash");
-  assert.equal(shell.hooks[0].if, "Bash(logbook *)");
-  for (const group of [tools, shell]) {
-    const [hook] = group.hooks;
+  assert.deepEqual(shell.hooks.map((h) => h.if), ["Bash(logbook *)", "Bash(gh pr *)"]);
+  for (const hook of [...tools.hooks, ...shell.hooks]) {
     assert.equal(hook.type, "command");
     assert.ok(Number.isInteger(hook.timeout) && hook.timeout <= 10);
     assert.ok(existsSync(join(ROOT, hook.command.match(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"/)[1])));
@@ -57,7 +56,7 @@ test("hooks/hooks.json: before a change, only the tools that write a file, git i
   assert.deepEqual(tools.matcher.split("|").sort(), ["CronCreate", "Edit", "MultiEdit", "NotebookEdit", "ScheduleWakeup", "Write"]);
   assert.equal(shell.matcher, "Bash");
   assert.equal(shell.hooks[0].if, "Bash(git *)");
-  for (const [group, word] of [[tools, "before"], [shell, "before"], [hooks.UserPromptSubmit[0], "said"]]) {
+  for (const [group, word] of [[tools, "before"], [shell, "before"], [hooks.UserPromptSubmit[0], "said"], [hooks.Stop[0], "stopping"]]) {
     const [hook] = group.hooks;
     assert.ok(hook.command.endsWith(`/session-hook.mjs" ${word}`), hook.command);
     assert.ok(hook.timeout <= 10);

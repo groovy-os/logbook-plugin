@@ -9,7 +9,8 @@
 // this is, which id to claim with, which logs it has, and what to do first.
 //
 // On a board that asks for it, a third stops a session that has no log from
-// changing code (**The gate**, below).
+// changing code (**The gate**, below), and a fourth asks once, when its pull
+// request is open, what the work showed (**The closing check**).
 //
 // What is remembered is a list of small events, one JSON object a line, in the
 // session's own file (session-store.mjs). An event holds a kind, a log's ref, a
@@ -153,7 +154,7 @@ function claimsInShell(input) {
 export const eventLine = (event, at) => `${JSON.stringify({ v: 1, ...event, at })}\n`;
 
 /** The gates this version knows, as an always-on rule names them. */
-export const GATES = ["log-first"];
+export const GATES = ["log-first", "closing-check"];
 
 const keyOf = (board, ref) => `${board ?? ""}/${ref}`;
 
@@ -165,12 +166,19 @@ const keyOf = (board, ref) => `${board ?? ""}/${ref}`;
  *   lifted     the person said no log is needed
  *   checkedAt  when Logbook was last asked which logs are closed (ms), or 0
  *   isClosed   (ref, board) → whether that log was last seen closed
+ *   prs        [{ ref, board, map, rulesTold, asked }]: the logs a pull request
+ *              was opened for; whether its repository keeps a map; whether the
+ *              rules it used were reported; whether the closing check has asked
+ *   proposed   a change to the harness was proposed
  * Lines that can't be read are skipped.
  */
 export function readEvents(text) {
   const logs = new Map();
   const closed = new Set();
-  const state = { logs: [], board: null, gates: [], lifted: false, checkedAt: 0 };
+  const prs = new Map();
+  const told = new Set();
+  const asked = new Set();
+  const state = { logs: [], board: null, gates: [], lifted: false, checkedAt: 0, proposed: false };
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
@@ -189,10 +197,25 @@ export function readEvents(text) {
       state.lifted = true;
     } else if (e.kind === "checked") {
       state.checkedAt = Date.parse(e.at) || 0;
+    } else if (e.kind === "pr" && isRef(e.ref)) {
+      const key = keyOf(board, e.ref);
+      // Opened, then reported: what was seen as it was opened stands.
+      if (!prs.has(key)) prs.set(key, { ref: e.ref, board, map: e.map === true });
+    } else if (e.kind === "rules" && isRef(e.ref)) {
+      told.add(keyOf(board, e.ref));
+    } else if (e.kind === "asked" && isRef(e.ref)) {
+      asked.add(keyOf(board, e.ref));
+    } else if (e.kind === "proposed") {
+      state.proposed = true;
     }
   }
   const isClosed = (ref, board) => closed.has(keyOf(board ?? null, ref));
-  return { ...state, logs: [...logs.values()].map((l) => ({ ...l, closed: isClosed(l.ref, l.board) })), isClosed };
+  return {
+    ...state,
+    logs: [...logs.values()].map((l) => ({ ...l, closed: isClosed(l.ref, l.board) })),
+    isClosed,
+    prs: [...prs].map(([key, p]) => ({ ...p, rulesTold: told.has(key), asked: asked.has(key) })),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -342,19 +365,25 @@ export function simpleCommands(command) {
   return out;
 }
 
+/** A simple command from the program it runs on: no `A=b`, `env`, `nice -n 5`… before it. */
+function program(words) {
+  let i = 0;
+  for (;;) {
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+    const takes = Object.hasOwn(WRAPPERS, words[i] ?? "") ? WRAPPERS[words[i]] : null;
+    if (!takes) return words.slice(i);
+    for (i++; i < words.length && words[i].startsWith("-"); i++) if (takes.includes(words[i])) i++;
+  }
+}
+
 /** Whether a shell command makes a git commit. */
 export function commits(command) {
   if (!/\bcommit\b/.test(String(command ?? ""))) return false;
-  return simpleCommands(command).some((words) => {
-    let i = 0;
-    for (;;) {
-      while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
-      const takes = Object.hasOwn(WRAPPERS, words[i] ?? "") ? WRAPPERS[words[i]] : null;
-      if (!takes) break;
-      for (i++; i < words.length && words[i].startsWith("-"); i++) if (takes.includes(words[i])) i++;
-    }
-    if (!/(^|\/)git$/.test(words[i] ?? "")) return false;
-    for (i++; i < words.length && words[i].startsWith("-"); i++) if (GIT_VALUE.has(words[i])) i++;
+  return simpleCommands(command).some((all) => {
+    const words = program(all);
+    if (!/(^|\/)git$/.test(words[0] ?? "")) return false;
+    let i = 1;
+    for (; i < words.length && words[i].startsWith("-"); i++) if (GIT_VALUE.has(words[i])) i++;
     return words[i] === "commit" && !words.slice(i + 1).some((w) => w === "--dry-run" || w === "--help" || w === "-h");
   });
 }
@@ -399,6 +428,109 @@ export function refusal({ change, board, session, logs = [], subagent = false })
     ? "Stop, and tell whoever started you that the log has to be claimed first; don't claim one they didn't give you."
     : `Find the log that covers this work, or draft one, show it to the person and file it when they say yes (\`logbook:add\`). Then claim it, ${claimCall("LOG-…", board, session)}, and make the change again. If you did claim one before, claim it again: it changes nothing.`;
   return `${what}: ${why}, and the board \`${board}\` works log first. ${next} Don't make the change another way. If the person wants it with no log, they can say so by starting a line of a message with: no log needed`;
+}
+
+// ---------------------------------------------------------------------------
+// The closing check: once a pull request is open, what did the work show?
+//
+// Off unless an always-on rule has the line `Gate: closing-check`. A harness,
+// a map and a list of weaknesses stay true only when an agent that finished
+// some work says what it found. logbook:build asks for part of that; a session
+// that works without it was never asked. Asked once for each log, at the first
+// stop after its pull request was opened, and never of a session that is
+// already going on because it was asked.
+
+const numberOf = (ref) => /[0-9]{1,7}$/.exec(String(ref ?? "").trim())?.[0] ?? null;
+
+/** The session's log a ref names (`LOG-12`, `12` or 12), or null. */
+function logNamed(state, started, ref, board) {
+  const n = numberOf(ref);
+  return (n && sessionLogs(state, started).find((l) => numberOf(l.ref) === n && (!board || !l.board || l.board === board))) || null;
+}
+
+/** Where a shell command's `gh pr create` runs, as far as its own `cd` says, and whether there is one. */
+function prCreate(command) {
+  if (!/\bpr\b/.test(String(command ?? ""))) return null;
+  let dir = null;
+  for (const all of simpleCommands(command)) {
+    const words = program(all);
+    if (words[0] === "cd" && words[1]) dir = words[1];
+    if (/(^|\/)gh$/.test(words[0] ?? "") && words.slice(1).filter((w) => !w.startsWith("-")).slice(0, 2).join(" ") === "pr create") return { dir };
+  }
+  return null;
+}
+
+/**
+ * What a finished tool call says about work that is ending: events to
+ * remember, `[]` for every other call. `dir` is where to look for the map, on a
+ * `pr`; session-hook.mjs looks there and leaves it out of what is kept.
+ *   `gh pr create` that answered with a pull request   { kind: "pr", ref, dir }
+ *   report_run with a `pr`                             the same
+ *   report_harness_usage for a log                     { kind: "rules", ref }
+ *   propose_harness_change                             { kind: "proposed" }
+ */
+export function endingsIn(input, state, started = []) {
+  if (!isObject(input) || input.hook_event_name !== "PostToolUse" || !isObject(input.tool_input)) return [];
+  const asked = input.tool_input;
+  const event = (kind, log, more = {}) => ({ kind, ref: log.ref, ...(log.board ? { board: log.board } : {}), ...more });
+  if (input.tool_name === "Bash") {
+    const made = prCreate(asked.command);
+    const out = isObject(input.tool_response) && typeof input.tool_response.stdout === "string" ? input.tool_response.stdout : "";
+    if (!made || !/https:\/\/\S+\/pull\/[0-9]+/.test(out)) return [];
+    // The log its title, branch or words name, else the one claimed last.
+    const logs = sessionLogs(state, started);
+    const named = logs.filter((l) => new RegExp(`\\b${l.ref}\\b`, "i").test(asked.command));
+    const log = (named.length ? named : logs).at(-1);
+    return log ? [event("pr", log, { dir: made.dir })] : [];
+  }
+  const tool = logbookTool(input.tool_name);
+  if (tool !== "report_run" && tool !== "report_harness_usage" && tool !== "propose_harness_change") return [];
+  const texts = replyTexts(input.tool_response);
+  const reply = texts.map(parseObject).find(Boolean);
+  if (!reply || reply.error) return [];
+  const board = slug(asked.board) ?? replyBoard(texts);
+  if (tool === "propose_harness_change") return isObject(reply.proposal) ? [{ kind: "proposed" }] : [];
+  if (tool === "report_harness_usage") {
+    const log = isObject(reply.recorded) ? logNamed(state, started, asked.ref, board) : null;
+    return log ? [event("rules", log)] : [];
+  }
+  if (typeof asked.pr !== "string" || !asked.pr || !isObject(reply.run) || WATCHING.has(asked.role)) return [];
+  const log = logNamed(state, started, reply.ref, board);
+  return log ? [event("pr", log, { dir: typeof asked.worktree === "string" ? asked.worktree : null })] : [];
+}
+
+/** The logs to ask about at this stop: [] almost always. */
+export function toAsk(input, state) {
+  if (!isObject(input) || input.hook_event_name !== "Stop" || input.stop_hook_active || !state.gates.includes("closing-check")) return [];
+  return state.prs.filter((p) => !p.asked);
+}
+
+/** What the agent is asked, for the logs toAsk named. */
+export function closingQuestions({ prs, board, session, proposed = false }) {
+  const refs = nameLogs(prs, board);
+  const untold = prs.filter((p) => !p.rulesTold);
+  const asks = [];
+  if (untold.length) {
+    asks.push(
+      `**Rules used.** Which of the board's harness rules did ${nameLogs(untold, board)} follow, and which did it break? Send their numbers with \`report_harness_usage\`${session ? " (with the session id from the session card)" : ""}. Only rules that shaped the work; if none did, send nothing.`,
+    );
+  }
+  if (!proposed) {
+    asks.push(
+      "**Rules to change.** Did the work show a rule that is missing, wrong or dead? Propose it with `propose_harness_change`, with two pieces of evidence. A person decides: never change the harness yourself.",
+    );
+  }
+  if (prs.some((p) => p.map)) {
+    asks.push("**The map.** This repository keeps an architecture map in `.logbook/map`. If the work added, moved or removed something on it (a screen, a route, a job, a table, an outside service), update it in the same pull request (`logbook:map`).");
+  }
+  asks.push(
+    "**Security.** Did you come across a weakness that is not on the board yet? File a log for it that names the weakness and where it is. Everyone on the board can read it: no steps for using it, and no secret's value.",
+  );
+  return (
+    `${refs} ${prs.length === 1 ? "has" : "have"} a pull request open. Before you stop, answer this once, from what the work already showed you. ` +
+    `"Nothing" is a good answer; don't go looking, and don't start new work.\n\n${asks.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\n` +
+    "Then end with a short message for the person: anything from your last one they still need (an address, a result, a question), and one line on what you reported, proposed or filed, or that there was nothing to add."
+  );
 }
 
 // ---------------------------------------------------------------------------

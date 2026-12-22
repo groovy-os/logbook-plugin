@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CARD_LOGS_MAX, CHECK_EVERY_MS, changeIn, checkDue, claimsIn, commits, eventLine, gateShut, gatesIn, logbookTool, parseHookInput, readEvents, refusal, saysNoLog, sessionId, sessionLogs, simpleCommands, startCard, startedFor } from "../session-rules.mjs";
+import { CARD_LOGS_MAX, CHECK_EVERY_MS, changeIn, checkDue, claimsIn, closingQuestions, commits, endingsIn, eventLine, gateShut, gatesIn, logbookTool, parseHookInput, readEvents, refusal, saysNoLog, sessionId, sessionLogs, simpleCommands, startCard, startedFor, toAsk } from "../session-rules.mjs";
 
 const ID = "11111111-2222-4333-8444-555555555555";
 const post = (tool_name, tool_input, tool_response, more = {}) => ({ session_id: ID, hook_event_name: "PostToolUse", tool_name, tool_input, tool_response, ...more });
@@ -280,4 +280,69 @@ test("the card on a board with the gate says so, and what the person said", () =
   assert.match(closed, /claimed here:\*\* LOG-12 \(closed\)/);
   assert.match(closed, /every log above is closed, so new work needs its own/);
   assert.ok(!startCard({ board: "acme", session: ID }).includes("Log first"));
+});
+
+// ---------------------------------------------------------------------------
+// The closing check
+
+const CHECK = { kind: "gate", board: "acme", on: ["closing-check"] };
+const opened = (command, stdout = "https://github.com/a/b/pull/7\n") => post("Bash", { command }, { stdout, stderr: "" });
+const TWO = events(CHECK, CLAIM, { kind: "claim", ref: "LOG-13", board: "acme" });
+
+test("each gate is its own switch", () => {
+  const core = (line) => `*rule #7 · v1 · tier: check*\n\n${line}\n`;
+  assert.deepEqual(gatesIn(core("Gate: log-first, closing-check")), ["log-first", "closing-check"]);
+  assert.deepEqual(gatesIn(core("Gate: closing-check")), ["closing-check"]);
+  assert.equal(gateShut(events(CHECK)), false);
+});
+
+test("a pull request is noticed when it was opened, for the log it names, else the last one claimed", () => {
+  const pr = (command, stdout, state = TWO) => endingsIn(opened(command, stdout), state);
+  assert.deepEqual(pr("gh pr create --fill"), [{ kind: "pr", ref: "LOG-13", board: "acme", dir: null }]);
+  assert.deepEqual(pr('cd /w/tree && git push && gh pr create --title "Toggle (LOG-12)" --body x'), [{ kind: "pr", ref: "LOG-12", board: "acme", dir: "/w/tree" }]);
+  assert.equal(pr("gh pr create --head claude/log-12-toggle")[0].ref, "LOG-12");
+  assert.equal(pr("gh pr create --title 'after LOG-1, for 13'")[0].ref, "LOG-13", "LOG-1 is not LOG-12 or LOG-13");
+  // Not opened, or not by this command.
+  assert.deepEqual(pr("gh pr create", "aborted: you must first push the current branch"), []);
+  for (const c of ["gh pr view 7", "gh pr list", "echo gh pr create", "gh issue create --title 'pr create'", "gh pr comment 7 --body 'gh pr create'"]) assert.deepEqual(pr(c), [], c);
+  assert.deepEqual(pr("gh pr create", undefined, events(CHECK)), [], "no log to ask about");
+  assert.equal(endingsIn(opened("gh pr create"), events(CHECK), ["LOG-9"])[0].ref, "LOG-9", "the log the terminal was started for");
+});
+
+test("what was reported and proposed is noticed too", () => {
+  const run = { ref: "LOG-12", run: { id: "r", status: "open" } };
+  assert.deepEqual(endingsIn(post("mcp__logbook__report_run", { ref: "LOG-12", pr: "https://x/pull/7", worktree: "/w/t" }, blocks(run)), TWO), [{ kind: "pr", ref: "LOG-12", board: "acme", dir: "/w/t" }]);
+  assert.deepEqual(endingsIn(post("mcp__logbook__report_run", { ref: "LOG-12" }, blocks(run)), TWO), []);
+  assert.deepEqual(endingsIn(post("mcp__logbook__report_run", { ref: "LOG-12", pr: "x", role: "reviewer" }, blocks(run)), TWO), []);
+  for (const ref of ["LOG-12", "12", 12]) assert.deepEqual(endingsIn(post("mcp__logbook__report_harness_usage", { stage: "build", ref, cited: [1] }, blocks({ recorded: { cited: [1] } })), TWO), [{ kind: "rules", ref: "LOG-12", board: "acme" }], String(ref));
+  assert.deepEqual(endingsIn(post("mcp__logbook__report_harness_usage", { stage: "build", ref: "LOG-12" }, blocks({ error: "validation_failed" })), TWO), []);
+  assert.deepEqual(endingsIn(post("mcp__logbook__propose_harness_change", { action: "add" }, blocks({ proposal: { number: 3 } })), TWO), [{ kind: "proposed" }]);
+  assert.deepEqual(endingsIn(post("mcp__logbook__get_item", { number: 12 }, blocks({ ref: "LOG-12" })), TWO), []);
+});
+
+test("asked once for each log, at the first stop, never of a session that goes on because of it, and only where it is on", () => {
+  const stop = { hook_event_name: "Stop", stop_hook_active: false };
+  const PR = { kind: "pr", ref: "LOG-12", board: "acme", map: true };
+  const refs = (input, ...e) => toAsk(input, events(...e)).map((p) => p.ref);
+  assert.deepEqual(refs(stop, CHECK, CLAIM), []);
+  assert.deepEqual(refs(stop, CHECK, CLAIM, PR), ["LOG-12"]);
+  assert.deepEqual(refs({ ...stop, stop_hook_active: true }, CHECK, CLAIM, PR), []);
+  const asked = { kind: "asked", ref: "LOG-12", board: "acme" };
+  assert.deepEqual(refs(stop, CHECK, CLAIM, PR, asked), []);
+  assert.deepEqual(refs(stop, CHECK, CLAIM, PR, asked, PR), [], "opened, then reported");
+  assert.deepEqual(refs(stop, CHECK, CLAIM, PR, asked, { ...PR, ref: "LOG-13" }), ["LOG-13"]);
+  assert.deepEqual(refs(stop, ON, CLAIM, PR), [], "log first alone asks nothing");
+  assert.deepEqual(refs({ ...stop, hook_event_name: "SubagentStop" }, CHECK, CLAIM, PR), []);
+});
+
+test("the questions: all four, without the ones already answered", () => {
+  const pr = { ref: "LOG-12", board: "acme", map: true, rulesTold: false };
+  const all = closingQuestions({ prs: [pr], board: "acme", session: ID });
+  for (const w of ["1. **Rules used.**", "2. **Rules to change.**", "3. **The map.**", "4. **Security.**", "report_harness_usage", "propose_harness_change", "A person decides", "no steps for using it", "no secret's value"]) assert.ok(all.includes(w), w);
+  assert.ok(!all.includes(ID), "the id is on the card; it goes nowhere it might be copied from");
+  const few = closingQuestions({ prs: [{ ...pr, map: false, rulesTold: true }], board: "acme", session: ID, proposed: true });
+  assert.ok(few.includes("1. **Security.**") && !/Rules used|Rules to change|The map/.test(few));
+  const both = closingQuestions({ prs: [{ ...pr, rulesTold: true }, { ...pr, ref: "LOG-13" }], board: "acme", session: ID });
+  assert.match(both, /^LOG-12, LOG-13 have a pull request open/);
+  assert.match(both, /harness rules did LOG-13 follow/);
 });
