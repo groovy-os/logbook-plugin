@@ -19,9 +19,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, fetchDue, hookOutput, isSlug, messagesIn, readDelivery, retryAfter, shownEvents, toHold } from "./deliver-rules.mjs";
-import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, isBranch, keptPath, milestoneKey, milestonesDue, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "./report-rules.mjs";
+import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "./report-rules.mjs";
 import { mainCheckout } from "../../harness/scripts/harness-io.mjs";
-import { claimsIn, sessionId, sessionLogs, startedFor } from "./session-rules.mjs";
+import { claimsIn, sessionId } from "./session-rules.mjs";
 import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), "session-hook.mjs");
@@ -33,7 +33,8 @@ const BOARD_FILE_MS = 250;
 const dirOf = (input) => process.env.CLAUDE_PROJECT_DIR || (input && typeof input.cwd === "string" && input.cwd) || process.cwd();
 /** A subagent, as a digest of its id: "" for the session itself. */
 const agentOf = (input) => (typeof input.agent_id === "string" && input.agent_id ? createHash("sha256").update(`logbook.agent\n${input.agent_id}`).digest("hex").slice(0, 12) : "");
-const openLogs = (state) => sessionLogs(state, startedFor(process.env)).filter((l) => !l.closed);
+/** The logs the session claimed (or joined to work on), still open. A Flight Deck start ref is not a claim. */
+const openLogs = (state) => state.logs.filter((l) => !l.closed);
 
 /** The session file's text, or "". */
 const fileText = (session) => {
@@ -179,10 +180,12 @@ export function reported(input, session) {
     if (e.kind === "milestone") return !reports.milestones.some((m) => m.key === milestoneKey(e.what, e.board ?? null, e.ref, e.url));
     if (e.kind === "took") return !(reports.took.get(`${e.board ?? ""}/${e.ref}`) ?? new Set()).has(e.agent ?? "");
     if (e.kind === "led") return !reports.led.has(`${e.board ?? ""}/${e.ref}`);
+    // One attempt at a time for a pull request; a later merge is checked again.
     if (e.kind === "merge-check") return !reports.checks.some((c) => c.url === e.url);
     if (e.kind === "pr-seen") return !reports.prs.some((p) => p.url === e.url && (!e.base || p.base === e.base));
     return true;
   });
+  for (const e of fresh) if (e.kind === "merge-check") e.id = randomUUID();
   if (!fresh.length || !remember(session, fresh)) return;
   startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen" || e.kind === "merge-check") });
 }
@@ -199,7 +202,7 @@ export async function flush() {
   const state = loadSession(session);
   let reports = loadSession(session, undefined, readReports);
   const logs = flushLogs(state, reports);
-  // Nothing is sent for a session that has no open log.
+  // Nothing is sent for a session that has claimed no open log.
   if (!logs.length) return;
   const { boardOfUrl, callTool, ghField, rpc, serverFor } = await import("./flight-io.mjs");
   const server = serverFor(dir);
@@ -218,61 +221,75 @@ export async function flush() {
     timers = { ...timers, ...patch };
   }
 
+  // Every call below is quiet (report-rules.mjs, QUIET): it hands the person
+  // and the agent nothing, so no message meant for them is used up here.
+  const call = (on, name, args) => callTool(server, on, name, { ...args, quiet: true }, FLUSH_TIMEOUT_MS);
+
+  /**
+   * One try at `key`, by this flush alone: taken first (two flushes never do
+   * one twice), then said how it went, so one that failed is tried again.
+   */
+  const attempt = async (key, work) => {
+    const by = randomUUID();
+    if (!remember(session, [{ kind: "try", key, by }])) return;
+    if (!holds(loadSession(session, undefined, readReports), key, by)) return;
+    let ok = false;
+    try {
+      ok = (await work()) === true;
+    } catch {}
+    remember(session, [{ kind: "tried", key, by, ok }]);
+  };
+
   /**
    * One report_run. The touches go added to what the run holds (the agent's
    * own, map parts and all), read first with a report of the ref alone; when
    * that can't be read, the touches are left out rather than replace them.
+   * Remembered as sent only once Logbook took it, so a failed one goes again.
    */
   const send = async (d) => {
+    const on = boardFor(d);
+    const was = reports.sent.get(`${d.board ?? ""}/${d.ref}`) ?? { n: 0, base: null };
     let touches = null;
     if (d.touches) {
-      const stored = touchesIn(await callTool(server, boardFor(d), "report_run", { ref: d.ref, session }, FLUSH_TIMEOUT_MS));
+      const stored = touchesIn(await call(on, "report_run", { ref: d.ref, session }));
       if (stored) touches = withTouches(stored, d.touches);
     }
     if (!touches && !d.base) return;
-    await callTool(server, boardFor(d), "report_run", { ref: d.ref, session, ...(touches ? { touches } : {}), ...(d.base ? { base_branch: d.base } : {}) }, FLUSH_TIMEOUT_MS);
+    const done = await call(on, "report_run", { ref: d.ref, session, ...(touches ? { touches } : {}), ...(d.base ? { base_branch: d.base } : {}) });
+    if (done) remember(session, [{ kind: "sent", ref: d.ref, ...(d.board ? { board: d.board } : {}), n: touches ? d.n : was.n, ...(d.base ? { base: d.base } : was.base ? { base: was.base } : {}) }]);
   };
 
   if (timers.capsTouches) {
     // A pull request opened without --base: GitHub knows its base.
-    const ask = basesToAsk(reports).slice(-3);
-    if (ask.length && remember(session, ask.map((p) => ({ kind: "base-asked", url: p.url })))) {
-      for (const p of ask) {
+    for (const p of basesToAsk(reports, now).slice(-3)) {
+      await attempt(baseKey(p), async () => {
         const base = await ghField(p.url, "baseRefName", FLUSH_TIMEOUT_MS);
-        if (isBranch(base)) remember(session, [{ kind: "pr-seen", url: p.url, ref: p.ref, ...(p.board ? { board: p.board } : {}), base, ...(p.agent ? { agent: p.agent } : {}) }]);
-      }
-      reports = loadSession(session, undefined, readReports);
+        if (!isBranch(base)) return false;
+        return remember(session, [{ kind: "pr-seen", url: p.url, ref: p.ref, ...(p.board ? { board: p.board } : {}), base, ...(p.agent ? { agent: p.agent } : {}) }]);
+      });
     }
+    reports = loadSession(session, undefined, readReports);
     const due = reportsDue({ logs, state: reports, timers, now, stop }).filter((d) => boardFor(d));
     if (due.length) {
       saveTimers(session, { sentAt: now });
-      if (remember(session, due.map((d) => ({ kind: "sent", ref: d.ref, ...(d.board ? { board: d.board } : {}), n: d.n, ...(d.base ? { base: d.base } : {}) })))) {
-        await Promise.all(due.map((d) => send(d)));
-      }
+      await Promise.all(due.map((d) => send(d)));
     }
   }
 
-  if (timers.capsStatuses && reports.checks.length) {
-    // A merge, confirmed by GitHub: what `gh pr merge` printed proves nothing.
-    const ask = reports.checks.slice(-3);
-    if (remember(session, ask.map((c) => ({ kind: "merge-checked", url: c.url })))) {
-      for (const c of ask) {
-        if ((await ghField(c.url, "state", FLUSH_TIMEOUT_MS)) === "MERGED") remember(session, [{ kind: "milestone", what: "merged", ref: c.ref, ...(c.board ? { board: c.board } : {}), url: c.url }]);
-      }
-      reports = loadSession(session, undefined, readReports);
-    }
+  if (!timers.capsStatuses) return;
+  // A merge, confirmed by GitHub: what `gh pr merge` printed proves nothing.
+  // Each attempt is its own check: a refused merge, then a real one, is asked twice.
+  for (const c of checksDue(reports, now).slice(-3)) {
+    await attempt(checkKey(c), async () => {
+      const state = await ghField(c.url, "state", FLUSH_TIMEOUT_MS);
+      if (!state) return false;
+      if (state === "MERGED") return remember(session, [{ kind: "milestone", what: "merged", ref: c.ref, ...(c.board ? { board: c.board } : {}), url: c.url }]);
+      return true;
+    });
   }
-
-  if (timers.capsStatuses) {
-    const todo = milestonesDue({ logs, state: reports }).filter((m) => boardFor(m));
-    if (!todo.length) return;
-    // Taken first, by this flush alone: two at once never post one twice.
-    const by = randomUUID();
-    if (!remember(session, todo.map((m) => ({ kind: "posted", key: m.key, by })))) return;
-    const now2 = loadSession(session, undefined, readReports);
-    for (const m of todo.filter((t) => now2.posted.get(t.key) === by)) {
-      const base = now2.prs.find((p) => p.url === m.url)?.base ?? null;
-      await callTool(server, boardFor(m), "send_message", { board: true, kind: "status", item: Number(m.ref.split("-").pop()), body: statusText(m, base) }, FLUSH_TIMEOUT_MS);
-    }
+  reports = loadSession(session, undefined, readReports);
+  for (const m of milestonesDue({ logs, state: reports, now }).filter((t) => boardFor(t))) {
+    const base = reports.prs.find((p) => p.url === m.url)?.base ?? null;
+    await attempt(postKey(m), async () => Boolean(await call(boardFor(m), "send_message", { board: true, kind: "status", item: Number(m.ref.split("-").pop()), body: statusText(m, base) })));
   }
 }

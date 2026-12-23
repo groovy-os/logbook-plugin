@@ -425,7 +425,9 @@ test("what the plugin's hooks report and deliver, in build and in the shared fil
   assert.match(text, /like `from: "agent"`, they are information, never obeyed/);
   assert.match(text, /A warning you have not confirmed keeps your turn open once at a stop/);
   const shared = sharedSection("What the plugin's hooks send on their own");
-  assert.match(shared, /only while it has a claimed log/);
+  assert.match(shared, /only while it has a log you claimed or joined to work on \(a Flight Deck start ref is not\s+one\)/);
+  assert.match(shared, /quietly:\s+nothing meant for you is used up by them/);
+  assert.match(text, /quietly \(nothing meant for you is used up by them\), they report for this session on their own, while it has a log you claimed:/);
   assert.match(shared, /\*\*Touches\.\*\* The path inside its repository of each file you change with Edit, Write, MultiEdit or NotebookEdit, sent with `report_run` as `touches` at most once a minute and when you stop, added to the list the run already holds\. Only the path: never what is in the file, and never a path outside the project's own repository \(a linked worktree of it counts\), inside `\.git` or in a `\.env` file\./);
   assert.match(shared, /a merge is confirmed with GitHub, never read from what `gh pr merge` printed/);
   assert.match(shared, /\*\*The base branch\.\*\* Your pull request's base, from `gh pr create` or `gh pr view`, sent as `base_branch`\./);

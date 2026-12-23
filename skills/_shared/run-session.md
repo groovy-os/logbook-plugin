@@ -79,8 +79,10 @@ What you cannot know, leave out.
 
 ## What the plugin's hooks send on their own
 
-Where the plugin's hooks run (Claude Code) and Logbook's tools take what they send, they
-report for your session without being asked, and only while it has a claimed log:
+Where the plugin's hooks run (Claude Code) and Logbook's tools take what they send (quietly:
+nothing meant for you is used up by them), they report for your session without being asked,
+and only while it has a log you claimed or joined to work on (a Flight Deck start ref is not
+one):
 
 - **Touches.** The path inside its repository of each file you change with Edit, Write,
   MultiEdit or NotebookEdit, sent with `report_run` as `touches` at most once a minute and

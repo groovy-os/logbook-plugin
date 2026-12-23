@@ -25,9 +25,17 @@
 //     asked the pull request's state (`gh pr view --json state`), or a
 //     `gh pr view` that shows MERGED is taken as it is.
 //
-// Nothing is sent for a session that has no open log, and nothing at all
-// until Logbook says it takes these (flight-hook.mjs `flush` reads its tool
-// list once).
+// Nothing is sent for a session that has claimed no log (a Flight Deck start
+// ref is not a claim), and nothing at all until Logbook says it takes these
+// (flight-hook.mjs `flush` reads its tool list): `base_branch`, `kind:
+// "status"`, and `quiet` on both report_run and send_message. A call nobody
+// is waiting for must hand nothing over: without `quiet`, each reply would
+// carry the person's waiting messages (marked delivered, never shown) and the
+// run's messages for the agent (marked seen, never read).
+//
+// Each question to gh and each post is tried by one flush at a time (a `try`
+// held for TRY_LEASE_MS) and, when it fails, again later, at most TRIES_MAX
+// times; one that worked (`tried` ok) is never tried again.
 //
 // A subagent's hooks carry its parent's session id. So that one builder's
 // files are not reported on another builder's log, each path and each claim
@@ -46,6 +54,10 @@ const PATH_MAX = 300;
 const BRANCH_MAX = 255;
 /** How long Logbook's answer about what it takes is trusted. */
 export const CAPS_FOR_MS = 6 * 60 * 60_000;
+/** How long one flush holds a try before another may take it: a flush lives at most a minute. */
+export const TRY_LEASE_MS = 2 * 60_000;
+/** How many times a question to gh or a post is tried before it is given up. */
+export const TRIES_MAX = 3;
 /** After that question failed: not asked again for this long. */
 export const CAPS_RETRY_MS = 10 * 60_000;
 
@@ -112,10 +124,11 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
  *   prs       [{ url, number, ref, board, agent, base }]: the pull requests
  *             seen for the session's logs, each once; `base` the last seen
  *   milestones [{ key, what, ref, board, url }] to post, each once
- *   posted    Map milestone key → the `by` of the first flush that took it
  *   sent      Map logKey → { n, base }: touches and base already sent
- *   asked     PR urls whose base was asked of gh
- *   checks    [{ url, ref, board }]: merges to confirm with gh, not yet asked
+ *   tries     Map try key → { ok, fails, open: [{ by, at }] }: what was tried
+ *             (a base asked of gh, a merge checked, a status posted)
+ *   checks    [{ id, url, ref, board }]: merges to confirm with gh, each its
+ *             own attempt, not yet answered or given up
  */
 export function readReports(text) {
   const touches = [];
@@ -124,11 +137,9 @@ export function readReports(text) {
   const led = new Set();
   const prs = new Map();
   const milestones = new Map();
-  const posted = new Map();
   const sent = new Map();
-  const asked = new Set();
+  const tries = new Map();
   const checks = new Map();
-  const checked = new Set();
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
@@ -154,23 +165,50 @@ export function readReports(text) {
       const url = prNumber(e.url) ? e.url : null;
       const key = milestoneKey(e.what, board, e.ref, url);
       if (!milestones.has(key)) milestones.set(key, { key, what: e.what, ref: e.ref, board, url });
-    } else if (e.kind === "posted" && typeof e.key === "string" && typeof e.by === "string") {
-      if (!posted.has(e.key)) posted.set(e.key, e.by);
     } else if (e.kind === "sent" && isRef(e.ref)) {
       sent.set(logKey(board, e.ref), { n: Number.isInteger(e.n) ? e.n : 0, base: isBranch(e.base) ? e.base : null });
-    } else if (e.kind === "base-asked" && prNumber(e.url)) {
-      asked.add(e.url);
-    } else if (e.kind === "merge-check" && isRef(e.ref) && prNumber(e.url)) {
-      checks.set(e.url, { url: e.url, ref: e.ref, board });
-    } else if (e.kind === "merge-checked" && prNumber(e.url)) {
-      checked.add(e.url);
+    } else if ((e.kind === "try" || e.kind === "tried") && typeof e.key === "string" && typeof e.by === "string") {
+      const t = tries.get(e.key) ?? { ok: false, fails: 0, open: [] };
+      if (e.kind === "try") t.open.push({ by: e.by, at: Date.parse(e.at) || 0 });
+      else {
+        t.open = t.open.filter((o) => o.by !== e.by);
+        if (e.ok === true) t.ok = true;
+        else t.fails += 1;
+      }
+      tries.set(e.key, t);
+    } else if (e.kind === "merge-check" && isRef(e.ref) && prNumber(e.url) && typeof e.id === "string" && e.id) {
+      if (!checks.has(e.id)) checks.set(e.id, { id: e.id, url: e.url, ref: e.ref, board });
     }
   }
-  const pendingChecks = [...checks.values()].filter((c) => !checked.has(c.url) && !milestones.has(milestoneKey("merged", c.board, c.ref, c.url)));
-  return { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], posted, sent, asked, checks: pendingChecks };
+  const state = { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], sent, tries, checks: [] };
+  state.checks = [...checks.values()].filter((c) => !["done", "spent"].includes(tryState(state, checkKey(c))) && !milestones.has(milestoneKey("merged", c.board, c.ref, c.url)));
+  return state;
 }
 
 export const milestoneKey = (what, board, ref, url) => `${what}|${board ?? ""}|${ref}|${prNumber(url) ?? ""}`;
+
+/** The try keys: a status posted, a base asked of gh, one merge checked with gh. */
+export const postKey = (m) => `post|${m.key}`;
+export const baseKey = (p) => `base|${p.url}`;
+export const checkKey = (c) => `merge|${c.id}`;
+
+/**
+ * Where a try stands at `now`: "done" (it worked), "busy" (a flush holds it),
+ * "spent" (it failed TRIES_MAX times) or "free" (to try now). A try whose
+ * flush died without saying is free again after TRY_LEASE_MS, and counts as
+ * a failure.
+ */
+export function tryState(state, key, now = Date.now()) {
+  const t = state.tries.get(key);
+  if (!t) return "free";
+  if (t.ok) return "done";
+  const dead = t.open.filter((o) => now - o.at >= TRY_LEASE_MS).length;
+  if (t.fails + dead >= TRIES_MAX) return "spent";
+  return t.open.some((o) => now - o.at < TRY_LEASE_MS) ? "busy" : "free";
+}
+
+/** Whether the flush that wrote `by` holds the try: the first live one of it. */
+export const holds = (state, key, by, now = Date.now()) => state.tries.get(key)?.open.find((o) => now - o.at < TRY_LEASE_MS)?.by === by;
 
 // ---------------------------------------------------------------------------
 // What a finished tool call says
@@ -283,9 +321,16 @@ export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) 
         // What it printed says nothing either way: GitHub is asked (flush).
         if (args.includes("--auto") || args.includes("--disable-auto")) continue;
         const named = args.find((a) => !a.startsWith("-"));
-        const n = named ? prNumber(named) ?? (/^[0-9]{1,9}$/.test(named) ? named : null) : null;
+        // A URL names one pull request; a number, the session's of that number.
+        const byNumber = named && /^[0-9]{1,9}$/.test(named) ? state.prs.filter((p) => p.number === named) : [];
         // No pull request named: the current branch's, the last this agent opened.
-        const was = named ? (n ? state.prs.find((p) => p.number === n) : null) : state.prs.filter((p) => mine.some((l) => l.ref === p.ref && (l.board ?? null) === (p.board ?? null))).at(-1);
+        const was = !named
+          ? state.prs.filter((p) => mine.some((l) => l.ref === p.ref && (l.board ?? null) === (p.board ?? null))).at(-1)
+          : prNumber(named)
+            ? state.prs.find((p) => p.url === named.replace(/\/+$/, ""))
+            : byNumber.length === 1
+              ? byNumber[0]
+              : null;
         if (was) events.push({ kind: "merge-check", url: was.url, ref: was.ref, ...(was.board ? { board: was.board } : {}) });
       }
     }
@@ -336,8 +381,8 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
 }
 
 /** The milestones not yet posted, for the session's open logs. */
-export function milestonesDue({ logs, state }) {
-  return state.milestones.filter((m) => !state.posted.has(m.key) && logs.some((l) => l.ref === m.ref && (l.board ?? null) === (m.board ?? null)));
+export function milestonesDue({ logs, state, now = Date.now() }) {
+  return state.milestones.filter((m) => tryState(state, postKey(m), now) === "free" && logs.some((l) => l.ref === m.ref && (l.board ?? null) === (m.board ?? null)));
 }
 
 /** Whether the session itself is on the log's run: it claimed it, led it, or (claimed before these hooks kept who) nothing says otherwise. */
@@ -354,12 +399,15 @@ export const mergedLog = (state, ref, board) => state.milestones.some((m) => m.w
 export function flushDue({ logs, state, timers = {}, now, stop = false }) {
   if (!logs.length) return false;
   if (capsDue(timers, now)) return true;
-  if (timers.capsTouches && (reportsDue({ logs, state, timers, now, stop }).length || basesToAsk(state).length)) return true;
-  return Boolean(timers.capsStatuses && (milestonesDue({ logs, state }).length || state.checks.length));
+  if (timers.capsTouches && (reportsDue({ logs, state, timers, now, stop }).length || basesToAsk(state, now).length)) return true;
+  return Boolean(timers.capsStatuses && (milestonesDue({ logs, state, now }).length || checksDue(state, now).length));
 }
 
-/** The pull requests whose base nobody has said yet, and gh has not been asked about. */
-export const basesToAsk = (state) => state.prs.filter((p) => !p.base && !state.asked.has(p.url));
+/** The pull requests whose base nobody has said yet, free to ask gh about. */
+export const basesToAsk = (state, now = Date.now()) => state.prs.filter((p) => !p.base && tryState(state, baseKey(p), now) === "free");
+
+/** The merges free to confirm with gh now. */
+export const checksDue = (state, now = Date.now()) => state.checks.filter((c) => tryState(state, checkKey(c), now) === "free");
 
 /** The status a milestone posts: one line people on the board read. */
 export function statusText(m, base = null) {
@@ -369,13 +417,26 @@ export function statusText(m, base = null) {
   return `Merged pull request #${n} for ${m.ref}: ${m.url}`;
 }
 
-/** Whether Logbook's tools/list answer takes what these hooks send: { touches, statuses }. */
+/**
+ * Whether Logbook's tools/list answer takes what these hooks send: { touches, statuses }.
+ *
+ * QUIET. Every call `flush` makes passes `quiet: true`, and none is made until
+ * report_run and send_message both list a `quiet` argument. On a quiet call
+ * Logbook is to hand over nothing and move no mark: no message envelope in the
+ * reply and none of the person's messages stamped delivered; no run messages
+ * in the reply and the participant's seen mark left where it is; the
+ * participant's ended mark, last-active time and "joined since your last
+ * report" mark left as they are; content[0] plain JSON. What the call writes
+ * (touches, base_branch, the status) it writes as it would without `quiet`.
+ */
 export function capsIn(result) {
   const tools = Array.isArray(result?.tools) ? result.tools : [];
   const props = (name) => tools.find((t) => isObject(t) && t.name === name)?.inputSchema?.properties ?? {};
   const kind = props("send_message").kind;
   const kinds = Array.isArray(kind?.enum) ? kind.enum : [];
-  return { touches: isObject(props("report_run").base_branch), statuses: kinds.includes("status") };
+  // `quiet` on both: a call the hook makes hands the person nothing (see QUIET).
+  const quiet = (name) => isObject(props(name).quiet) && [undefined, "boolean"].includes(props(name).quiet.type);
+  return { touches: isObject(props("report_run").base_branch) && quiet("report_run"), statuses: kinds.includes("status") && quiet("send_message") };
 }
 
 /** Whether to ask Logbook again what it takes. */

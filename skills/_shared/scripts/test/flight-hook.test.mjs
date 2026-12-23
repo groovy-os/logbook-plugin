@@ -36,10 +36,16 @@ function run(what, input, env) {
  * A Logbook stub. `pending` answers the between-turns read (a function of the
  * board, or { hang: true }), `tools` its tool list, `stored` the touches each
  * run holds, kept as report_run does with one participant. Every request is kept.
+ * `inbox`: the person's waiting messages, handed over as Logbook does: by the
+ * pending read, or in the envelope on any tool call that is not quiet, and
+ * then gone (delivered). `delivered` says which way each went.
  */
-async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL, stored = {} } = {}) {
+async function logbook(t, { pending = null, tools = FULL, stored = {}, inbox = [] } = {}) {
   const seen = [];
   const runs = { ...stored };
+  const waiting = [...inbox];
+  const delivered = [];
+  const read = pending ?? (() => ({ messages: waiting.splice(0).map((m) => (delivered.push({ id: m.id, by: "read" }), m)) }));
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -49,7 +55,7 @@ async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL, st
       seen.push({ method: req.method, path: url.pathname, session: url.searchParams.get("session"), auth: req.headers.authorization, rpc: call?.method, tool: call?.params?.name, args: call?.params?.arguments });
       const m = /^\/api\/messages\/([^/]+)\/pending$/.exec(url.pathname);
       if (m) {
-        const answer = pending(m[1]);
+        const answer = read(m[1]);
         if (answer.hang) return; // never answers
         if (answer.status) {
           res.writeHead(answer.status);
@@ -61,7 +67,13 @@ async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL, st
       if (url.pathname.startsWith("/api/mcp")) {
         const args = call.params?.arguments ?? {};
         if (call.params?.name === "report_run" && Array.isArray(args.touches)) runs[args.ref] = args.touches;
-        const text = call.params?.name === "send_message" ? "Posted to the board channel." : JSON.stringify({ ref: args.ref, run: { id: "r", status: "open" }, touches: runs[args.ref] ?? [] });
+        let text = call.params?.name === "send_message" ? "Posted to the board channel." : JSON.stringify({ ref: args.ref, run: { id: "r", status: "open" }, touches: runs[args.ref] ?? [] });
+        // The envelope: a tool call that is not quiet takes the waiting messages with it.
+        if (call.method === "tools/call" && args.quiet !== true && waiting.length) {
+          const handed = waiting.splice(0);
+          for (const m of handed) delivered.push({ id: m.id, by: "envelope" });
+          text = `── Messages for you ──\n${handed.map((m) => m.text).join("\n")}\n\n${text}`;
+        }
         const result = call.method === "tools/list" ? { tools } : { content: [{ type: "text", text }] };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
@@ -75,9 +87,15 @@ async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL, st
     server.closeAllConnections?.();
     server.close();
   });
-  return { seen, url: `http://127.0.0.1:${server.address().port}/api/mcp` };
+  return { seen, delivered, waiting, url: `http://127.0.0.1:${server.address().port}/api/mcp` };
 }
+/** A Logbook with #218, #219 and the quiet calls (the PR body's "Server change needed"). */
 const FULL = [
+  { name: "report_run", inputSchema: { properties: { touches: { type: "array" }, base_branch: { type: "string" }, quiet: { type: "boolean" } } } },
+  { name: "send_message", inputSchema: { properties: { kind: { enum: ["note", "warning", "status"] }, quiet: { type: "boolean" } } } },
+];
+/** #218 and #219 deployed, the quiet calls not yet. */
+const NO_QUIET = [
   { name: "report_run", inputSchema: { properties: { touches: { type: "array" }, base_branch: { type: "string" } } } },
   { name: "send_message", inputSchema: { properties: { kind: { enum: ["note", "warning", "status"] } } } },
 ];
@@ -265,9 +283,15 @@ function fakeGh(env, { base = "main", state = "MERGED" } = {}) {
   const bin = join(env.HOME, "bin");
   mkdirSync(bin, { recursive: true });
   const asked = join(env.HOME, "gh-asked.log");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${asked}"\ncase "$*" in\n  *baseRefName*) echo '{"baseRefName":"${base}"}' ;;\n  *state*) echo '{"state":"${state}"}' ;;\n  *) exit 1 ;;\nesac\n`);
+  const stateFile = join(env.HOME, "gh-state");
+  writeFileSync(stateFile, state);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${asked}"\ncase "$*" in\n  *baseRefName*) echo '{"baseRefName":"${base}"}' ;;\n  *state*) echo "{\\"state\\":\\"$(cat "${stateFile}")\\"}" ;;\n  *) exit 1 ;;\nesac\n`);
   chmodSync(join(bin, "gh"), 0o755);
-  return { env: { ...env, PATH: `${bin}:/usr/bin:/bin` }, asked: () => (existsSync(asked) ? readFileSync(asked, "utf8").trim().split("\n") : []) };
+  return {
+    env: { ...env, PATH: `${bin}:/usr/bin:/bin` },
+    asked: () => (existsSync(asked) ? readFileSync(asked, "utf8").trim().split("\n") : []),
+    now: (s) => writeFileSync(stateFile, s),
+  };
 }
 const sent = (lb) => lb.seen.filter((s) => s.tool === "report_run" && (s.args.touches || s.args.base_branch));
 
@@ -302,9 +326,11 @@ test("with a claim: touches and the base go with report_run, and claim, pull req
   assert.ok(gh.asked().includes(`pr view ${PR7} --json state`));
   const withPaths = sent(lb).filter((s) => s.args.touches);
   assert.equal(withPaths.length, 1, "once: nothing changed after the stop");
-  assert.deepEqual(withPaths[0].args, { ref: "LOG-12", session: ID, touches: ["src/app.ts", "src/util.ts"], base_branch: "develop" });
+  assert.deepEqual(withPaths[0].args, { ref: "LOG-12", session: ID, touches: ["src/app.ts", "src/util.ts"], base_branch: "develop", quiet: true });
   assert.ok(lb.seen.every((s) => s.auth === `Bearer ${KEY}` && !JSON.stringify(s.args ?? {}).includes("secret")));
   assert.equal(lb.seen.filter((s) => s.rpc === "tools/list").length, 1, "what Logbook takes is asked once");
+  const calls = lb.seen.filter((s) => s.rpc === "tools/call");
+  assert.ok(calls.length >= 5 && calls.every((s) => s.args.quiet === true), "every call the flush makes is quiet, the ref-only read included");
 });
 
 test("a refused merge posts no status: gh's refusal says 'merged' too, and GitHub says the pull request is open", async (t) => {
@@ -324,7 +350,7 @@ test("the agent's own touches are kept: the hook's paths are added to what the r
   await until(() => sent(lb).length > 0);
   assert.deepEqual(sent(lb)[0].args.touches, ["map:billing", "src/app.ts", "src/new.ts"]);
   // Read first with the ref alone, which writes nothing.
-  assert.deepEqual(lb.seen.find((s) => s.tool === "report_run").args, { ref: "LOG-12", session: ID });
+  assert.deepEqual(lb.seen.find((s) => s.tool === "report_run").args, { ref: "LOG-12", session: ID, quiet: true });
 });
 
 test("a pull request opened without --base: its base comes from gh at once, and new paths wait for the minute", async (t) => {
@@ -333,14 +359,14 @@ test("a pull request opened without --base: its base comes from gh at once, and 
   const env = gh.env;
   await run("touched", pre("Write", { file_path: join(env.HOME, "repo/a.md"), content: "x" }), env);
   await until(() => sent(lb).length > 0);
-  assert.deepEqual(sent(lb)[0].args, { ref: "LOG-12", session: ID, touches: ["a.md"] });
+  assert.deepEqual(sent(lb)[0].args, { ref: "LOG-12", session: ID, touches: ["a.md"], quiet: true });
   await run("touched", pre("Write", { file_path: join(env.HOME, "repo/b.md"), content: "x" }), env);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(sent(lb).length, 1, "within the minute, nothing more is sent");
   await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: PR7 } }, env);
   await until(() => sent(lb).some((s) => s.args.base_branch));
   // The base went at once, without the touches the minute holds back.
-  assert.deepEqual(sent(lb).find((s) => s.args.base_branch).args, { ref: "LOG-12", session: ID, base_branch: "main" });
+  assert.deepEqual(sent(lb).find((s) => s.args.base_branch).args, { ref: "LOG-12", session: ID, base_branch: "main", quiet: true });
   await run("reported", stop(), env);
   await until(() => sent(lb).filter((s) => s.args.touches).length >= 2);
   assert.deepEqual(sent(lb).filter((s) => s.args.touches).at(-1).args.touches, ["a.md", "b.md"]);
@@ -363,6 +389,80 @@ test("a session with no claimed log sends nothing, and a Logbook without the new
   await until(() => old.seen.length > 0);
   await new Promise((r) => setTimeout(r, 400));
   assert.deepEqual(old.seen.map((s) => s.rpc), ["tools/list"]);
+});
+
+test("a message waiting while the flush works is never used up by it: the between-turns read hands it over", async (t) => {
+  const warning = { id: "5e5e5e5e-0000-4000-8000-000000000001", kind: "warning", text: "Editing src/app.ts too", from: "claude (Sam)", log: "LOG-9", at: null };
+  const lb = await logbook(t, { inbox: [warning] });
+  const gh = fakeGh(place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" }, { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }));
+  const env = gh.env;
+  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/src/app.ts"), content: "x" }), env);
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr merge 7 --squash" }, tool_response: { stdout: "", stderr: "" } }, env);
+  await until(() => lb.seen.some((s) => s.tool === "send_message"));
+  await run("reported", stop(), env);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(lb.seen.filter((s) => s.rpc === "tools/call").length >= 3, "the flush called report_run and send_message");
+  assert.deepEqual(lb.delivered, [], "nothing handed over yet");
+  assert.equal(lb.waiting.length, 1);
+  // The next prompt shows it, from the read.
+  const out = await run("deliver", { session_id: ID, hook_event_name: "UserPromptSubmit", prompt: "go on" }, env);
+  assert.match(JSON.parse(out.stdout).hookSpecificOutput.additionalContext, /Editing src\/app\.ts too/);
+  assert.deepEqual(lb.delivered, [{ id: warning.id, by: "read" }]);
+});
+
+test("before Logbook takes quiet calls, nothing is sent: #218 and #219 alone are not enough", async (t) => {
+  const lb = await logbook(t, { tools: NO_QUIET, inbox: [{ id: "5e5e5e5e-0000-4000-8000-000000000002", kind: "note", text: "hi", from: "x", log: null, at: null }] });
+  const env = place(t, lb.url);
+  await run("reported", claimed(), env);
+  await run("touched", pre("Edit", { file_path: join(env.HOME, "repo/src/app.ts") }), env);
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --base main" }, tool_response: { stdout: PR7 } }, env);
+  await run("reported", stop(), env);
+  await until(() => lb.seen.length > 0);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.deepEqual(lb.seen.map((s) => s.rpc), ["tools/list"]);
+  assert.equal(lb.waiting.length, 1, "kept for the agent");
+  // Still remembered here, to send once Logbook takes it.
+  const kept = readFileSync(sessionFile(ID, env.HOME), "utf8");
+  assert.match(kept, /"kind":"touch"/);
+  assert.match(kept, /"kind":"pr-seen"/);
+});
+
+test("a Flight Deck start ref is not a claim: with LOGBOOK_ITEM set and no claim, nothing is sent", async (t) => {
+  const lb = await logbook(t);
+  const env = { ...place(t, lb.url), LOGBOOK_ITEM: "LOG-12" };
+  await run("touched", pre("Edit", { file_path: join(env.HOME, "repo/src/app.ts") }), env);
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --base main --title 'Fix (LOG-12)'" }, tool_response: { stdout: PR7 } }, env);
+  await run("reported", stop(), env);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(lb.seen, [], "no request at all");
+});
+
+test("a refused merge, then a real one: GitHub is asked each time, and the merge posts its status", async (t) => {
+  const lb = await logbook(t);
+  const gh = fakeGh(place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" }, { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }), { state: "OPEN" });
+  const merge = (stderr) => ({ session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: `gh pr merge ${PR7} --squash` }, tool_response: { stdout: "", stderr } });
+  await run("reported", merge("X Pull request acme/widgets#7 is not mergeable: the base branch policy prohibits the merge.\n"), gh.env);
+  await until(() => gh.asked().filter((a) => a.endsWith("--json state")).length === 1);
+  await new Promise((r) => setTimeout(r, 300));
+  gh.now("MERGED");
+  await run("reported", merge(""), gh.env);
+  await until(() => lb.seen.some((s) => s.tool === "send_message" && /^Merged/.test(s.args.body)));
+  await run("reported", stop(), gh.env);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(gh.asked().filter((a) => a.endsWith("--json state")).length, 2);
+  assert.deepEqual(lb.seen.filter((s) => s.tool === "send_message").map((s) => s.args.body), [`Merged pull request #7 for LOG-12: ${PR7}`]);
+});
+
+test("gh that fails is asked again: a base it couldn't give comes on a later flush", async (t) => {
+  const lb = await logbook(t);
+  const env0 = place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" });
+  const gh = fakeGh(env0);
+  const broken = { ...gh.env, PATH: "/usr/bin:/bin" }; // no gh at all
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: PR7 } }, broken);
+  await until(() => readFileSync(sessionFile(ID, env0.HOME), "utf8").includes('"kind":"tried"'));
+  assert.ok(!lb.seen.some((s) => s.args?.base_branch));
+  await run("reported", stop(), gh.env);
+  await until(() => lb.seen.some((s) => s.args?.base_branch === "main"));
 });
 
 test("the timers file is private, kept whole, and forgotten with its session", (t) => {

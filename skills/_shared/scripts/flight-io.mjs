@@ -84,9 +84,15 @@ export async function rpc(server, board, method, params, ms) {
 }
 
 /** A tool's result, or null; a result Logbook flagged as an error is null too. */
+/** A tool's answer, or null when it failed or refused ({ error, message } in its first block). */
 export async function callTool(server, board, name, args, ms) {
   const result = await rpc(server, board, "tools/call", { name, arguments: args }, ms);
-  return result && !result.isError ? result : null;
+  if (!result || result.isError) return null;
+  try {
+    const first = JSON.parse(result.content?.[0]?.text ?? "");
+    if (first && typeof first === "object" && typeof first.error === "string") return null;
+  } catch {}
+  return result;
 }
 
 /** One field GitHub has for a pull request (`baseRefName`, `state`), asked of the person's own `gh`; null on anything else. */

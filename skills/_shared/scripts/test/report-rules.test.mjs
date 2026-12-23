@@ -3,9 +3,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEND_EVERY_MS, TOUCHES_MAX, basesToAsk, capsDue, capsIn, editedPath, flushDue, ghPr, keptPath, mergedLog, milestonesDue, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "../report-rules.mjs";
+import { SEND_EVERY_MS, TOUCHES_MAX, TRIES_MAX, TRY_LEASE_MS, basesToAsk, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
 
-const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, ...e, at: "2026-12-23T10:00:00Z" })}\n`).join("");
+const AT = Date.parse("2026-12-23T10:00:00Z");
+const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, at: "2026-12-23T10:00:00Z", ...e })}\n`).join("");
 const PR7 = "https://github.com/acme/widgets/pull/7";
 const PR8 = "https://github.com/acme/widgets/pull/8";
 const LOGS = [{ ref: "LOG-12", board: "acme" }];
@@ -45,8 +46,8 @@ test("what is remembered is read back each once, and lines of other kinds are sk
       { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" },
       { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
       { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
-      { kind: "posted", key: "x", by: "first" },
-      { kind: "posted", key: "x", by: "second" },
+      { kind: "try", key: "x", by: "first" },
+      { kind: "try", key: "x", by: "second" },
       { kind: "claim", ref: "LOG-12", board: "acme" },
     ) + "not json\n",
   );
@@ -54,7 +55,8 @@ test("what is remembered is read back each once, and lines of other kinds are sk
   assert.deepEqual([...state.took.get("acme/LOG-12")], ["", "0123456789ab"]);
   assert.deepEqual(state.prs, [{ url: PR7, number: "7", ref: "LOG-12", board: "acme", agent: "", base: "main" }]);
   assert.equal(state.milestones.length, 1);
-  assert.equal(state.posted.get("x"), "first");
+  assert.equal(holds(state, "x", "first", AT), true);
+  assert.equal(holds(state, "x", "second", AT), false, "two at once: the first holds it");
 });
 
 test("a claim is taken and a milestone; a join is taken only, a lead's join neither", () => {
@@ -112,17 +114,25 @@ test("gh pr merge: a pull request the session opened is checked with GitHub, wha
   const check = [{ kind: "merge-check", url: PR7, ref: "LOG-12", board: "acme" }];
   assert.deepEqual(reportsIn({ input: bash("gh pr merge 7 --squash", MERGED_QUIET), logs: LOGS, state: known }), check);
   assert.deepEqual(reportsIn({ input: bash(`gh pr merge ${PR7} --merge`, "", NOT_MERGEABLE), logs: LOGS, state: known }), check, "refused: GitHub will say it is open");
+  // A URL names its own pull request: #7 of another repository is not this one.
+  assert.deepEqual(reportsIn({ input: bash("gh pr merge https://github.com/acme/other/pull/7"), logs: LOGS, state: known }), []);
+  // A bare number two known pull requests share names neither.
+  const two = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" }, { kind: "pr-seen", url: "https://github.com/acme/other/pull/7", ref: "LOG-12", board: "acme" }));
+  assert.deepEqual(reportsIn({ input: bash("gh pr merge 7"), logs: LOGS, state: two }), []);
   assert.deepEqual(reportsIn({ input: bash("gh pr merge --squash --delete-branch"), logs: LOGS, state: known }), check, "no number: the current branch's, the last opened");
   for (const input of [bash("gh pr merge 7 --auto --squash"), bash("gh pr merge 7 --disable-auto"), bash("gh pr merge 9", MERGED_QUIET)])
     assert.deepEqual(reportsIn({ input, logs: LOGS, state: known }), [], input.tool_input.command);
   // Never a milestone from the output itself.
   assert.ok(!reportsIn({ input: bash("gh pr merge 7", "", NOT_MERGEABLE), logs: LOGS, state: known }).some((e) => e.kind === "milestone"));
-  // Pending until checked, and no longer once merged.
-  const pending = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" }, ...check));
-  assert.deepEqual(pending.checks, [{ url: PR7, ref: "LOG-12", board: "acme" }]);
-  assert.deepEqual(readReports(lines(...check, { kind: "merge-checked", url: PR7 })).checks, []);
-  assert.deepEqual(readReports(lines(...check, { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 })).checks, []);
-  assert.equal(flushDue({ logs: LOGS, state: pending, timers: { capsAt: Date.now(), capsStatuses: true }, now: Date.now() }), true);
+  // Each attempt is its own check: answered, it is done; a later merge is a new one.
+  const one = { ...check[0], id: "c1" };
+  const pending = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" }, one));
+  assert.deepEqual(pending.checks, [{ id: "c1", url: PR7, ref: "LOG-12", board: "acme" }]);
+  const answered = [one, { kind: "try", key: "merge|c1", by: "f" }, { kind: "tried", key: "merge|c1", by: "f", ok: true }];
+  assert.deepEqual(readReports(lines(...answered)).checks, []);
+  assert.deepEqual(readReports(lines(...answered, { ...check[0], id: "c2" })).checks.map((c) => c.id), ["c2"], "refused, then merged: asked again");
+  assert.deepEqual(readReports(lines(one, { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 })).checks, []);
+  assert.equal(flushDue({ logs: LOGS, state: pending, timers: { capsAt: AT, capsStatuses: true }, now: AT }), true);
 });
 
 test("report_run with a pull request counts as opening it, once", () => {
@@ -190,23 +200,28 @@ test("milestones: each once, only for the session's open logs, in one line peopl
       { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
       { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 },
       { kind: "milestone", what: "claimed", ref: "LOG-99", board: "acme" },
-      { kind: "posted", key: "claimed|acme|LOG-12|", by: "x" },
+      { kind: "try", key: "post|claimed|acme|LOG-12|", by: "x" },
+      { kind: "tried", key: "post|claimed|acme|LOG-12|", by: "x", ok: true },
     ),
   );
-  const todo = milestonesDue({ logs: LOGS, state });
+  const todo = milestonesDue({ logs: LOGS, state, now: AT });
   assert.deepEqual(todo.map((m) => m.what), ["pr", "merged"]);
   assert.equal(statusText(todo[0], "main"), `Opened pull request #7 for LOG-12 into main: ${PR7}`);
   assert.equal(statusText(todo[1]), `Merged pull request #7 for LOG-12: ${PR7}`);
   assert.equal(statusText({ what: "claimed", ref: "LOG-12" }), "Claimed LOG-12.");
-  assert.deepEqual(milestonesDue({ logs: [], state }), []);
-  assert.deepEqual(basesToAsk(readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12" }, { kind: "pr-seen", url: PR8, ref: "LOG-12" }, { kind: "base-asked", url: PR8 }))).map((p) => p.url), [PR7]);
+  assert.deepEqual(milestonesDue({ logs: [], state, now: AT }), []);
+  assert.deepEqual(basesToAsk(readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12" }, { kind: "pr-seen", url: PR8, ref: "LOG-12" }, { kind: "try", key: `base|${PR8}`, by: "f" })), AT).map((p) => p.url), [PR7]);
 });
 
-test("sent only to a Logbook whose tools take it", () => {
-  const tools = (reportProps, kinds) => ({ tools: [{ name: "report_run", inputSchema: { properties: reportProps } }, { name: "send_message", inputSchema: { properties: { kind: kinds ? { enum: kinds } : undefined } } }] });
-  assert.deepEqual(capsIn(tools({ touches: {}, base_branch: { type: "string" } }, ["note", "warning", "status"])), { touches: true, statuses: true });
-  assert.deepEqual(capsIn(tools({ touches: {} }, null)), { touches: false, statuses: false });
-  assert.deepEqual(capsIn(tools({ base_branch: {} }, ["note", "warning"])), { touches: true, statuses: false });
+test("sent only to a Logbook whose tools take it, quiet calls included", () => {
+  const Q = { type: "boolean" };
+  const tools = (reportProps, kinds, sendQuiet = Q) => ({ tools: [{ name: "report_run", inputSchema: { properties: reportProps } }, { name: "send_message", inputSchema: { properties: { kind: kinds ? { enum: kinds } : undefined, ...(sendQuiet ? { quiet: sendQuiet } : {}) } } }] });
+  assert.deepEqual(capsIn(tools({ touches: {}, base_branch: { type: "string" }, quiet: Q }, ["note", "warning", "status"])), { touches: true, statuses: true });
+  // #218 and #219 alone, without `quiet`: every call would use up the person's messages.
+  assert.deepEqual(capsIn(tools({ touches: {}, base_branch: { type: "string" } }, ["note", "warning", "status"], null)), { touches: false, statuses: false });
+  assert.deepEqual(capsIn(tools({ base_branch: {}, quiet: { type: "string" } }, ["status"], { type: "string" })), { touches: false, statuses: false }, "a quiet that isn't a yes or no");
+  assert.deepEqual(capsIn(tools({ touches: {}, quiet: Q }, null)), { touches: false, statuses: false });
+  assert.deepEqual(capsIn(tools({ base_branch: {}, quiet: Q }, ["note", "warning"])), { touches: true, statuses: false });
   assert.deepEqual(capsIn(null), { touches: false, statuses: false });
   const now = 100_000_000;
   assert.equal(capsDue({}, now), true);
@@ -232,4 +247,24 @@ test("the hook's touches are added to what the run holds, never put in its place
   const merged = withTouches(full, ["new.js"]);
   assert.equal(merged.length, TOUCHES_MAX);
   assert.equal(merged.at(-1), "new.js");
+});
+
+test("a try: one flush holds it, one that failed is tried again, at most TRIES_MAX times, one that worked never again", () => {
+  const key = postKey({ key: "claimed|acme|LOG-12|" });
+  const at = (ms) => new Date(AT + ms).toISOString();
+  const st = (...events) => readReports(lines(...events));
+  assert.equal(tryState(st(), key, AT), "free");
+  assert.equal(tryState(st({ kind: "try", key, by: "a" }), key, AT + 1000), "busy");
+  assert.equal(tryState(st({ kind: "try", key, by: "a" }, { kind: "tried", key, by: "a", ok: false }), key, AT + 1000), "free", "failed: tried again");
+  assert.equal(tryState(st({ kind: "try", key, by: "a" }, { kind: "tried", key, by: "a", ok: true }), key, AT + 1000), "done");
+  // A flush that died holding it frees it after the lease, as a failure.
+  assert.equal(tryState(st({ kind: "try", key, by: "a" }), key, AT + TRY_LEASE_MS), "free");
+  const failures = Array.from({ length: TRIES_MAX }, (_, i) => [{ kind: "try", key, by: `f${i}`, at: at(i) }, { kind: "tried", key, by: `f${i}`, ok: false }]).flat();
+  assert.equal(tryState(st(...failures), key, AT + 10), "spent");
+  // A base gh couldn't give is asked again; a merge gh couldn't answer is checked again.
+  const pr = { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" };
+  assert.deepEqual(basesToAsk(st(pr, { kind: "try", key: `base|${PR7}`, by: "a" }, { kind: "tried", key: `base|${PR7}`, by: "a", ok: false }), AT).map((p) => p.url), [PR7]);
+  const c = { kind: "merge-check", url: PR7, ref: "LOG-12", board: "acme", id: "c1" };
+  assert.deepEqual(checksDue(st(pr, c, { kind: "try", key: "merge|c1", by: "a" }, { kind: "tried", key: "merge|c1", by: "a", ok: false }), AT).map((x) => x.id), ["c1"]);
+  assert.deepEqual(checksDue(st(pr, c, { kind: "try", key: "merge|c1", by: "a" }), AT + 5), [], "busy");
 });

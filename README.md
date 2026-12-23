@@ -477,8 +477,9 @@ carries it again; it still waits, unconfirmed, in your inbox (`check_inbox`, and
 Counting it delivered only once it is confirmed would need a change on Logbook's side.
 
 **What an agent edits and where it will merge.** Logbook can only warn two agents about a
-collision if it knows what each is changing. While the session has a claimed log, the plugin
-reports, on its own:
+collision if it knows what each is changing. While the session has a claimed log (one it
+claimed or joined to work on; a log Flight Deck started the terminal for is not a claim), the
+plugin reports, on its own:
 
 - **file paths, never contents.** Before an Edit, Write, MultiEdit or NotebookEdit, the file's
   path inside the project's git repository is kept (a linked worktree of it counts). A file
@@ -502,8 +503,14 @@ reports, on its own:
   leaves no trace here.
 
 These are sent by a process nobody waits for, with your own key, only to your own Logbook, and
-only after its tool list shows it takes them (asked once every six hours). A session with no
-claimed log sends nothing.
+only after its tool list shows it takes them (asked once every six hours): `base_branch`,
+`kind: "status"`, and a `quiet` argument on both `report_run` and `send_message`. Every call
+the process makes is quiet, so it hands over nothing meant for you or the agent: no waiting
+message is used up by it (each would otherwise ride in its reply, be counted delivered, and
+never be shown), no run message is marked read, and the agent's seat on the run (ended, last
+seen) is left as it is. Until Logbook offers `quiet`, the plugin keeps all this in the
+session's file and sends nothing. A question to `gh` or a status that fails is tried again on
+a later flush, at most three times. A session that has claimed no log sends nothing.
 
 ---
 
@@ -565,7 +572,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
-| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside a repository, its pull requests' URLs and base branches, which milestones were posted, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside the project's repository, its pull requests' URLs and base branches, which questions to `gh` and which statuses were tried and how they went, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store
