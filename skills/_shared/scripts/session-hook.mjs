@@ -14,6 +14,14 @@
 //                                  process of its own so that nobody waits
 //   node session-hook.mjs stopping Stop: the closing check, once for each log
 //   node session-hook.mjs closed   ask Logbook which of the logs are closed
+//   node session-hook.mjs deliver  UserPromptSubmit, PostToolUse, Stop: the
+//                                  warnings and notes waiting for the session
+//   node session-hook.mjs touched  PreToolUse: the path of a file about to be
+//                                  changed, inside its repository
+//   node session-hook.mjs reported PostToolUse, Stop: claims, pull requests,
+//                                  base branches and milestones to report
+//   node session-hook.mjs flush    send them, in a process of its own
+//                                  (the last four: flight-hook.mjs)
 //
 // A hook's input comes on standard input. Of it are read: the tool's name; a
 // Logbook call's refs, board and role, and the refs in its reply; the path of a
@@ -21,9 +29,12 @@
 // pull request and which of the session's logs it names; whether a typed line
 // starts "no log needed". Kept are refs, boards, roles, yes or no, and times
 // (session-rules.mjs has every rule, session-store.mjs the file).
-// `closed` alone uses the network, and sends the person's key only where the
-// harness loader does, or asks through their `logbook` command line
-// (harness-io.mjs). The card at a session's start is
+// `closed`, `deliver` and `flush` use the network, and send the person's key
+// only where the harness loader does; `closed` alone asks through their
+// `logbook` command line (harness-io.mjs) when there is no key. What
+// `deliver`, `touched`, `reported` and `flush` read and keep is said in
+// deliver-rules.mjs and report-rules.mjs: among it, a changed file's path
+// inside its repository, never what is in it. The card at a session's start is
 // printed by harness-load.mjs, after the core.
 
 import { spawn } from "node:child_process";
@@ -32,6 +43,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changeIn, checkDue, claimsIn, closingQuestions, endingsIn, gateShut, parseHookInput, refusal, saysNoLog, sessionId, sessionLogs, startedFor, toAsk } from "./session-rules.mjs";
 import { loadSession, remember, repoOf } from "./session-store.mjs";
+
+/** The longest `deliver` runs: the read's own timeout is shorter. */
+const DELIVER_MAX_MS = 1_450;
 
 const say = (words) => {
   if (process.env.LOGBOOK_HARNESS_DEBUG === "1") process.stderr.write(`session-hook: ${words}\n`);
@@ -105,6 +119,12 @@ async function closed() {
 
 async function main(what) {
   if (what === "closed") return closed();
+  if (what === "flush") {
+    setTimeout(() => process.exit(0), 60_000).unref();
+    return (await import("./flight-hook.mjs")).flush();
+  }
+  // Whatever happens, the agent is not kept waiting past 1.5 seconds, and is told nothing.
+  if (what === "deliver") setTimeout(() => process.exit(0), DELIVER_MAX_MS).unref();
   const input = parseHookInput(readFileSync(0, "utf8"));
   const session = input && sessionId({ env: process.env, input });
   if (!session) return;
@@ -112,6 +132,11 @@ async function main(what) {
   else if (what === "before") before(input, session);
   else if (what === "said") said(input, session);
   else if (what === "stopping") stopping(input, session);
+  else if (what === "deliver") {
+    const out = await (await import("./flight-hook.mjs")).deliver(input, session);
+    if (out) process.stdout.write(out);
+  } else if (what === "touched") (await import("./flight-hook.mjs")).touched(input, session);
+  else if (what === "reported") (await import("./flight-hook.mjs")).reported(input, session);
 }
 
 main(process.argv[2]).catch((err) => say(`failed (${(err && err.name) || "error"})`));

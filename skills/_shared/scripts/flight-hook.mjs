@@ -1,0 +1,247 @@
+// The hooks for agents in flight, run by session-hook.mjs:
+//
+//   deliver   UserPromptSubmit, PostToolUse, Stop: put the session's waiting
+//             warnings and notes in front of the agent (deliver-rules.mjs)
+//   touched   PreToolUse on Edit, Write, MultiEdit, NotebookEdit: remember the
+//             path inside its repository (report-rules.mjs)
+//   reported  PostToolUse on Logbook claims and reports and on `gh pr`, and
+//             Stop: remember claims, pull requests, base branches and
+//             milestones, and start `flush` when something is due
+//   flush     in a process of its own, that nobody waits for: send touches and
+//             base branches with report_run, and post milestones as statuses
+//
+// Like the other hooks they exit 0 and say nothing when anything goes wrong,
+// and send nothing where no Logbook key is found (flight-io.mjs).
+
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, fetchDue, hookOutput, isSlug, messagesIn, readDelivery, render, retryAfter, shownEvents, toHold } from "./deliver-rules.mjs";
+import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, isBranch, keptPath, milestoneKey, milestonesDue, readReports, reportsDue, reportsIn, statusText } from "./report-rules.mjs";
+import { claimsIn, sessionId, sessionLogs, startedFor } from "./session-rules.mjs";
+import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
+
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), "session-hook.mjs");
+/** How long one request of `flush` may take: nobody waits for it. */
+const FLUSH_TIMEOUT_MS = 8_000;
+/** How long the board's own file may take to read, when nothing else names a board. */
+const BOARD_FILE_MS = 250;
+
+const dirOf = (input) => process.env.CLAUDE_PROJECT_DIR || (input && typeof input.cwd === "string" && input.cwd) || process.cwd();
+/** A subagent, as a digest of its id: "" for the session itself. */
+const agentOf = (input) => (typeof input.agent_id === "string" && input.agent_id ? createHash("sha256").update(`logbook.agent\n${input.agent_id}`).digest("hex").slice(0, 12) : "");
+const openLogs = (state) => sessionLogs(state, startedFor(process.env)).filter((l) => !l.closed);
+
+/** The session file's text, or "". */
+const fileText = (session) => {
+  try {
+    return readFileSync(sessionFile(session), "utf8");
+  } catch {
+    return "";
+  }
+};
+
+/** The boards the session has named: where it started, its logs', and one found before. */
+function knownBoards(session, state) {
+  const boards = [];
+  const add = (b) => isSlug(b) && !boards.includes(b) && boards.push(b);
+  add(process.env.LOGBOOK_BOARD);
+  add(state.board);
+  for (const l of [...state.logs].reverse()) add(l.board);
+  for (const line of fileText(session).split("\n")) {
+    if (!line.includes('"seen-board"')) continue;
+    try {
+      add(JSON.parse(line).board);
+    } catch {}
+  }
+  return boards;
+}
+
+// ---------------------------------------------------------------------------
+// deliver
+
+/** The messages waiting on the session's boards: { messages, more, failure }. */
+async function fetchPending(input, session, shown) {
+  const none = { messages: [], more: false, failure: null };
+  const { boardOf, boardOfUrl, pending, serverFor } = await import("./flight-io.mjs");
+  const dir = dirOf(input);
+  const server = serverFor(dir);
+  if (!server) return none;
+  const boards = knownBoards(session, loadSession(session));
+  const fromUrl = boardOfUrl(server);
+  if (fromUrl && !boards.includes(fromUrl)) boards.push(fromUrl);
+  if (!boards.length) {
+    const found = await boardOf(dir, server, BOARD_FILE_MS);
+    if (!isSlug(found)) return none;
+    remember(session, [{ kind: "seen-board", board: found }]);
+    boards.push(found);
+  }
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const answers = await Promise.all(boards.slice(0, BOARDS_MAX).map(async (board) => ({ board, r: await pending(server, board, session, signal) })));
+  const messages = [];
+  let more = false;
+  for (const { board, r } of answers) {
+    if (r.failure) continue;
+    const got = messagesIn(r.body, board, shown);
+    messages.push(...got);
+    if (got.length >= READ_MAX) more = true;
+  }
+  const failed = answers.filter((a) => a.r.failure);
+  return { messages, more, failure: failed.length === answers.length && failed.length ? failed[0].r.failure : null };
+}
+
+/** What to print for this event: "" almost always. */
+export async function deliver(input, session) {
+  // A subagent's hooks carry its parent's id: what it fetched would be the parent's.
+  if (typeof input.agent_id === "string") return "";
+  const event = input.hook_event_name;
+  const acks = ackedIn(input);
+  if (acks.length) remember(session, acks);
+  const now = Date.now();
+  const state = loadSession(session, undefined, readDelivery);
+  let fresh = [];
+  let context = "";
+  if (fetchDue({ event, timers: loadTimers(session), now })) {
+    // Marked before it is asked: a Logbook that can't be reached isn't asked at every tool call.
+    saveTimers(session, { fetchedAt: now });
+    const got = await fetchPending(input, session, state);
+    if (got.failure) saveTimers(session, { retryAt: retryAfter(got.failure, now) });
+    fresh = got.messages;
+    if (fresh.length) {
+      remember(session, shownEvents(fresh));
+      context = render(fresh, { more: got.more });
+    }
+  }
+  let hold = toHold({ input, state, fresh });
+  // Remembered first, and only then held: it can be missed, never held twice.
+  if (hold.length && !remember(session, hold.map((id) => ({ kind: "held", id })))) hold = [];
+  return hookOutput({ event, context, hold });
+}
+
+// ---------------------------------------------------------------------------
+// touched, reported
+
+/** The logs a flush reports on: the session's open logs, and the ones its agents took. */
+function flushLogs(state, reports) {
+  const logs = openLogs(state);
+  for (const key of reports.took.keys()) {
+    const at = key.indexOf("/");
+    const board = key.slice(0, at) || null;
+    const ref = key.slice(at + 1);
+    if (!logs.some((l) => l.ref === ref && (l.board ?? null) === board) && !state.isClosed(ref, board)) logs.push({ ref, board, closed: false });
+  }
+  return logs;
+}
+
+/** Start `flush`, in a process nobody waits for, when something may be due. `urgent`: a milestone, which waits for nothing. */
+function startFlush(session, input, { urgent = false, stop = false } = {}) {
+  const now = Date.now();
+  const timers = loadTimers(session);
+  const reports = loadSession(session, undefined, readReports);
+  const logs = flushLogs(loadSession(session), reports);
+  if (!urgent && !stop && now - (timers.flushAt ?? 0) < SEND_EVERY_MS) return;
+  if (!flushDue({ logs, state: reports, timers, now, stop })) return;
+  saveTimers(session, { flushAt: now });
+  spawn(process.execPath, [HOOK, "flush"], {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_FLUSH_STOP: stop ? "1" : "", CLAUDE_PROJECT_DIR: dirOf(input) },
+  }).unref();
+}
+
+export function touched(input, session) {
+  const file = editedPath(input);
+  if (!file) return;
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
+  const abs = realPath(resolve(cwd, file));
+  const root = repoOf(abs, { cwd });
+  if (!root) return;
+  const path = keptPath(relative(realPath(root), abs));
+  if (!path) return;
+  const agent = agentOf(input);
+  const reports = loadSession(session, undefined, readReports);
+  if (!reports.touches.some((t) => t.path === path && t.agent === agent)) remember(session, [{ kind: "touch", path, ...(agent ? { agent } : {}) }]);
+  startFlush(session, input);
+}
+
+export function reported(input, session) {
+  if (input.hook_event_name === "Stop") return startFlush(session, input, { stop: true });
+  const reports = loadSession(session, undefined, readReports);
+  const events = reportsIn({ input, claims: claimsIn(input), logs: flushLogs(loadSession(session), reports), state: reports, agent: agentOf(input) });
+  // Each fact once: the file only grows with what is new.
+  const fresh = events.filter((e) => {
+    if (e.kind === "milestone") return !reports.milestones.some((m) => m.key === milestoneKey(e.what, e.board ?? null, e.ref, e.url));
+    if (e.kind === "took") return !(reports.took.get(`${e.board ?? ""}/${e.ref}`) ?? new Set()).has(e.agent ?? "");
+    if (e.kind === "led") return !reports.led.has(`${e.board ?? ""}/${e.ref}`);
+    if (e.kind === "pr-seen") return !reports.prs.some((p) => p.url === e.url && (!e.base || p.base === e.base));
+    return true;
+  });
+  if (!fresh.length || !remember(session, fresh)) return;
+  startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen") });
+}
+
+// ---------------------------------------------------------------------------
+// flush
+
+export async function flush() {
+  const session = sessionId({ env: process.env });
+  if (!session) return;
+  const stop = process.env.LOGBOOK_FLUSH_STOP === "1";
+  const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const now = Date.now();
+  const state = loadSession(session);
+  let reports = loadSession(session, undefined, readReports);
+  const logs = flushLogs(state, reports);
+  // Nothing is sent for a session that has no open log.
+  if (!logs.length) return;
+  const { boardOfUrl, callTool, ghBase, rpc, serverFor } = await import("./flight-io.mjs");
+  const server = serverFor(dir);
+  if (!server) return;
+  const fallback = state.board ?? knownBoards(session, state)[0] ?? boardOfUrl(server);
+  const boardFor = (l) => l.board ?? fallback;
+  let timers = loadTimers(session);
+  if (capsDue(timers, now)) {
+    const on = boardFor(logs.at(-1));
+    if (!on) return;
+    // What Logbook takes, read from its tool list: nothing is sent to a server that would misread it.
+    const result = await rpc(server, on, "tools/list", {}, FLUSH_TIMEOUT_MS);
+    const caps = result ? capsIn(result) : null;
+    const patch = { capsAt: now, capsFailed: !caps, capsTouches: caps?.touches === true, capsStatuses: caps?.statuses === true };
+    saveTimers(session, patch);
+    timers = { ...timers, ...patch };
+  }
+
+  if (timers.capsTouches) {
+    // A pull request opened without --base: GitHub knows its base.
+    const ask = basesToAsk(reports).slice(-3);
+    if (ask.length && remember(session, ask.map((p) => ({ kind: "base-asked", url: p.url })))) {
+      for (const p of ask) {
+        const base = await ghBase(p.url, FLUSH_TIMEOUT_MS);
+        if (isBranch(base)) remember(session, [{ kind: "pr-seen", url: p.url, ref: p.ref, ...(p.board ? { board: p.board } : {}), base, ...(p.agent ? { agent: p.agent } : {}) }]);
+      }
+      reports = loadSession(session, undefined, readReports);
+    }
+    const due = reportsDue({ logs, state: reports, timers, now, stop }).filter((d) => boardFor(d));
+    if (due.length) {
+      saveTimers(session, { sentAt: now });
+      if (remember(session, due.map((d) => ({ kind: "sent", ref: d.ref, ...(d.board ? { board: d.board } : {}), n: d.n, ...(d.base ? { base: d.base } : {}) })))) {
+        await Promise.all(due.map((d) => callTool(server, boardFor(d), "report_run", { ref: d.ref, session, touches: d.touches, ...(d.base ? { base_branch: d.base } : {}) }, FLUSH_TIMEOUT_MS)));
+      }
+    }
+  }
+
+  if (timers.capsStatuses) {
+    const todo = milestonesDue({ logs, state: reports }).filter((m) => boardFor(m));
+    if (!todo.length) return;
+    // Taken first, by this flush alone: two at once never post one twice.
+    const by = randomUUID();
+    if (!remember(session, todo.map((m) => ({ kind: "posted", key: m.key, by })))) return;
+    const now2 = loadSession(session, undefined, readReports);
+    for (const m of todo.filter((t) => now2.posted.get(t.key) === by)) {
+      const base = now2.prs.find((p) => p.url === m.url)?.base ?? null;
+      await callTool(server, boardFor(m), "send_message", { board: true, kind: "status", item: Number(m.ref.split("-").pop()), body: statusText(m, base) }, FLUSH_TIMEOUT_MS);
+    }
+  }
+}

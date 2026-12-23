@@ -1,0 +1,363 @@
+// What a session tells Logbook on its own, as pure functions: no disk, no
+// network, no clock, no environment. session-hook.mjs `touched`, `reported`
+// and `flush` are the hooks; report-io.mjs sends.
+//
+// Logbook can warn two agents about a collision only if it knows which files
+// each is changing and which branch each will merge into. An agent reports
+// that itself, late. These hooks report it as it happens:
+//
+//   - before an Edit, Write, MultiEdit or NotebookEdit, the file's path inside
+//     its git repository is remembered. Only the path: never what is written.
+//     A path outside a repository, inside `.git`, or with a part that starts
+//     `.env` is never remembered, so it is never sent;
+//   - the paths go with report_run as `touches`, at most once a minute and
+//     when the agent stops, on each of the session's open logs;
+//   - a pull request's base branch, from `gh pr create` or `gh pr view`, goes
+//     with report_run as `base_branch`;
+//   - a log claimed, a pull request opened and a pull request merged each post
+//     one status to the board channel (send_message, kind "status"), which
+//     people on the board read and no agent is ever handed.
+//
+// Nothing is sent for a session that has no open log, and nothing at all
+// until Logbook says it takes these (report-io.mjs reads its tool list once).
+//
+// A subagent's hooks carry its parent's session id. So that one builder's
+// files are not reported on another builder's log, each path and each claim
+// is kept with a digest of the subagent's id (`agent`), and a log is sent the
+// paths of the agents that claimed it. "" is the session itself. A report goes
+// under the session's own id, so it is sent only on a log the session itself
+// is on (it claimed it, or joined its run as lead, as an orchestrator does):
+// otherwise the report would make it a new participant that seems to build.
+
+/** How often, at most, touches are sent. */
+export const SEND_EVERY_MS = 60_000;
+/** report_run takes at most 500 touches of 300 characters. */
+export const TOUCHES_MAX = 500;
+const PATH_MAX = 300;
+/** report_run's base_branch: at most 255 characters. */
+const BRANCH_MAX = 255;
+/** How long Logbook's answer about what it takes is trusted. */
+export const CAPS_FOR_MS = 6 * 60 * 60_000;
+/** After that question failed: not asked again for this long. */
+export const CAPS_RETRY_MS = 10 * 60_000;
+
+const REF_RE = /^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$/;
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AGENT_RE = /^[0-9a-f]{12}$/;
+const PR_RE = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/([0-9]{1,9})$/;
+/** A branch name git would take, near enough, and nothing that could be read as an option. */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._\/-]{1,255}(?<![./])$/;
+
+const isRef = (v) => typeof v === "string" && REF_RE.test(v);
+const slug = (v) => (typeof v === "string" && SLUG_RE.test(v) ? v : null);
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+export const isBranch = (v) => typeof v === "string" && v.length <= BRANCH_MAX && BRANCH_RE.test(v);
+export const prNumber = (url) => (typeof url === "string" && PR_RE.exec(url)?.[1]) || null;
+
+function parseObject(text) {
+  try {
+    const v = JSON.parse(text);
+    return isObject(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Which paths
+
+/** The absolute path an edit tool is about to write, or null. */
+export function editedPath(input) {
+  if (!isObject(input) || input.hook_event_name !== "PreToolUse" || !isObject(input.tool_input)) return null;
+  if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(input.tool_name)) return null;
+  const path = input.tool_input.file_path ?? input.tool_input.notebook_path;
+  return typeof path === "string" && path ? path : null;
+}
+
+/**
+ * A path relative to its repository, as it may be kept and sent, or null:
+ * empty, out of the repository (`..`), absolute, inside `.git`, a part that
+ * starts `.env` (`.env`, `.env.local`, `.envrc`), a character a path should
+ * not have, or longer than report_run takes. `rel` uses / or \ between parts.
+ */
+export function keptPath(rel) {
+  if (typeof rel !== "string" || !rel || rel.length > PATH_MAX) return null;
+  if (/[\u0000-\u001f\u007f]/.test(rel)) return null;
+  const parts = rel.split(/[\\/]/);
+  if (rel.startsWith("/") || /^[A-Za-z]:/.test(rel)) return null;
+  if (parts.some((p) => p === ".." || p === "" || p === ".")) return null;
+  if (parts.some((p) => p === ".git" || /^\.env/i.test(p))) return null;
+  return parts.join("/");
+}
+
+// ---------------------------------------------------------------------------
+// What is remembered
+
+const logKey = (board, ref) => `${board ?? ""}/${ref}`;
+const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? e.agent : "");
+
+/**
+ * The reporting part of a session's file:
+ *   touches   [{ path, agent }], each once for each agent, oldest first
+ *   took      Map logKey → Set of agents that claimed or joined it
+ *   led       logKeys whose run the session itself joined as lead
+ *   prs       [{ url, number, ref, board, agent, base }]: the pull requests
+ *             seen for the session's logs, each once; `base` the last seen
+ *   milestones [{ key, what, ref, board, url }] to post, each once
+ *   posted    Map milestone key → the `by` of the first flush that took it
+ *   sent      Map logKey → { n, base }: touches and base already sent
+ *   asked     PR urls whose base was asked of gh
+ */
+export function readReports(text) {
+  const touches = [];
+  const seen = new Set();
+  const took = new Map();
+  const led = new Set();
+  const prs = new Map();
+  const milestones = new Map();
+  const posted = new Map();
+  const sent = new Map();
+  const asked = new Set();
+  for (const line of String(text ?? "").split("\n")) {
+    const e = line.trim() ? parseObject(line) : null;
+    if (!e || e.v !== 1) continue;
+    const board = slug(e.board);
+    if (e.kind === "touch") {
+      const path = keptPath(e.path);
+      const agent = agentOf(e);
+      if (path && !seen.has(`${agent}\n${path}`)) {
+        seen.add(`${agent}\n${path}`);
+        touches.push({ path, agent });
+      }
+    } else if (e.kind === "took" && isRef(e.ref)) {
+      const key = logKey(board, e.ref);
+      if (!took.has(key)) took.set(key, new Set());
+      took.get(key).add(agentOf(e));
+    } else if (e.kind === "led" && isRef(e.ref) && !agentOf(e)) {
+      led.add(logKey(board, e.ref));
+    } else if (e.kind === "pr-seen" && isRef(e.ref) && prNumber(e.url)) {
+      const p = prs.get(e.url) ?? { url: e.url, number: prNumber(e.url), ref: e.ref, board, agent: agentOf(e), base: null };
+      if (isBranch(e.base)) p.base = e.base;
+      prs.set(e.url, p);
+    } else if (e.kind === "milestone" && isRef(e.ref) && ["claimed", "pr", "merged"].includes(e.what)) {
+      const url = prNumber(e.url) ? e.url : null;
+      const key = milestoneKey(e.what, board, e.ref, url);
+      if (!milestones.has(key)) milestones.set(key, { key, what: e.what, ref: e.ref, board, url });
+    } else if (e.kind === "posted" && typeof e.key === "string" && typeof e.by === "string") {
+      if (!posted.has(e.key)) posted.set(e.key, e.by);
+    } else if (e.kind === "sent" && isRef(e.ref)) {
+      sent.set(logKey(board, e.ref), { n: Number.isInteger(e.n) ? e.n : 0, base: isBranch(e.base) ? e.base : null });
+    } else if (e.kind === "base-asked" && prNumber(e.url)) {
+      asked.add(e.url);
+    }
+  }
+  return { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], posted, sent, asked };
+}
+
+export const milestoneKey = (what, board, ref, url) => `${what}|${board ?? ""}|${ref}|${prNumber(url) ?? ""}`;
+
+// ---------------------------------------------------------------------------
+// What a finished tool call says
+
+/** The words of a shell command, close enough: quotes off, split on blanks and operators. */
+function words(command) {
+  const out = [];
+  const re = /'([^']*)'|"((?:\\.|[^"\\])*)"|([^\s;&|()<>]+)|([;&|()]+)/g;
+  for (const m of String(command ?? "").matchAll(re)) out.push(m[4] !== undefined ? { op: m[4] } : m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+/** Each `gh pr <verb> …` in a command, as { verb, args }. */
+export function ghPr(command) {
+  const all = words(command);
+  const found = [];
+  for (let i = 0; i < all.length; i++) {
+    if (typeof all[i] !== "string" || !/(^|\/)gh$/.test(all[i]) || all[i + 1] !== "pr" || typeof all[i + 2] !== "string") continue;
+    const args = [];
+    for (let j = i + 3; j < all.length && typeof all[j] === "string"; j++) args.push(all[j]);
+    found.push({ verb: all[i + 2], args });
+  }
+  return found;
+}
+
+/** A flag's value: `--base x`, `--base=x`, `-B x`. */
+function flag(args, long, short) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === long || (short && args[i] === short)) return args[i + 1] ?? null;
+    if (args[i].startsWith(`${long}=`)) return args[i].slice(long.length + 1);
+  }
+  return null;
+}
+
+/** What a shell command printed, stdout and stderr. */
+const printed = (input) => (isObject(input.tool_response) ? ["stdout", "stderr"].map((k) => (typeof input.tool_response[k] === "string" ? input.tool_response[k] : "")).join("\n") : "");
+
+/** What `gh pr view` printed, as { url, base, merged, title }: from --json, or from its plain (non-terminal) form. */
+export function prViewed(out) {
+  const json = parseObject(String(out ?? "").trim());
+  if (json) {
+    return {
+      url: prNumber(json.url) ? json.url : null,
+      base: isBranch(json.baseRefName) ? json.baseRefName : null,
+      merged: json.state === "MERGED" || (typeof json.mergedAt === "string" && json.mergedAt !== ""),
+      title: typeof json.title === "string" ? json.title : "",
+    };
+  }
+  const field = (name) => new RegExp(`^${name}:\\t(.*)$`, "m").exec(String(out ?? ""))?.[1]?.trim() ?? null;
+  const url = field("url");
+  return { url: prNumber(url) ? url : null, base: null, merged: field("state") === "MERGED", title: field("title") ?? "" };
+}
+
+const refIn = (text, logs) => logs.filter((l) => new RegExp(`\\b${l.ref}\\b`, "i").test(text));
+
+/**
+ * The events a finished tool call adds, for a session whose open logs are
+ * `logs` ([{ ref, board }]), as seen by `agent` ("" for the session itself):
+ *   claims       → took (and a "claimed" milestone for a claim, not a join)
+ *   gh pr create → pr-seen (with --base), and a "pr" milestone
+ *   gh pr view   → pr-seen with its base; a "merged" milestone once merged
+ *   gh pr merge  → a "merged" milestone
+ *   report_run with a pr → pr-seen, and a "pr" milestone
+ * `claims` is session-rules.mjs claimsIn's answer for the same input.
+ */
+export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) {
+  if (!isObject(input) || input.hook_event_name !== "PostToolUse" || !isObject(input.tool_input)) return [];
+  const tag = agent ? { agent } : {};
+  const events = [];
+  // A lead builds nothing, and a reviewer or an observer only watches; the
+  // session's own lead join is kept, so its subagents' reports may go there.
+  for (const c of claims) if (c.kind === "claim" && isRef(c.ref) && c.role === "lead" && !agent) events.push({ kind: "led", ref: c.ref, ...(c.board ? { board: c.board } : {}) });
+  claims = claims.filter((c) => c.kind === "claim" && isRef(c.ref) && c.role !== "lead");
+  for (const c of claims) {
+    events.push({ kind: "took", ref: c.ref, ...(c.board ? { board: c.board } : {}), ...tag });
+    if (!c.role) events.push({ kind: "milestone", what: "claimed", ref: c.ref, ...(c.board ? { board: c.board } : {}) });
+  }
+  // The session's logs, with the ones just claimed: which of them this agent has.
+  const all = [...logs];
+  for (const c of claims) if (!all.some((l) => l.ref === c.ref && l.board === (c.board ?? null))) all.push({ ref: c.ref, board: c.board ?? null });
+  const mine = all.filter((l) => (state.took.get(logKey(l.board, l.ref)) ?? new Set([""])).has(agent) || claims.some((c) => c.ref === l.ref));
+  const known = (url) => state.prs.find((p) => p.url === url) ?? null;
+  const pr = (url, log, base) => {
+    events.push({ kind: "pr-seen", url, ref: log.ref, ...(log.board ? { board: log.board } : {}), ...(base ? { base } : {}), ...tag });
+  };
+
+  if (input.tool_name === "Bash") {
+    const command = typeof input.tool_input.command === "string" ? input.tool_input.command : "";
+    const out = printed(input);
+    for (const { verb, args } of ghPr(command)) {
+      if (verb === "create") {
+        const url = /https:\/\/\S+\/pull\/[0-9]+/.exec(out)?.[0] ?? null;
+        if (!prNumber(url)) continue;
+        // The log its title, branch or words name, else the one this agent claimed last.
+        const pool = mine.length ? mine : all;
+        const log = (refIn(command, pool).length ? refIn(command, pool) : pool).at(-1);
+        if (!log) continue;
+        const base = flag(args, "--base", "-B");
+        pr(url, log, isBranch(base) ? base : null);
+        events.push({ kind: "milestone", what: "pr", ref: log.ref, ...(log.board ? { board: log.board } : {}), url });
+      } else if (verb === "view") {
+        const seen = prViewed(out);
+        if (!seen.url) continue;
+        const was = known(seen.url);
+        const log = was ? { ref: was.ref, board: was.board } : refIn(seen.title, mine.length ? mine : all).at(-1);
+        if (!log) continue;
+        if (!was || (seen.base && seen.base !== was.base)) pr(seen.url, log, seen.base);
+        if (seen.merged) events.push({ kind: "milestone", what: "merged", ref: log.ref, ...(log.board ? { board: log.board } : {}), url: seen.url });
+      } else if (verb === "merge") {
+        if (args.includes("--auto") || !/\bmerged\b/i.test(out) || /\bnot merged\b|\bfailed\b/i.test(out)) continue;
+        const named = args.find((a) => !a.startsWith("-") && (prNumber(a) || /^[0-9]{1,9}$/.test(a)));
+        const n = named ? prNumber(named) ?? named : null;
+        const was = n ? state.prs.find((p) => p.number === n) : null;
+        if (was) events.push({ kind: "milestone", what: "merged", ref: was.ref, ...(was.board ? { board: was.board } : {}), url: was.url });
+      }
+    }
+    return events;
+  }
+
+  // report_run with a pull request, the tool itself.
+  const m = /^mcp__(.*logbook.*)__([a-z_]+)$/i.exec(typeof input.tool_name === "string" ? input.tool_name : "");
+  if (m && m[2] === "report_run" && prNumber(input.tool_input.pr) && !["reviewer", "observer"].includes(input.tool_input.role)) {
+    const ref = typeof input.tool_input.ref === "string" ? input.tool_input.ref.trim().toUpperCase() : null;
+    const log = all.find((l) => l.ref === ref || l.ref.endsWith(`-${ref}`));
+    if (log && !known(input.tool_input.pr)) {
+      pr(input.tool_input.pr, log, null);
+      events.push({ kind: "milestone", what: "pr", ref: log.ref, ...(log.board ? { board: log.board } : {}), url: input.tool_input.pr });
+    }
+  }
+  return events;
+}
+
+// ---------------------------------------------------------------------------
+// What to send
+
+/**
+ * The report_run calls due now, for the session's open logs ([{ ref, board }]):
+ * [{ ref, board, touches, base, n }]. A log is sent the paths of the agents
+ * that claimed it (the session's own when none is known) and the base of its
+ * latest pull request, when either changed since it was last sent: new paths
+ * once a minute has passed since the last send, or at `stop` (the agent is
+ * stopping); a new base at once. A log whose pull request merged is sent
+ * nothing more.
+ */
+export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
+  const waited = stop || now - (timers.sentAt ?? 0) >= SEND_EVERY_MS;
+  const due = [];
+  for (const l of logs) {
+    if (mergedLog(state, l.ref, l.board ?? null)) continue;
+    const key = logKey(l.board, l.ref);
+    if (!onRun(state, key)) continue;
+    const agents = state.took.get(key) ?? new Set([""]);
+    const paths = [...new Set(state.touches.filter((t) => agents.has(t.agent)).map((t) => t.path))].slice(-TOUCHES_MAX);
+    const base = state.prs.filter((p) => p.ref === l.ref && (p.board ?? null) === (l.board ?? null) && p.base).at(-1)?.base ?? null;
+    const was = state.sent.get(key) ?? { n: 0, base: null };
+    // A new base is sent at once: it changes rarely, and it is what others merge against.
+    if ((waited && paths.length > was.n) || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: paths, base, n: paths.length });
+  }
+  return due;
+}
+
+/** The milestones not yet posted, for the session's open logs. */
+export function milestonesDue({ logs, state }) {
+  return state.milestones.filter((m) => !state.posted.has(m.key) && logs.some((l) => l.ref === m.ref && (l.board ?? null) === (m.board ?? null)));
+}
+
+/** Whether the session itself is on the log's run: it claimed it, led it, or (claimed before these hooks kept who) nothing says otherwise. */
+const onRun = (state, key) => (!state.took.has(key) && !state.led.has(key)) || state.led.has(key) || state.took.get(key).has("");
+
+/** Whether a pull request of the log merged: its work is in, so its touches are no longer sent. */
+export const mergedLog = (state, ref, board) => state.milestones.some((m) => m.what === "merged" && m.ref === ref && (m.board ?? null) === (board ?? null));
+
+/**
+ * Whether a flush would have anything to do now: Logbook's tools to read, a
+ * report or a status due, or a base to ask gh for. What a Logbook was found
+ * not to take is not counted.
+ */
+export function flushDue({ logs, state, timers = {}, now, stop = false }) {
+  if (!logs.length) return false;
+  if (capsDue(timers, now)) return true;
+  if (timers.capsTouches && (reportsDue({ logs, state, timers, now, stop }).length || basesToAsk(state).length)) return true;
+  return Boolean(timers.capsStatuses && milestonesDue({ logs, state }).length);
+}
+
+/** The pull requests whose base nobody has said yet, and gh has not been asked about. */
+export const basesToAsk = (state) => state.prs.filter((p) => !p.base && !state.asked.has(p.url));
+
+/** The status a milestone posts: one line people on the board read. */
+export function statusText(m, base = null) {
+  const n = prNumber(m.url);
+  if (m.what === "claimed") return `Claimed ${m.ref}.`;
+  if (m.what === "pr") return `Opened pull request #${n} for ${m.ref}${base ? ` into ${base}` : ""}: ${m.url}`;
+  return `Merged pull request #${n} for ${m.ref}: ${m.url}`;
+}
+
+/** Whether Logbook's tools/list answer takes what these hooks send: { touches, statuses }. */
+export function capsIn(result) {
+  const tools = Array.isArray(result?.tools) ? result.tools : [];
+  const props = (name) => tools.find((t) => isObject(t) && t.name === name)?.inputSchema?.properties ?? {};
+  const kind = props("send_message").kind;
+  const kinds = Array.isArray(kind?.enum) ? kind.enum : [];
+  return { touches: isObject(props("report_run").base_branch), statuses: kinds.includes("status") };
+}
+
+/** Whether to ask Logbook again what it takes. */
+export const capsDue = (timers, now) => now - (timers.capsAt ?? 0) >= (timers.capsFailed ? CAPS_RETRY_MS : CAPS_FOR_MS);

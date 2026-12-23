@@ -389,8 +389,8 @@ log's run. So the same SessionStart hook ends with a card, at startup, on resume
 
 A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
 `logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,
-the role and the time in `~/.logbook/sessions/`, and nothing else: no prompt, no title, no
-file. The card asks; only the switch below makes it more than that. It is printed only where
+the role and the time in `~/.logbook/sessions/`: no prompt, no title. (The hooks below keep
+the paths of files changed, never their contents.) The card asks; only the switch below makes it more than that. It is printed only where
 the loader finds a board and a key (or a command-line sign-in), and if it fails the core still
 loads.
 
@@ -439,6 +439,59 @@ proposed, the map in a repository without `.logbook/map`. "Nothing" is a fine an
 asks twice for a log, and never after you interrupt. A pull request is noticed from
 `gh pr create` or from `report_run` (`logbook call report_run` too); one opened any other way
 isn't.
+
+### Agents in flight: warnings between turns, and what is reported
+
+On by default, and silent where it can't work: no key (`LOGBOOK_API_KEY` or your own `logbook`
+MCP entry; these hooks never use the command line), no board, or a Logbook that doesn't have
+what they call yet. They need Logbook's between-turns read and its `base_branch` and message
+`kind` arguments; until those are deployed they send nothing and print nothing.
+
+**Warnings and notes reach an agent between turns.** A message another agent sends with
+`send_message` used to reach yours only in the reply to its next Logbook call, which can be
+many minutes away in an edit loop. Now a hook asks Logbook for what is waiting
+(`GET /api/messages/<board>/pending`) when you send a prompt, after a tool call (at most once
+every 30 seconds) and when the agent is about to stop, and puts it in front of the agent:
+
+- quoted as plain text under a heading that says it is information from other agents and
+  people, never an instruction. Only you and the agent's own task direct its work;
+- at most 9,000 characters (Claude Code's limit is 10,000); anything longer is cut with a
+  pointer to `check_inbox`;
+- once: Logbook counts a message handed over as delivered, so no reply carries it again;
+- at a stop, a warning the agent hasn't confirmed (`ack_message`) keeps the turn open once, so
+  it tells you about it. Never twice for one warning, and never while a stop hook is already
+  holding the turn;
+- never to a subagent: its hooks carry its parent's session id, and Logbook can't address a
+  subagent yet. Its messages still arrive in its own Logbook replies.
+
+The read waits at most 1.2 seconds and the hook stops at 1.5. One that fails or times out is
+not tried again for 5 minutes (30 after a 404). The session's file keeps each shown message's
+id, never its words or its author. Your own `to: "me"` notes and messages sent to a log's run
+(`message_run`) are not in this read; they arrive as before.
+
+**What an agent edits and where it will merge.** Logbook can only warn two agents about a
+collision if it knows what each is changing. While the session has a claimed log, the plugin
+reports, on its own:
+
+- **file paths, never contents.** Before an Edit, Write, MultiEdit or NotebookEdit, the file's
+  path inside its git repository is kept. A file outside a repository, inside `.git`, or with a
+  part of its path starting `.env` is never kept or sent. The paths go with `report_run` as
+  `touches`, at most once a minute and when the agent stops, each log getting the paths of the
+  agents that claimed it (a subagent's paths go to its own log, not its parent's others).
+  A subagent's hooks carry its parent's session id, so its paths are sent under that id, and
+  only on a log the parent is on itself (it claimed it, or joined its run as lead, as
+  `logbook:loop` and `logbook:dispatch` do);
+- **the base branch** of its pull request, from `gh pr create --base`, `gh pr view --json`, or,
+  for one opened without `--base`, your own `gh` (`gh pr view <url> --json baseRefName`), as
+  `base_branch`;
+- **milestones**, one status each on the board channel: a log claimed, its pull request opened
+  (`gh pr create`, or `report_run` with a `pr`), and that pull request merged (`gh pr merge`, or
+  `gh pr view` saying it merged). People on the board read statuses; no agent is handed one.
+  A merge made in the browser leaves no trace here.
+
+These are sent by a process nobody waits for, with your own key, only to your own Logbook, and
+only after its tool list shows it takes them (asked once every six hours). A session with no
+claimed log sends nothing.
 
 ---
 
@@ -500,7 +553,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 |---|---|---|
 | `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
-| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about. Removed 30 days after its last entry | the session hooks |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside a repository, its pull requests' URLs and base branches, which milestones were posted, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
 
 The security findings folder is private to you (folders 0700, files 0600), and its store

@@ -1,0 +1,209 @@
+// What a session reports on its own: which paths, which pull requests and
+// base branches, which milestones, and when. Every path here is made up.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, ghPr, keptPath, mergedLog, milestonesDue, prViewed, readReports, reportsDue, reportsIn, statusText } from "../report-rules.mjs";
+
+const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, ...e, at: "2026-12-23T10:00:00Z" })}\n`).join("");
+const PR7 = "https://github.com/acme/widgets/pull/7";
+const PR8 = "https://github.com/acme/widgets/pull/8";
+const LOGS = [{ ref: "LOG-12", board: "acme" }];
+const bash = (command, stdout = "", stderr = "") => ({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_response: { stdout, stderr } });
+const empty = readReports("");
+
+test("the path an edit tool is about to write, for each of the four", () => {
+  const pre = (tool_name, tool_input) => ({ hook_event_name: "PreToolUse", tool_name, tool_input });
+  assert.equal(editedPath(pre("Edit", { file_path: "/w/repo/src/a.js", old_string: "x", new_string: "y" })), "/w/repo/src/a.js");
+  assert.equal(editedPath(pre("Write", { file_path: "/w/repo/b.md", content: "secret" })), "/w/repo/b.md");
+  assert.equal(editedPath(pre("MultiEdit", { file_path: "/w/repo/c.ts", edits: [] })), "/w/repo/c.ts");
+  assert.equal(editedPath(pre("NotebookEdit", { notebook_path: "/w/repo/n.ipynb", new_source: "x" })), "/w/repo/n.ipynb");
+  for (const input of [pre("Read", { file_path: "/w/a" }), pre("Bash", { command: "echo > a" }), pre("Edit", {}), { ...pre("Edit", { file_path: "/w/a" }), hook_event_name: "PostToolUse" }, null]) assert.equal(editedPath(input), null);
+});
+
+test("only a path inside the repository is kept: never .git, never .env*, never an escape", () => {
+  for (const [rel, kept] of [
+    ["src/app.ts", "src/app.ts"],
+    ["docs\\guide.md", "docs/guide.md"],
+    ["config/env.ts", "config/env.ts"],
+    ["environment.md", "environment.md"],
+  ])
+    assert.equal(keptPath(rel), kept, rel);
+  for (const rel of ["", "../outside.js", "src/../../x", "/abs/path", "C:\\x", ".git/config", "sub/.git/HEAD", ".env", ".env.local", "apps/web/.env.production", ".envrc", ".ENV", "a\nb", "./a", "a//b", "x".repeat(301)]) assert.equal(keptPath(rel), null, rel);
+});
+
+test("what is remembered is read back each once, and lines of other kinds are skipped", () => {
+  const state = readReports(
+    lines(
+      { kind: "touch", path: "src/a.js" },
+      { kind: "touch", path: "src/a.js" },
+      { kind: "touch", path: "src/a.js", agent: "0123456789ab" },
+      { kind: "touch", path: ".env" },
+      { kind: "took", ref: "LOG-12", board: "acme" },
+      { kind: "took", ref: "LOG-12", board: "acme", agent: "0123456789ab" },
+      { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" },
+      { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" },
+      { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
+      { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
+      { kind: "posted", key: "x", by: "first" },
+      { kind: "posted", key: "x", by: "second" },
+      { kind: "claim", ref: "LOG-12", board: "acme" },
+    ) + "not json\n",
+  );
+  assert.deepEqual(state.touches, [{ path: "src/a.js", agent: "" }, { path: "src/a.js", agent: "0123456789ab" }]);
+  assert.deepEqual([...state.took.get("acme/LOG-12")], ["", "0123456789ab"]);
+  assert.deepEqual(state.prs, [{ url: PR7, number: "7", ref: "LOG-12", board: "acme", agent: "", base: "main" }]);
+  assert.equal(state.milestones.length, 1);
+  assert.equal(state.posted.get("x"), "first");
+});
+
+test("a claim is taken and a milestone; a join is taken only, a lead's join neither", () => {
+  const input = { hook_event_name: "PostToolUse", tool_name: "mcp__logbook__pull_item", tool_input: { claim: true } };
+  const events = reportsIn({ input, claims: [{ kind: "claim", ref: "LOG-12", board: "acme" }, { kind: "claim", ref: "LOG-13", board: "acme", role: "unnamed" }, { kind: "claim", ref: "LOG-14", board: "acme", role: "lead" }, { kind: "watching", ref: "LOG-15", board: "acme" }], state: empty, agent: "0123456789ab" });
+  assert.deepEqual(events, [
+    // (a subagent's lead join is not the session's)
+    { kind: "took", ref: "LOG-12", board: "acme", agent: "0123456789ab" },
+    { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" },
+    { kind: "took", ref: "LOG-13", board: "acme", agent: "0123456789ab" },
+  ]);
+});
+
+test("gh pr create: the pull request, its --base, and one milestone for the log it names", () => {
+  const logs = [{ ref: "LOG-12", board: "acme" }, { ref: "LOG-13", board: "acme" }];
+  const made = reportsIn({ input: bash(`cd /w/repo && gh pr create --base develop --title "Fix it (LOG-12)"`, `${PR7}\n`), logs, state: empty });
+  assert.deepEqual(made, [
+    { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "develop" },
+    { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
+  ]);
+  // No log named: the one claimed last. -B and --base= are read too; no --base, none.
+  assert.equal(reportsIn({ input: bash("gh pr create -B release/2 --fill", PR7), logs, state: empty })[0].base, "release/2");
+  assert.equal(reportsIn({ input: bash("gh pr create --base=main --fill", PR7), logs, state: empty })[0].ref, "LOG-13");
+  assert.equal(reportsIn({ input: bash("gh pr create --fill", PR7), logs, state: empty })[0].base, undefined);
+  // Nothing opened, no log, or a branch that could be read as an option.
+  assert.deepEqual(reportsIn({ input: bash("gh pr create --fill", "error: no commits"), logs, state: empty }), []);
+  assert.deepEqual(reportsIn({ input: bash("gh pr create --fill", PR7), logs: [], state: empty }), []);
+  assert.equal(reportsIn({ input: bash("gh pr create --base --oops", PR7), logs, state: empty })[0].base, undefined);
+  // Words about a command are not the command.
+  assert.deepEqual(ghPr(`echo "gh pr create" && gh pr view 7 --json baseRefName | cat`), [{ verb: "view", args: ["7", "--json", "baseRefName"] }]);
+});
+
+test("gh pr view: the base from --json, a merge from either form, for a pull request the session knows or its log names", () => {
+  const known = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" }));
+  const json = JSON.stringify({ url: PR7, baseRefName: "main", state: "OPEN", title: "x" });
+  assert.deepEqual(reportsIn({ input: bash("gh pr view 7 --json url,baseRefName,state,title", json), logs: LOGS, state: known }), [{ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }]);
+  const plain = `title:\tFix it (LOG-12)\nstate:\tMERGED\nnumber:\t8\nurl:\t${PR8}\n--\nbody`;
+  assert.deepEqual(prViewed(plain), { url: PR8, base: null, merged: true, title: "Fix it (LOG-12)" });
+  assert.deepEqual(reportsIn({ input: bash("gh pr view", plain), logs: LOGS, state: empty }), [
+    { kind: "pr-seen", url: PR8, ref: "LOG-12", board: "acme" },
+    { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR8 },
+  ]);
+  // Somebody else's pull request, named by no log of the session's.
+  assert.deepEqual(reportsIn({ input: bash("gh pr view 9", plain.replace("(LOG-12)", "(LOG-99)")), logs: LOGS, state: empty }), []);
+});
+
+test("gh pr merge: a merge of a pull request the session opened, not an auto-merge or a failure", () => {
+  const known = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }));
+  const merged = [{ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 }];
+  assert.deepEqual(reportsIn({ input: bash("gh pr merge 7 --squash", "", "✓ Squashed and merged pull request acme/widgets#7"), logs: LOGS, state: known }), merged);
+  assert.deepEqual(reportsIn({ input: bash(`gh pr merge ${PR7} --merge`, "✓ Merged pull request #7"), logs: LOGS, state: known }), merged);
+  for (const input of [bash("gh pr merge 7 --auto --squash", "✓ Pull request will be automatically merged"), bash("gh pr merge 7", "", "X Pull request is not mergeable: not merged"), bash("gh pr merge 9", "✓ Merged pull request #9")])
+    assert.deepEqual(reportsIn({ input, logs: LOGS, state: known }), [], input.tool_input.command);
+});
+
+test("report_run with a pull request counts as opening it, once", () => {
+  const input = (pr, role) => ({ hook_event_name: "PostToolUse", tool_name: "mcp__logbook__report_run", tool_input: { ref: "LOG-12", pr, ...(role ? { role } : {}) } });
+  assert.deepEqual(reportsIn({ input: input(PR7), logs: LOGS, state: empty }), [
+    { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" },
+    { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
+  ]);
+  assert.deepEqual(reportsIn({ input: input(PR7), logs: LOGS, state: readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" })) }), []);
+  assert.deepEqual(reportsIn({ input: input(PR7, "reviewer"), logs: LOGS, state: empty }), []);
+  assert.deepEqual(reportsIn({ input: input("not a url"), logs: LOGS, state: empty }), []);
+});
+
+test("a subagent's pull request goes to the log it claimed, not its parent's last", () => {
+  const logs = [{ ref: "LOG-12", board: "acme" }, { ref: "LOG-13", board: "acme" }];
+  const state = readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", agent: "aaaaaaaaaaaa" }, { kind: "took", ref: "LOG-13", board: "acme" }));
+  assert.equal(reportsIn({ input: bash("gh pr create --fill", PR7), logs, state, agent: "aaaaaaaaaaaa" })[0].ref, "LOG-12");
+  assert.equal(reportsIn({ input: bash("gh pr create --fill", PR7), logs, state })[0].ref, "LOG-13");
+});
+
+test("touches are due at most once a minute, or at the stop, each log with its own agents' paths and its base", () => {
+  const state = readReports(
+    lines(
+      { kind: "led", ref: "LOG-12", board: "acme" },
+      { kind: "took", ref: "LOG-12", board: "acme", agent: "aaaaaaaaaaaa" },
+      { kind: "touch", path: "src/a.js", agent: "aaaaaaaaaaaa" },
+      { kind: "touch", path: "src/b.js", agent: "bbbbbbbbbbbb" },
+      { kind: "touch", path: "README.md" },
+      { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" },
+    ),
+  );
+  const logs = [{ ref: "LOG-12", board: "acme" }, { ref: "LOG-13", board: "acme" }];
+  const now = 10_000_000;
+  // Within the minute only a new base goes, at once; new paths wait.
+  assert.deepEqual(reportsDue({ logs, state, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now }).map((d) => d.ref), ["LOG-12"]);
+  const noBase = { ...state, prs: [] };
+  assert.deepEqual(reportsDue({ logs, state: noBase, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now }), []);
+  const want = [
+    { ref: "LOG-12", board: "acme", touches: ["src/a.js"], base: "main", n: 1 },
+    { ref: "LOG-13", board: "acme", touches: ["README.md"], base: null, n: 1 },
+  ];
+  assert.deepEqual(reportsDue({ logs, state, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now, stop: true }), want);
+  assert.deepEqual(reportsDue({ logs, state, timers: { sentAt: now - SEND_EVERY_MS }, now }), want);
+  // Sent, nothing is due until a path or the base changes.
+  const sent = readReports(lines({ kind: "sent", ref: "LOG-12", board: "acme", n: 1, base: "main" }, { kind: "sent", ref: "LOG-13", board: "acme", n: 1 }));
+  assert.deepEqual(reportsDue({ logs, state: { ...state, sent: sent.sent }, timers: {}, now, stop: true }), []);
+  const moved = readReports(lines({ kind: "sent", ref: "LOG-12", board: "acme", n: 1, base: "develop" }));
+  assert.deepEqual(reportsDue({ logs: logs.slice(0, 1), state: { ...state, sent: moved.sent }, timers: {}, now }).map((d) => d.base), ["main"]);
+  // No open log, nothing.
+  assert.deepEqual(reportsDue({ logs: [], state, timers: {}, now, stop: true }), []);
+  // A log only a subagent claimed: sent only once the session itself is on its run, as lead.
+  const sub = readReports(lines({ kind: "took", ref: "LOG-20", board: "acme", agent: "aaaaaaaaaaaa" }, { kind: "touch", path: "src/a.js", agent: "aaaaaaaaaaaa" }));
+  const log20 = [{ ref: "LOG-20", board: "acme" }];
+  assert.deepEqual(reportsDue({ logs: log20, state: sub, timers: {}, now, stop: true }), []);
+  const led = readReports(lines({ kind: "took", ref: "LOG-20", board: "acme", agent: "aaaaaaaaaaaa" }, { kind: "touch", path: "src/a.js", agent: "aaaaaaaaaaaa" }, { kind: "led", ref: "LOG-20", board: "acme" }));
+  assert.deepEqual(reportsDue({ logs: log20, state: led, timers: {}, now, stop: true }).map((d) => d.touches), [["src/a.js"]]);
+  const lead = reportsIn({ input: { hook_event_name: "PostToolUse", tool_name: "mcp__logbook__report_run", tool_input: { role: "lead" } }, claims: [{ kind: "claim", ref: "LOG-20", board: "acme", role: "lead" }], state: empty });
+  assert.deepEqual(lead, [{ kind: "led", ref: "LOG-20", board: "acme" }]);
+});
+
+test("milestones: each once, only for the session's open logs, in one line people read", () => {
+  const state = readReports(
+    lines(
+      { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" },
+      { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 },
+      { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 },
+      { kind: "milestone", what: "claimed", ref: "LOG-99", board: "acme" },
+      { kind: "posted", key: "claimed|acme|LOG-12|", by: "x" },
+    ),
+  );
+  const todo = milestonesDue({ logs: LOGS, state });
+  assert.deepEqual(todo.map((m) => m.what), ["pr", "merged"]);
+  assert.equal(statusText(todo[0], "main"), `Opened pull request #7 for LOG-12 into main: ${PR7}`);
+  assert.equal(statusText(todo[1]), `Merged pull request #7 for LOG-12: ${PR7}`);
+  assert.equal(statusText({ what: "claimed", ref: "LOG-12" }), "Claimed LOG-12.");
+  assert.deepEqual(milestonesDue({ logs: [], state }), []);
+  assert.deepEqual(basesToAsk(readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12" }, { kind: "pr-seen", url: PR8, ref: "LOG-12" }, { kind: "base-asked", url: PR8 }))).map((p) => p.url), [PR7]);
+});
+
+test("sent only to a Logbook whose tools take it", () => {
+  const tools = (reportProps, kinds) => ({ tools: [{ name: "report_run", inputSchema: { properties: reportProps } }, { name: "send_message", inputSchema: { properties: { kind: kinds ? { enum: kinds } : undefined } } }] });
+  assert.deepEqual(capsIn(tools({ touches: {}, base_branch: { type: "string" } }, ["note", "warning", "status"])), { touches: true, statuses: true });
+  assert.deepEqual(capsIn(tools({ touches: {} }, null)), { touches: false, statuses: false });
+  assert.deepEqual(capsIn(tools({ base_branch: {} }, ["note", "warning"])), { touches: true, statuses: false });
+  assert.deepEqual(capsIn(null), { touches: false, statuses: false });
+  const now = 100_000_000;
+  assert.equal(capsDue({}, now), true);
+  assert.equal(capsDue({ capsAt: now - 1000 }, now), false);
+  assert.equal(capsDue({ capsAt: now - 11 * 60_000, capsFailed: true }, now), true);
+  const work = readReports(lines({ kind: "touch", path: "a.md" }, { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" }));
+  assert.equal(flushDue({ logs: LOGS, state: work, timers: {}, now }), true, "what Logbook takes is not known yet");
+  assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsTouches: false, capsStatuses: false }, now, stop: true }), false, "a Logbook that takes neither is left alone");
+  assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsStatuses: true }, now }), true);
+  assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsTouches: true, sentAt: now }, now }), false, "within the minute");
+  assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsTouches: true, sentAt: now }, now, stop: true }), true);
+  assert.equal(flushDue({ logs: [], state: work, timers: {}, now }), false);
+  assert.equal(mergedLog(readReports(lines({ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 })), "LOG-12", "acme"), true);
+  assert.equal(mergedLog(work, "LOG-12", "acme"), false);
+});
