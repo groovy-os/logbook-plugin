@@ -28,6 +28,8 @@ export const CORE_BUDGET = 8_000;
 export const FETCH_TIMEOUT_MS = 2_000;
 /** The loader stops, silently, after this long whatever it is doing. */
 export const TOTAL_BUDGET_MS = 8_000;
+/** How long the `logbook` command line may take for one answer, when there is no key. */
+export const CLI_TIMEOUT_MS = 5_000;
 /** Redirects followed, and only to the same host (give or take a leading `www.`). */
 export const MAX_REDIRECTS = 2;
 /** Where a key from LOGBOOK_API_KEY goes when nothing names a server. */
@@ -258,6 +260,53 @@ export function resolveBoard({ bs = {}, boardUrl = null }) {
   if (bs.source === "default" && (bs.reason === "server-mismatch" || bs.reason === "bad-server") && bs.file_board)
     return { mismatch: bs.file_server || "an invalid server" };
   return { board: boardUrl ? boardFromMcpUrl(boardUrl) : null };
+}
+
+// ---------------------------------------------------------------------------
+// No key: the `logbook` command line
+//
+// A person signed in with `logbook login` reaches every board of theirs from
+// any folder, so where no key is found the command line is asked instead. The
+// plugin never opens its store and never sees its token.
+
+/** The server the person's own `logbook` MCP entry names, or null. */
+export function ownServer(mcp = {}) {
+  const own = mcp.local || mcp.user || null;
+  return own ? originOf(own.url) : null;
+}
+
+/** The hosted Logbook as the command line records it: board.sh drops the `www.`, a sign-in keeps it. */
+const asSignedIn = (origin) => (sameLogbookHost(DEFAULT_ORIGIN, origin) ? DEFAULT_ORIGIN : origin);
+
+/**
+ * What to ask the command line for: { board, server }, or null when no board is
+ * named (it is never guessed). `bs` is board.sh's answer, given ownServer's
+ * when there is one. `server` is the one the sign-in must be for:
+ *   the person's own MCP entry's, when they have one that holds no key;
+ *   else, for a board out of the repo's file, the file's. The command line only
+ *   uses a sign-in made for that very server, and asks nothing of any other;
+ *   else null, the one they signed in to.
+ */
+export function cliRoute({ mcp = {}, bs = {} }) {
+  const own = ownServer(mcp);
+  const { board } = resolveBoard({ bs, boardUrl: own ? (mcp.local || mcp.user).url : null });
+  if (!board) return null;
+  if (own) return { board, server: asSignedIn(own) };
+  if (bs.source !== "file") return { board, server: null };
+  const server = originOf(bs.file_server);
+  return server ? { board, server: asSignedIn(server) } : null;
+}
+
+/** `logbook harness … --json`'s answer as { markdown, stale, fetchedAt }, or null when it isn't one for this board. */
+export function cliHarness(text, board) {
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || v.board !== board || typeof v.markdown !== "string") return null;
+  return { markdown: v.markdown, stale: v.stale === true, fetchedAt: typeof v.fetched_at === "string" ? v.fetched_at : "an unknown date" };
 }
 
 /** The one line printed when the repo file's server isn't the key's. */

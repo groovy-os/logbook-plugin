@@ -102,6 +102,74 @@ export function logbookTool(name) {
 
 const claimEvent = (ref, board, role = null) => ({ kind: "claim", ref, ...(board ? { board } : {}), ...(role ? { role } : {}) });
 
+/** What a shell command printed. */
+const printed = (input) => (isObject(input.tool_response) && typeof input.tool_response.stdout === "string" ? input.tool_response.stdout : "");
+
+/**
+ * What the `logbook` command line printed, as { replies, board }: the JSON
+ * objects in it. A reply is one line, with the board's line after it and any
+ * messages, indented, before it; with --json it is the tool's result, whose
+ * text blocks hold the same.
+ */
+function shellReplies(out) {
+  const lines = out.split("\n");
+  const whole = parseObject(out.trim());
+  const found = whole ? [whole] : lines.filter((l) => l.startsWith("{")).map(parseObject).filter(Boolean);
+  const inner = found.filter((r) => Array.isArray(r.content)).flatMap(replyTexts);
+  return { replies: [...found.filter((r) => !Array.isArray(r.content)), ...inner.map(parseObject).filter(Boolean)], board: replyBoard([...lines, ...inner]) };
+}
+
+/** The Logbook tools a shell command calls: `logbook call <tool> '<JSON>'` as [{ tool, asked, board }]; `asked` is {} where the JSON isn't written out. */
+function shellCalls(command) {
+  if (!/\blogbook\s+call\b/.test(String(command ?? ""))) return [];
+  return simpleCommands(command)
+    .map(program)
+    .filter((w) => /(^|\/)logbook$/.test(w[0] ?? "") && w[1] === "call")
+    .map((w) => {
+      const plain = [];
+      let board = null;
+      for (let i = 2; i < w.length; i++) {
+        const flag = /^--(board|server)(?:=(.*))?$/.exec(w[i]);
+        if (flag) {
+          const value = flag[2] ?? w[++i];
+          if (flag[1] === "board") board = slug(value);
+        } else if (!w[i].startsWith("--")) plain.push(w[i]);
+      }
+      return { tool: plain[0] ?? null, asked: parseObject(plain[1] ?? "") ?? {}, board };
+    });
+}
+
+/** How to know a tool's reply among the others a shell command printed. */
+const ANSWERS = {
+  report_run: (r) => isRef(r.ref) && isObject(r.run),
+  report_harness_usage: (r) => isObject(r.recorded),
+  propose_harness_change: (r) => isObject(r.proposal),
+};
+
+/**
+ * The calls of those three tools that a finished tool call made, answered and
+ * not refused, as [{ tool, asked, reply, board }]: the tool itself, or
+ * `logbook call` in a shell.
+ */
+function answered(input) {
+  if (input.tool_name === "Bash") {
+    const { replies, board } = shellReplies(printed(input));
+    return shellCalls(input.tool_input.command)
+      .map((c) => ({ ...c, reply: Object.hasOwn(ANSWERS, c.tool ?? "") ? replies.find(ANSWERS[c.tool]) : null, board: slug(c.asked.board) ?? c.board ?? board }))
+      .filter((c) => c.reply);
+  }
+  const tool = logbookTool(input.tool_name);
+  if (!Object.hasOwn(ANSWERS, tool ?? "")) return [];
+  const texts = replyTexts(input.tool_response);
+  const reply = texts.map(parseObject).find(Boolean);
+  if (!reply || reply.error || !ANSWERS[tool](reply)) return [];
+  return [{ tool, asked: input.tool_input, reply, board: slug(input.tool_input.board) ?? replyBoard(texts) }];
+}
+
+/** The logs pull_item's or pull_items' reply says were claimed. */
+const taken = (reply) =>
+  (reply.claimed === true && isRef(reply.ref) ? [reply] : reply.claimed && Array.isArray(reply.items) ? reply.items : []).filter((i) => isObject(i) && isRef(i.ref) && i.archived !== true);
+
 /**
  * The claims a finished tool call made: [] for every other call, and for a
  * claim Logbook refused. Read from the reply, not from what was asked for:
@@ -110,48 +178,43 @@ const claimEvent = (ref, board, role = null) => ({ kind: "claim", ref, ...(board
  *     Joining to review or observe is remembered as that: a role stays until
  *     another is named, so that session's later reports, which may name none,
  *     are not work on the log either (readEvents)
- *   `logbook claim LOG-12` in a shell, and `logbook call pull_item …`
+ *   `logbook claim LOG-12` in a shell, and `logbook call` of any of those
  */
 export function claimsIn(input) {
   if (!isObject(input) || input.hook_event_name !== "PostToolUse" || !isObject(input.tool_input)) return [];
-  if (input.tool_name === "Bash") return claimsInShell(input);
+  const joined = answered(input).filter((c) => c.tool === "report_run").flatMap(joinedIn);
+  if (input.tool_name === "Bash") return [...claimsInShell(input), ...joined];
   const tool = logbookTool(input.tool_name);
-  if (tool !== "pull_item" && tool !== "pull_items" && tool !== "report_run") return [];
-  const asked = input.tool_input;
+  if ((tool !== "pull_item" && tool !== "pull_items") || input.tool_input.claim !== true) return joined;
   const texts = replyTexts(input.tool_response);
   const reply = texts.map(parseObject).find(Boolean);
   if (!reply || reply.error) return [];
-  const board = slug(asked.board) ?? replyBoard(texts);
+  const board = slug(input.tool_input.board) ?? replyBoard(texts);
+  return taken(reply).map((i) => claimEvent(i.ref, board));
+}
 
-  if (tool === "report_run") {
-    if (!isRef(reply.ref) || !isObject(reply.run) || reply.run.status !== "open") return [];
-    // A role is on the run, so watching one of its logs is watching them all.
-    const watching = WATCHING.has(asked.role);
-    const logs = Array.isArray(reply.logs) && (!asked.role || watching) ? reply.logs.filter(isRef) : [reply.ref];
-    if (watching) return logs.map((ref) => ({ kind: "watching", ref, ...(board ? { board } : {}) }));
-    return logs.map((ref) => claimEvent(ref, board, asked.role === "lead" || asked.role === "contributor" ? asked.role : "unnamed"));
-  }
-  if (asked.claim !== true) return [];
-  const taken = tool === "pull_item" ? (reply.claimed === true ? [reply] : []) : reply.claimed ? (Array.isArray(reply.items) ? reply.items : []) : [];
-  return taken.filter((i) => isObject(i) && isRef(i.ref) && i.archived !== true).map((i) => claimEvent(i.ref, board));
+/** The logs a report_run joined, and as what. */
+function joinedIn({ asked, reply, board }) {
+  if (reply.run.status !== "open") return [];
+  // A role is on the run, so watching one of its logs is watching them all.
+  const watching = WATCHING.has(asked.role);
+  const logs = Array.isArray(reply.logs) && (!asked.role || watching) ? reply.logs.filter(isRef) : [reply.ref];
+  if (watching) return logs.map((ref) => ({ kind: "watching", ref, ...(board ? { board } : {}) }));
+  return logs.map((ref) => claimEvent(ref, board, asked.role === "lead" || asked.role === "contributor" ? asked.role : "unnamed"));
 }
 
 function claimsInShell(input) {
   const command = typeof input.tool_input.command === "string" ? input.tool_input.command : "";
   if (!/\blogbook\s+(claim|call)\b/.test(command)) return [];
-  const out = isObject(input.tool_response) && typeof input.tool_response.stdout === "string" ? input.tool_response.stdout : "";
+  const out = printed(input);
+  const { replies, board: said } = shellReplies(out);
   const named = /--board[= ]+["']?([a-z0-9][a-z0-9-]{0,63})\b/.exec(command);
-  const board = named ? named[1] : null;
   const refs = new Set();
   // What `logbook claim` prints when it took the log, and only then.
   for (const m of out.matchAll(/^Claimed ([A-Z][A-Z0-9]{0,9}-[0-9]{1,7}):/gm)) refs.add(m[1]);
   // `--json`, and `call pull_item`: pull_item's own reply.
-  if (/\bclaim\b/.test(command)) {
-    const reply = parseObject(out.trim());
-    const texts = reply ? replyTexts(reply) : [];
-    for (const r of [reply, ...texts.map(parseObject)]) if (isObject(r) && r.claimed === true && isRef(r.ref) && r.archived !== true) refs.add(r.ref);
-  }
-  return [...refs].map((ref) => claimEvent(ref, board));
+  if (/\bclaim\b/.test(command)) for (const r of replies) for (const i of taken(r)) refs.add(i.ref);
+  return [...refs].map((ref) => claimEvent(ref, named ? named[1] : said));
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +240,8 @@ const keyOf = (board, ref) => `${board ?? ""}/${ref}`;
  *              was opened for; whether its repository keeps a map; whether the
  *              rules it used were reported; whether the closing check has asked
  *   proposed   a change to the harness was proposed
+ *   cli        its board was reached through the `logbook` command line, so it
+ *              may have no Logbook tools of its own
  * Lines that can't be read are skipped.
  */
 export function readEvents(text) {
@@ -186,7 +251,7 @@ export function readEvents(text) {
   const prs = new Map();
   const told = new Set();
   const asked = new Set();
-  const state = { logs: [], board: null, gates: [], lifted: false, checkedAt: 0, proposed: false };
+  const state = { logs: [], board: null, gates: [], lifted: false, checkedAt: 0, proposed: false, cli: false };
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
@@ -219,6 +284,8 @@ export function readEvents(text) {
       asked.add(keyOf(board, e.ref));
     } else if (e.kind === "proposed") {
       state.proposed = true;
+    } else if (e.kind === "cli") {
+      state.cli = e.on === true;
     }
   }
   const isClosed = (ref, board) => closed.has(keyOf(board ?? null, ref));
@@ -431,14 +498,29 @@ export function changeIn(input) {
 
 const claimCall = (ref, board, session) => `\`pull_item(query: "${ref}", claim: true, board: "${board}"${session ? `, session: "${session}"` : ""})\``;
 
+/** `logbook call <tool>` for `board`, as the agent would type it. */
+const inShell = (board, tool = "<tool>", json = "<JSON arguments>") => `\`logbook call ${tool} '${json}' --board ${board}\``;
+
+/**
+ * How to claim `ref`. With `cli` the session may have no Logbook tools, so the
+ * command is given too: `call pull_item`, since `logbook claim` sends no
+ * session id. An id that isn't plain is not put in a command.
+ */
+function howToClaim(ref, board, session, cli) {
+  const call = claimCall(ref, board, session);
+  if (!cli) return call;
+  const id = session && (/^[A-Za-z0-9._:-]+$/.test(session) ? session : "<the session id>");
+  return `${call}, or, with no Logbook tools in this session, ${inShell(board, "pull_item", JSON.stringify({ query: ref, claim: true, ...(id ? { session: id } : {}) }))}`;
+}
+
 /** What the agent is told when a change is held back. */
-export function refusal({ change, board, session, logs = [], subagent = false }) {
+export function refusal({ change, board, session, logs = [], subagent = false, cli = false }) {
   if (change === "words") return 'Only the person can say "no log needed", in a message they type. This was not scheduled: take those words out of the prompt.';
   const why = logs.length ? `every log this session has is closed (${nameLogs(logs, board)}), and new work needs its own` : "this session has not claimed a log";
   const what = change === "commit" ? "This command was not run, no part of it, because it makes a git commit" : "This file was not changed";
   const next = subagent
     ? "Stop, and tell whoever started you that the log has to be claimed first; don't claim one they didn't give you."
-    : `Find the log that covers this work, or draft one, show it to the person and file it when they say yes (\`logbook:add\`). Then claim it, ${claimCall("LOG-…", board, session)}, and make the change again. If you did claim one before, claim it again: it changes nothing.`;
+    : `Find the log that covers this work, or draft one, show it to the person and file it when they say yes (\`logbook:add\`). Then claim it, ${howToClaim("LOG-…", board, session, cli)}, and make the change again. If you did claim one before, claim it again: it changes nothing.`;
   return `${what}: ${why}, and the board \`${board}\` works log first. ${next} Don't make the change another way. If the person wants it with no log, they can say so by starting a line of a message with: no log needed`;
 }
 
@@ -480,35 +562,32 @@ function prCreate(command) {
  *   report_run with a `pr`                             the same
  *   report_harness_usage for a log                     { kind: "rules", ref }
  *   propose_harness_change                             { kind: "proposed" }
+ * Those three tools count the same through `logbook call` in a shell.
  */
 export function endingsIn(input, state, started = []) {
   if (!isObject(input) || input.hook_event_name !== "PostToolUse" || !isObject(input.tool_input)) return [];
   const asked = input.tool_input;
   const event = (kind, log, more = {}) => ({ kind, ref: log.ref, ...(log.board ? { board: log.board } : {}), ...more });
-  if (input.tool_name === "Bash") {
-    const made = prCreate(asked.command);
-    const out = isObject(input.tool_response) && typeof input.tool_response.stdout === "string" ? input.tool_response.stdout : "";
-    if (!made || !/https:\/\/\S+\/pull\/[0-9]+/.test(out)) return [];
+  const logs = sessionLogs(state, started);
+  const events = [];
+  const made = input.tool_name === "Bash" ? prCreate(asked.command) : null;
+  if (made && /https:\/\/\S+\/pull\/[0-9]+/.test(printed(input))) {
     // The log its title, branch or words name, else the one claimed last.
-    const logs = sessionLogs(state, started);
     const named = logs.filter((l) => new RegExp(`\\b${l.ref}\\b`, "i").test(asked.command));
     const log = (named.length ? named : logs).at(-1);
-    return log ? [event("pr", log, { dir: made.dir })] : [];
+    if (log) events.push(event("pr", log, { dir: made.dir }));
   }
-  const tool = logbookTool(input.tool_name);
-  if (tool !== "report_run" && tool !== "report_harness_usage" && tool !== "propose_harness_change") return [];
-  const texts = replyTexts(input.tool_response);
-  const reply = texts.map(parseObject).find(Boolean);
-  if (!reply || reply.error) return [];
-  const board = slug(asked.board) ?? replyBoard(texts);
-  if (tool === "propose_harness_change") return isObject(reply.proposal) ? [{ kind: "proposed" }] : [];
-  if (tool === "report_harness_usage") {
-    const log = isObject(reply.recorded) ? logNamed(state, started, asked.ref, board) : null;
-    return log ? [event("rules", log)] : [];
+  for (const call of answered(input)) {
+    if (call.tool === "propose_harness_change") events.push({ kind: "proposed" });
+    else if (call.tool === "report_harness_usage") {
+      const log = logNamed(state, started, call.asked.ref, call.board);
+      if (log) events.push(event("rules", log));
+    } else if (typeof call.asked.pr === "string" && call.asked.pr && !WATCHING.has(call.asked.role)) {
+      const log = logNamed(state, started, call.reply.ref, call.board);
+      if (log) events.push(event("pr", log, { dir: typeof call.asked.worktree === "string" ? call.asked.worktree : null }));
+    }
   }
-  if (typeof asked.pr !== "string" || !asked.pr || !isObject(reply.run) || WATCHING.has(asked.role)) return [];
-  const log = logNamed(state, started, reply.ref, board);
-  return log ? [event("pr", log, { dir: typeof asked.worktree === "string" ? asked.worktree : null })] : [];
+  return events;
 }
 
 /** The logs to ask about at this stop: [] almost always. */
@@ -518,7 +597,7 @@ export function toAsk(input, state) {
 }
 
 /** What the agent is asked, for the logs toAsk named. */
-export function closingQuestions({ prs, board, session, proposed = false }) {
+export function closingQuestions({ prs, board, session, proposed = false, cli = false }) {
   const refs = nameLogs(prs, board);
   const untold = prs.filter((p) => !p.rulesTold);
   const asks = [];
@@ -540,7 +619,7 @@ export function closingQuestions({ prs, board, session, proposed = false }) {
   );
   return (
     `${refs} ${prs.length === 1 ? "has" : "have"} a pull request open. Before you stop, answer this once, from what the work already showed you. ` +
-    `"Nothing" is a good answer; don't go looking, and don't start new work.\n\n${asks.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\n` +
+    `"Nothing" is a good answer; don't go looking, and don't start new work.${cli ? ` With no Logbook tools in this session, use ${inShell(board)}.` : ""}\n\n${asks.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\n` +
     "Then end with a short message for the person: anything from your last one they still need (an address, a result, a question), and one line on what you reported, proposed or filed, or that there was nothing to add."
   );
 }
@@ -566,12 +645,14 @@ function nameLogs(logs, board) {
  *   started  startedFor's answer
  *   gated    this board holds changes back until there is a log
  *   lifted   the person said this session needs none
+ *   cli      the board was reached through the `logbook` command line
  */
-export function startCard({ board, session = null, logs = [], started = [], gated = false, lifted = false }) {
+export function startCard({ board, session = null, logs = [], started = [], gated = false, lifted = false, cli = false }) {
   const waiting = started.filter((ref) => !logs.some((l) => l.ref === ref && (!l.board || l.board === board)));
   const open = logs.filter((l) => !l.closed);
   const lines = ["# This session", "", `- **Board:** \`${board}\``];
   lines.push(session ? `- **Session id:** \`${session}\`. Send it as \`session\` whenever you claim, read or report on a log, and write it nowhere else.` : "- **Session id:** none found. Leave `session` out; never make one up.");
+  if (cli) lines.push(`- **No Logbook tools in this session?** Call them from the shell: ${inShell(board)}. \`list_backlog\` with \`{"search":"…"}\` looks for a log, and \`create_item\` files one.`);
   lines.push(`- **Logs claimed here:** ${logs.length ? nameLogs(logs, board) : "none"}`);
   if (waiting.length) lines.push(`- **Started for:** ${nameLogs(waiting.map((ref) => ({ ref, board })), board)}`);
   if (gated && lifted) lines.push("- **Log first:** the person said this session needs no log, so nothing is held back.");
@@ -583,14 +664,14 @@ export function startCard({ board, session = null, logs = [], started = [], gate
         "Work that isn't in one of them needs its own log, claimed, before any code changes.",
     );
   } else if (waiting.length) {
-    lines.push(`**Next:** claim it before you change any code: ${claimCall(waiting[0], board, session)}. The claim opens the run the person follows.`);
+    lines.push(`**Next:** claim it before you change any code: ${howToClaim(waiting[0], board, session, cli)}. The claim opens the run the person follows.`);
   } else if (gated && lifted) {
     lines.push("**Next:** carry on with what the person asked for.");
   } else {
     lines.push(
       `**Next, before you change any code:** ${logs.length ? "every log above is closed, so new work needs its own" : "this session has no log, and finding none on the board is not leave to start without one"}. ` +
         "Search the board, closed logs too. When nothing covers the work, draft the log and show it to the person (`logbook:add`), and file it when they say yes. " +
-        `Then claim it: ${claimCall("LOG-…", board, session)}. The claim opens the run and is what the person sees beside the session. ` +
+        `Then claim it: ${howToClaim("LOG-…", board, session, cli)}. The claim opens the run and is what the person sees beside the session. ` +
         "Answering questions, reading and planning need no log.",
     );
   }
