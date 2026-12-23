@@ -84,13 +84,19 @@ export async function rpc(server, board, method, params, ms) {
 }
 
 /** A tool's result, or null; a result Logbook flagged as an error is null too. */
-/** A tool's answer, or null when it failed or refused ({ error, message } in its first block). */
+/**
+ * A tool's answer, or null when it failed or refused: isError, { error,
+ * message } in its first block, or a first block in prose that starts
+ * "Error:" (how send_message and a failed run write refuse).
+ */
 export async function callTool(server, board, name, args, ms) {
   const result = await rpc(server, board, "tools/call", { name, arguments: args }, ms);
   if (!result || result.isError) return null;
+  const first = typeof result.content?.[0]?.text === "string" ? result.content[0].text : "";
+  if (/^\s*Error:/.test(first)) return null;
   try {
-    const first = JSON.parse(result.content?.[0]?.text ?? "");
-    if (first && typeof first === "object" && typeof first.error === "string") return null;
+    const v = JSON.parse(first);
+    if (v && typeof v === "object" && typeof v.error === "string") return null;
   } catch {}
   return result;
 }

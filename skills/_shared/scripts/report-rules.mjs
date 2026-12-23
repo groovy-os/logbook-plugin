@@ -12,9 +12,13 @@
 //     counts; another repository, or a link into one, does not), inside
 //     `.git`, or with a part that starts `.env` is never remembered, so it is
 //     never sent;
+//   - each path is kept with the log its agent was working on when it was
+//     changed: the agent's latest claim (logs claimed one after another with
+//     no edit between are worked together, as a fused unit is). A report_run
+//     on another log does not move it; claiming a log again does;
 //   - the paths go with report_run as `touches`, at most once a minute and
-//     when the agent stops, on each of the session's open logs, added to the
-//     list the run already holds, so the agent's own `touches` are kept;
+//     when the agent stops, each log getting only its own, added to the list
+//     the run already holds, so the agent's own `touches` are kept;
 //   - a pull request's base branch, from `gh pr create` or `gh pr view`, goes
 //     with report_run as `base_branch`;
 //   - a log claimed, a pull request opened and a pull request merged each post
@@ -58,6 +62,8 @@ export const CAPS_FOR_MS = 6 * 60 * 60_000;
 export const TRY_LEASE_MS = 2 * 60_000;
 /** How many times a question to gh or a post is tried before it is given up. */
 export const TRIES_MAX = 3;
+/** A status for something that happened longer ago than this is not posted: it would be news to nobody. */
+export const MILESTONE_FRESH_MS = 60 * 60_000;
 /** After that question failed: not asked again for this long. */
 export const CAPS_RETRY_MS = 10 * 60_000;
 
@@ -118,13 +124,19 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
 
 /**
  * The reporting part of a session's file:
- *   touches   [{ path, agent }], each once for each agent, oldest first
+ *   touches   [{ path, agent, logs }], oldest first: `logs` the Set of
+ *             logKeys the agent was working on when it changed the path (its
+ *             latest claim), or null when it had claimed none; each path once
+ *             for each agent and claim
+ *   current   Map agent → the Set of logKeys its next change goes with
  *   took      Map logKey → Set of agents that claimed or joined it
  *   led       logKeys whose run the session itself joined as lead
  *   prs       [{ url, number, ref, board, agent, base }]: the pull requests
  *             seen for the session's logs, each once; `base` the last seen
- *   milestones [{ key, what, ref, board, url }] to post, each once
+ *   milestones [{ key, what, ref, board, url, at }] to post, each once
  *   sent      Map logKey → { n, base }: touches and base already sent
+ *   unsent    Map logKey → reports Logbook refused or didn't answer since the
+ *             last it took, or the last claim of the log
  *   tries     Map try key → { ok, fails, open: [{ by, at }] }: what was tried
  *             (a base asked of gh, a merge checked, a status posted)
  *   checks    [{ id, url, ref, board }]: merges to confirm with gh, each its
@@ -133,6 +145,10 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
 export function readReports(text) {
   const touches = [];
   const seen = new Set();
+  // Each agent's work: the logs its latest claims took, and whether it changed a file since.
+  const work = new Map();
+  let claims = 0;
+  const unsent = new Map();
   const took = new Map();
   const led = new Set();
   const prs = new Map();
@@ -147,14 +163,24 @@ export function readReports(text) {
     if (e.kind === "touch") {
       const path = keptPath(e.path);
       const agent = agentOf(e);
-      if (path && !seen.has(`${agent}\n${path}`)) {
-        seen.add(`${agent}\n${path}`);
-        touches.push({ path, agent });
+      const w = work.get(agent) ?? null;
+      if (w) w.changed = true;
+      if (path && !seen.has(`${agent}\n${path}\n${w?.id ?? ""}`)) {
+        seen.add(`${agent}\n${path}\n${w?.id ?? ""}`);
+        touches.push({ path, agent, logs: w?.logs ?? null });
       }
     } else if (e.kind === "took" && isRef(e.ref)) {
       const key = logKey(board, e.ref);
+      const agent = agentOf(e);
       if (!took.has(key)) took.set(key, new Set());
-      took.get(key).add(agentOf(e));
+      took.get(key).add(agent);
+      // A claim moves the agent's work to the log; a report on it (a join) only when it had none.
+      const w = work.get(agent);
+      if (e.claim === true || !w) {
+        if (!w || w.changed) work.set(agent, { id: ++claims, logs: new Set([key]), changed: false });
+        else w.logs.add(key);
+      }
+      if (e.claim === true) unsent.delete(key);
     } else if (e.kind === "led" && isRef(e.ref) && !agentOf(e)) {
       led.add(logKey(board, e.ref));
     } else if (e.kind === "pr-seen" && isRef(e.ref) && prNumber(e.url)) {
@@ -164,9 +190,12 @@ export function readReports(text) {
     } else if (e.kind === "milestone" && isRef(e.ref) && ["claimed", "pr", "merged"].includes(e.what)) {
       const url = prNumber(e.url) ? e.url : null;
       const key = milestoneKey(e.what, board, e.ref, url);
-      if (!milestones.has(key)) milestones.set(key, { key, what: e.what, ref: e.ref, board, url });
+      if (!milestones.has(key)) milestones.set(key, { key, what: e.what, ref: e.ref, board, url, at: Date.parse(e.at) || 0 });
     } else if (e.kind === "sent" && isRef(e.ref)) {
       sent.set(logKey(board, e.ref), { n: Number.isInteger(e.n) ? e.n : 0, base: isBranch(e.base) ? e.base : null });
+      unsent.delete(logKey(board, e.ref));
+    } else if (e.kind === "unsent" && isRef(e.ref)) {
+      unsent.set(logKey(board, e.ref), (unsent.get(logKey(board, e.ref)) ?? 0) + 1);
     } else if ((e.kind === "try" || e.kind === "tried") && typeof e.key === "string" && typeof e.by === "string") {
       const t = tries.get(e.key) ?? { ok: false, fails: 0, open: [] };
       if (e.kind === "try") t.open.push({ by: e.by, at: Date.parse(e.at) || 0 });
@@ -180,7 +209,8 @@ export function readReports(text) {
       if (!checks.has(e.id)) checks.set(e.id, { id: e.id, url: e.url, ref: e.ref, board });
     }
   }
-  const state = { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], sent, tries, checks: [] };
+  const current = new Map([...work].map(([agent, w]) => [agent, w.logs]));
+  const state = { touches, current, took, led, prs: [...prs.values()], milestones: [...milestones.values()], sent, unsent, tries, checks: [] };
   state.checks = [...checks.values()].filter((c) => !["done", "spent"].includes(tryState(state, checkKey(c))) && !milestones.has(milestoneKey("merged", c.board, c.ref, c.url)));
   return state;
 }
@@ -283,7 +313,8 @@ export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) 
   for (const c of claims) if (c.kind === "claim" && isRef(c.ref) && c.role === "lead" && !agent) events.push({ kind: "led", ref: c.ref, ...(c.board ? { board: c.board } : {}) });
   claims = claims.filter((c) => c.kind === "claim" && isRef(c.ref) && c.role !== "lead");
   for (const c of claims) {
-    events.push({ kind: "took", ref: c.ref, ...(c.board ? { board: c.board } : {}), ...tag });
+    // A claim (or a contributor's join) is work on the log; a report's join is not news of that.
+    events.push({ kind: "took", ref: c.ref, ...(c.board ? { board: c.board } : {}), ...(!c.role || c.role === "contributor" ? { claim: true } : {}), ...tag });
     if (!c.role) events.push({ kind: "milestone", what: "claimed", ref: c.ref, ...(c.board ? { board: c.board } : {}) });
   }
   // The session's logs, with the ones just claimed: which of them this agent has.
@@ -369,8 +400,12 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
     if (mergedLog(state, l.ref, l.board ?? null)) continue;
     const key = logKey(l.board, l.ref);
     if (!onRun(state, key)) continue;
-    const agents = state.took.get(key) ?? new Set([""]);
-    const paths = [...new Set(state.touches.filter((t) => agents.has(t.agent)).map((t) => t.path))].slice(-TOUCHES_MAX);
+    // Logbook refused or didn't answer this log's report TRIES_MAX times since it last took one: left alone until it is claimed again.
+    if ((state.unsent.get(key) ?? 0) >= TRIES_MAX) continue;
+    // Only this log's own paths: changed while an agent was working on it. A
+    // change made while its agent had claimed nothing goes with no log.
+    const own = state.touches.filter((t) => t.logs?.has(key));
+    const paths = [...new Set(own.map((t) => t.path))].slice(-TOUCHES_MAX);
     const base = state.prs.filter((p) => p.ref === l.ref && (p.board ?? null) === (l.board ?? null) && p.base).at(-1)?.base ?? null;
     const was = state.sent.get(key) ?? { n: 0, base: null };
     // A new base is sent at once: it changes rarely, and it is what others merge against.
@@ -382,7 +417,9 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
 
 /** The milestones not yet posted, for the session's open logs. */
 export function milestonesDue({ logs, state, now = Date.now() }) {
-  return state.milestones.filter((m) => tryState(state, postKey(m), now) === "free" && logs.some((l) => l.ref === m.ref && (l.board ?? null) === (m.board ?? null)));
+  return state.milestones.filter(
+    (m) => now - m.at <= MILESTONE_FRESH_MS && tryState(state, postKey(m), now) === "free" && logs.some((l) => l.ref === m.ref && (l.board ?? null) === (m.board ?? null)),
+  );
 }
 
 /** Whether the session itself is on the log's run: it claimed it, led it, or (claimed before these hooks kept who) nothing says otherwise. */
@@ -420,14 +457,17 @@ export function statusText(m, base = null) {
 /**
  * Whether Logbook's tools/list answer takes what these hooks send: { touches, statuses }.
  *
- * QUIET. Every call `flush` makes passes `quiet: true`, and none is made until
- * report_run and send_message both list a `quiet` argument. On a quiet call
- * Logbook is to hand over nothing and move no mark: no message envelope in the
- * reply and none of the person's messages stamped delivered; no run messages
- * in the reply and the participant's seen mark left where it is; the
- * participant's ended mark, last-active time and "joined since your last
- * report" mark left as they are; content[0] plain JSON. What the call writes
- * (touches, base_branch, the status) it writes as it would without `quiet`.
+ * QUIET. Every call `flush` makes passes `quiet: true`, and a tool is called
+ * only once it lists `quiet: {type: "boolean"}`: report_run (with
+ * base_branch) for touches and bases, send_message (with kind "status") for
+ * statuses, each on its own. On a quiet call Logbook is to hand over nothing
+ * and move no mark: no message envelope and nothing stamped delivered; no run
+ * messages and the seen mark left where it is; the participant's ended mark,
+ * last-active time and joined-since mark left as they are, and no seat joined,
+ * created or taken over; the run's reported_at not moved and no criterion
+ * frozen; a log with no open run answered no_open_run with nothing written,
+ * closed runs included; every refusal {error, message} in a JSON content[0].
+ * The PR's "Server change needed" is the whole contract.
  */
 export function capsIn(result) {
   const tools = Array.isArray(result?.tools) ? result.tools : [];
@@ -435,7 +475,7 @@ export function capsIn(result) {
   const kind = props("send_message").kind;
   const kinds = Array.isArray(kind?.enum) ? kind.enum : [];
   // `quiet` on both: a call the hook makes hands the person nothing (see QUIET).
-  const quiet = (name) => isObject(props(name).quiet) && [undefined, "boolean"].includes(props(name).quiet.type);
+  const quiet = (name) => isObject(props(name).quiet) && props(name).quiet.type === "boolean";
   return { touches: isObject(props("report_run").base_branch) && quiet("report_run"), statuses: kinds.includes("status") && quiet("send_message") };
 }
 

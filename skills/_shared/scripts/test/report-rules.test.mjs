@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEND_EVERY_MS, TOUCHES_MAX, TRIES_MAX, TRY_LEASE_MS, basesToAsk, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
+import { SEND_EVERY_MS, TOUCHES_MAX, MILESTONE_FRESH_MS, TRIES_MAX, TRY_LEASE_MS, basesToAsk, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
 
 const AT = Date.parse("2026-12-23T10:00:00Z");
 const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, at: "2026-12-23T10:00:00Z", ...e })}\n`).join("");
@@ -51,7 +51,7 @@ test("what is remembered is read back each once, and lines of other kinds are sk
       { kind: "claim", ref: "LOG-12", board: "acme" },
     ) + "not json\n",
   );
-  assert.deepEqual(state.touches, [{ path: "src/a.js", agent: "" }, { path: "src/a.js", agent: "0123456789ab" }]);
+  assert.deepEqual(state.touches, [{ path: "src/a.js", agent: "", logs: null }, { path: "src/a.js", agent: "0123456789ab", logs: null }]);
   assert.deepEqual([...state.took.get("acme/LOG-12")], ["", "0123456789ab"]);
   assert.deepEqual(state.prs, [{ url: PR7, number: "7", ref: "LOG-12", board: "acme", agent: "", base: "main" }]);
   assert.equal(state.milestones.length, 1);
@@ -64,8 +64,9 @@ test("a claim is taken and a milestone; a join is taken only, a lead's join neit
   const events = reportsIn({ input, claims: [{ kind: "claim", ref: "LOG-12", board: "acme" }, { kind: "claim", ref: "LOG-13", board: "acme", role: "unnamed" }, { kind: "claim", ref: "LOG-14", board: "acme", role: "lead" }, { kind: "watching", ref: "LOG-15", board: "acme" }], state: empty, agent: "0123456789ab" });
   assert.deepEqual(events, [
     // (a subagent's lead join is not the session's)
-    { kind: "took", ref: "LOG-12", board: "acme", agent: "0123456789ab" },
+    { kind: "took", ref: "LOG-12", board: "acme", claim: true, agent: "0123456789ab" },
     { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" },
+    // a join by report_run: on the run, but not news of where the agent works
     { kind: "took", ref: "LOG-13", board: "acme", agent: "0123456789ab" },
   ]);
 });
@@ -160,6 +161,7 @@ test("touches are due at most once a minute, or at the stop, each log with its o
       { kind: "took", ref: "LOG-12", board: "acme", agent: "aaaaaaaaaaaa" },
       { kind: "touch", path: "src/a.js", agent: "aaaaaaaaaaaa" },
       { kind: "touch", path: "src/b.js", agent: "bbbbbbbbbbbb" },
+      { kind: "took", ref: "LOG-13", board: "acme", claim: true },
       { kind: "touch", path: "README.md" },
       { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" },
     ),
@@ -227,7 +229,7 @@ test("sent only to a Logbook whose tools take it, quiet calls included", () => {
   assert.equal(capsDue({}, now), true);
   assert.equal(capsDue({ capsAt: now - 1000 }, now), false);
   assert.equal(capsDue({ capsAt: now - 11 * 60_000, capsFailed: true }, now), true);
-  const work = readReports(lines({ kind: "touch", path: "a.md" }, { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" }));
+  const work = readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "touch", path: "a.md" }, { kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme" }));
   assert.equal(flushDue({ logs: LOGS, state: work, timers: {}, now }), true, "what Logbook takes is not known yet");
   assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsTouches: false, capsStatuses: false }, now, stop: true }), false, "a Logbook that takes neither is left alone");
   assert.equal(flushDue({ logs: LOGS, state: work, timers: { capsAt: now, capsStatuses: true }, now }), true);
@@ -267,4 +269,39 @@ test("a try: one flush holds it, one that failed is tried again, at most TRIES_M
   const c = { kind: "merge-check", url: PR7, ref: "LOG-12", board: "acme", id: "c1" };
   assert.deepEqual(checksDue(st(pr, c, { kind: "try", key: "merge|c1", by: "a" }, { kind: "tried", key: "merge|c1", by: "a", ok: false }), AT).map((x) => x.id), ["c1"]);
   assert.deepEqual(checksDue(st(pr, c, { kind: "try", key: "merge|c1", by: "a" }), AT + 5), [], "busy");
+});
+
+test("each path goes with the log its agent was working on: claims in a row are worked together, a later claim moves the work", () => {
+  const LOGS2 = [{ ref: "LOG-1", board: "acme" }, { ref: "LOG-2", board: "acme" }, { ref: "LOG-3", board: "acme" }];
+  const claim = (ref, more = {}) => ({ kind: "took", ref, board: "acme", claim: true, ...more });
+  const due = (...events) => Object.fromEntries(reportsDue({ logs: LOGS2, state: readReports(lines(...events)), timers: {}, now: AT, stop: true }).map((d) => [d.ref, d.touches]));
+  const touch = (path, more = {}) => ({ kind: "touch", path, ...more });
+  // The reviewer's case: claim LOG-1, a change, its PR, claim LOG-2, a change.
+  assert.deepEqual(due(claim("LOG-1"), touch("src/billing.ts"), { kind: "pr-seen", url: PR7, ref: "LOG-1", board: "acme" }, claim("LOG-2"), touch("src/search.ts")), { "LOG-1": ["src/billing.ts"], "LOG-2": ["src/search.ts"] });
+  // Claimed together before any change (a fused unit): both get every change.
+  assert.deepEqual(due(claim("LOG-1"), claim("LOG-2"), touch("a.ts"), touch("b.ts")), { "LOG-1": ["a.ts", "b.ts"], "LOG-2": ["a.ts", "b.ts"] });
+  // Claimed again, LOG-1 has the work back; a file changed for both is in both.
+  assert.deepEqual(due(claim("LOG-1"), touch("a.ts"), claim("LOG-2"), touch("b.ts"), claim("LOG-1"), touch("b.ts"), touch("c.ts")), { "LOG-1": ["a.ts", "b.ts", "c.ts"], "LOG-2": ["b.ts"] });
+  // A report on another log (a join) does not move the work.
+  assert.deepEqual(due(claim("LOG-1"), touch("a.ts"), { kind: "took", ref: "LOG-2", board: "acme" }, touch("b.ts")), { "LOG-1": ["a.ts", "b.ts"] });
+  // A subagent's changes go with its own claim, not its parent's (who leads its log).
+  const sub = "0123456789ab";
+  assert.deepEqual(due(claim("LOG-1"), { kind: "led", ref: "LOG-3", board: "acme" }, claim("LOG-3", { agent: sub }), touch("parent.ts"), touch("child.ts", { agent: sub })), { "LOG-1": ["parent.ts"], "LOG-3": ["child.ts"] });
+  // A change made before any claim goes nowhere.
+  assert.deepEqual(due(touch("early.ts"), claim("LOG-1"), touch("a.ts")), { "LOG-1": ["a.ts"] });
+});
+
+test("a status for something long past is not posted; a log refused TRIES_MAX times is left alone until claimed again", () => {
+  const old = new Date(AT - MILESTONE_FRESH_MS - 1000).toISOString();
+  const state = readReports(lines({ kind: "milestone", what: "claimed", ref: "LOG-12", board: "acme", at: old }, { kind: "milestone", what: "pr", ref: "LOG-12", board: "acme", url: PR7 }));
+  assert.deepEqual(milestonesDue({ logs: LOGS, state, now: AT }).map((m) => m.what), ["pr"]);
+  const refused = Array.from({ length: TRIES_MAX }, () => ({ kind: "unsent", ref: "LOG-12", board: "acme" }));
+  const base = [{ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "touch", path: "a.md" }];
+  assert.equal(reportsDue({ logs: LOGS, state: readReports(lines(...base, ...refused.slice(1))), timers: {}, now: AT, stop: true }).length, 1, "two refusals: still tried");
+  assert.equal(reportsDue({ logs: LOGS, state: readReports(lines(...base, ...refused)), timers: {}, now: AT, stop: true }).length, 0);
+  assert.equal(reportsDue({ logs: LOGS, state: readReports(lines(...base, ...refused, { kind: "took", ref: "LOG-12", board: "acme", claim: true })), timers: {}, now: AT, stop: true }).length, 1, "claimed again");
+  // `quiet` must be a yes or no, as the contract says.
+  const tools = (quiet) => ({ tools: [{ name: "report_run", inputSchema: { properties: { base_branch: {}, quiet } } }, { name: "send_message", inputSchema: { properties: { kind: { enum: ["status"] }, quiet } } }] });
+  assert.deepEqual(capsIn(tools({})), { touches: false, statuses: false });
+  assert.deepEqual(capsIn(tools({ type: "boolean" })), { touches: true, statuses: true });
 });

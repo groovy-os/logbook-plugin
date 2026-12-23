@@ -13,7 +13,7 @@
 // Like the other hooks they exit 0 and say nothing when anything goes wrong,
 // and send nothing where no Logbook key is found (flight-io.mjs).
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -144,11 +144,10 @@ function startFlush(session, input, { urgent = false, stop = false } = {}) {
   if (!urgent && !stop && now - (timers.flushAt ?? 0) < SEND_EVERY_MS) return;
   if (!flushDue({ logs, state: reports, timers, now, stop })) return;
   saveTimers(session, { flushAt: now });
-  spawn(process.execPath, [HOOK, "flush"], {
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_FLUSH_STOP: stop ? "1" : "", CLAUDE_PROJECT_DIR: dirOf(input) },
-  }).unref();
+  const env = { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_FLUSH_STOP: stop ? "1" : "", CLAUDE_PROJECT_DIR: dirOf(input) };
+  // For tests only: the flush runs before the hook returns, so nothing is left writing.
+  if (process.env.LOGBOOK_FLUSH_WAIT === "1") return void spawnSync(process.execPath, [HOOK, "flush"], { stdio: "ignore", env, timeout: 70_000 });
+  spawn(process.execPath, [HOOK, "flush"], { detached: true, stdio: "ignore", env }).unref();
 }
 
 /** A repository as git keeps it: a linked worktree is its main checkout's. */
@@ -167,7 +166,9 @@ export function touched(input, session) {
   if (!path) return;
   const agent = agentOf(input);
   const reports = loadSession(session, undefined, readReports);
-  if (!reports.touches.some((t) => t.path === path && t.agent === agent)) remember(session, [{ kind: "touch", path, ...(agent ? { agent } : {}) }]);
+  // Once a path for each claim of the agent's: a path changed again for another log is that log's too.
+  const now = reports.current.get(agent) ?? null;
+  if (!reports.touches.some((t) => t.path === path && t.agent === agent && t.logs === now)) remember(session, [{ kind: "touch", path, ...(agent ? { agent } : {}) }]);
   startFlush(session, input);
 }
 
@@ -178,6 +179,8 @@ export function reported(input, session) {
   // Each fact once: the file only grows with what is new.
   const fresh = events.filter((e) => {
     if (e.kind === "milestone") return !reports.milestones.some((m) => m.key === milestoneKey(e.what, e.board ?? null, e.ref, e.url));
+    // A claim again of a log the agent left moves its work back; a join is kept once.
+    if (e.kind === "took" && e.claim) return !reports.current.get(e.agent ?? "")?.has(`${e.board ?? ""}/${e.ref}`);
     if (e.kind === "took") return !(reports.took.get(`${e.board ?? ""}/${e.ref}`) ?? new Set()).has(e.agent ?? "");
     if (e.kind === "led") return !reports.led.has(`${e.board ?? ""}/${e.ref}`);
     // One attempt at a time for a pull request; a later merge is checked again.
@@ -249,14 +252,17 @@ export async function flush() {
   const send = async (d) => {
     const on = boardFor(d);
     const was = reports.sent.get(`${d.board ?? ""}/${d.ref}`) ?? { n: 0, base: null };
+    const log = { ref: d.ref, ...(d.board ? { board: d.board } : {}) };
     let touches = null;
     if (d.touches) {
       const stored = touchesIn(await call(on, "report_run", { ref: d.ref, session }));
       if (stored) touches = withTouches(stored, d.touches);
     }
-    if (!touches && !d.base) return;
+    // Refused (no_open_run: the run closed, or the session isn't on it) or unanswered: counted, and given up after TRIES_MAX.
+    if (!touches && !d.base) return void remember(session, [{ kind: "unsent", ...log }]);
     const done = await call(on, "report_run", { ref: d.ref, session, ...(touches ? { touches } : {}), ...(d.base ? { base_branch: d.base } : {}) });
-    if (done) remember(session, [{ kind: "sent", ref: d.ref, ...(d.board ? { board: d.board } : {}), n: touches ? d.n : was.n, ...(d.base ? { base: d.base } : was.base ? { base: was.base } : {}) }]);
+    if (!done) return void remember(session, [{ kind: "unsent", ...log }]);
+    remember(session, [{ kind: "sent", ...log, n: touches ? d.n : was.n, ...(d.base ? { base: d.base } : was.base ? { base: was.base } : {}) }]);
   };
 
   if (timers.capsTouches) {
@@ -290,6 +296,8 @@ export async function flush() {
   reports = loadSession(session, undefined, readReports);
   for (const m of milestonesDue({ logs, state: reports, now }).filter((t) => boardFor(t))) {
     const base = reports.prs.find((p) => p.url === m.url)?.base ?? null;
-    await attempt(postKey(m), async () => Boolean(await call(boardFor(m), "send_message", { board: true, kind: "status", item: Number(m.ref.split("-").pop()), body: statusText(m, base) })));
+    // `from`: which of the person's sessions posted it, as send_message shows it.
+    const post = { board: true, kind: "status", item: Number(m.ref.split("-").pop()), body: statusText(m, base), from: session.slice(0, 60) };
+    await attempt(postKey(m), async () => Boolean(await call(boardFor(m), "send_message", post)));
   }
 }

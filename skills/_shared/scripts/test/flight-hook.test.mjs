@@ -38,9 +38,10 @@ function run(what, input, env) {
  * run holds, kept as report_run does with one participant. Every request is kept.
  * `inbox`: the person's waiting messages, handed over as Logbook does: by the
  * pending read, or in the envelope on any tool call that is not quiet, and
- * then gone (delivered). `delivered` says which way each went.
+ * then gone (delivered). `delivered` says which way each went. `refuse(name,
+ * args)` answers a tool call with that text instead (a refusal), or null.
  */
-async function logbook(t, { pending = null, tools = FULL, stored = {}, inbox = [] } = {}) {
+async function logbook(t, { pending = null, tools = FULL, stored = {}, inbox = [], refuse = () => null } = {}) {
   const seen = [];
   const runs = { ...stored };
   const waiting = [...inbox];
@@ -66,6 +67,11 @@ async function logbook(t, { pending = null, tools = FULL, stored = {}, inbox = [
       }
       if (url.pathname.startsWith("/api/mcp")) {
         const args = call.params?.arguments ?? {};
+        const refused = call.method === "tools/call" ? refuse(call.params.name, args) : null;
+        if (refused !== null) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: refused }] } })}\n\n`);
+        }
         if (call.params?.name === "report_run" && Array.isArray(args.touches)) runs[args.ref] = args.touches;
         let text = call.params?.name === "send_message" ? "Posted to the board channel." : JSON.stringify({ ref: args.ref, run: { id: "r", status: "open" }, touches: runs[args.ref] ?? [] });
         // The envelope: a tool call that is not quiet takes the waiting messages with it.
@@ -107,7 +113,8 @@ function place(t, mcpUrl, ...known) {
   for (const d of ["repo/.git", "repo/src", "plain", "config"]) mkdirSync(join(HOME, d), { recursive: true });
   if (mcpUrl) writeFileSync(join(HOME, "config", ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${KEY}` } } } }));
   if (known.length) remember(ID, known, { home: HOME });
-  return { HOME, CLAUDE_CONFIG_DIR: join(HOME, "config"), CLAUDE_PROJECT_DIR: join(HOME, "repo") };
+  // The flush runs before each hook returns, so no test leaves one writing into a home it removes.
+  return { HOME, CLAUDE_CONFIG_DIR: join(HOME, "config"), CLAUDE_PROJECT_DIR: join(HOME, "repo"), LOGBOOK_FLUSH_WAIT: "1" };
 }
 const CLAIMED = { kind: "claim", ref: "LOG-12", board: "acme" };
 const msg = (id, kind, text = "Merged #212 into main: rebase before you push.") => ({ id, kind, text, from: "claude (Sam)", scope: "board", log: { ref: "LOG-415" }, at: "2026-12-23T10:00:00.000Z" });
@@ -463,6 +470,44 @@ test("gh that fails is asked again: a base it couldn't give comes on a later flu
   assert.ok(!lb.seen.some((s) => s.args?.base_branch));
   await run("reported", stop(), gh.env);
   await until(() => lb.seen.some((s) => s.args?.base_branch === "main"));
+});
+
+test("two logs claimed one after another: each log is sent only the files changed for it", async (t) => {
+  const lb = await logbook(t);
+  const env = place(t, lb.url);
+  const claimOf = (ref) => ({ ...claimed(ref), tool_response: [{ type: "text", text: JSON.stringify({ ref, claimed: true }) }] });
+  const write = (p) => run("touched", pre("Write", { file_path: join(env.HOME, "repo", p), content: "x" }), env);
+  await run("reported", claimOf("LOG-1"), env);
+  await write("src/billing.ts");
+  await run("reported", claimOf("LOG-2"), env);
+  await write("src/search.ts");
+  await run("reported", stop(), env);
+  const last = (ref) => sent(lb).filter((s) => s.args.ref === ref && s.args.touches).at(-1)?.args.touches;
+  assert.deepEqual(last("LOG-1"), ["src/billing.ts"]);
+  assert.deepEqual(last("LOG-2"), ["src/search.ts"]);
+});
+
+test("a refusal in prose ('Error: …') is a failure: the status is posted again on a later flush", async (t) => {
+  let refusals = 1;
+  const lb = await logbook(t, { refuse: (name) => (name === "send_message" && refusals-- > 0 ? "Error: no item LOG-12." : null) });
+  const env = place(t, lb.url);
+  await run("reported", claimed(), env);
+  await run("reported", stop(), env);
+  const posts = lb.seen.filter((s) => s.tool === "send_message");
+  assert.equal(posts.length, 2, "refused once, then posted");
+  assert.ok(posts.every((s) => s.args.from === ID && s.args.quiet === true), "from: the session that posted it");
+});
+
+test("a log whose report Logbook keeps refusing (no_open_run) is given up after three tries", async (t) => {
+  const lb = await logbook(t, { refuse: (name) => (name === "report_run" ? JSON.stringify({ error: "no_open_run", message: "LOG-12 has no open run. Nothing was written." }) : null) });
+  const env = place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme", claim: true });
+  for (const p of ["a.md", "b.md", "c.md", "d.md", "e.md"]) {
+    await run("touched", pre("Write", { file_path: join(env.HOME, "repo", p), content: "x" }), env);
+    await run("reported", stop(), env);
+  }
+  const reads = lb.seen.filter((s) => s.tool === "report_run");
+  assert.equal(reads.length, 3, "three refused reads, then left alone");
+  assert.ok(reads.every((s) => s.args.quiet === true && !s.args.touches));
 });
 
 test("the timers file is private, kept whole, and forgotten with its session", (t) => {

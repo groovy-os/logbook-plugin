@@ -486,8 +486,13 @@ plugin reports, on its own:
   in another repository (a link into one too), outside any, inside `.git`, or with a part of
   its path starting `.env` is never kept or sent. The paths go with `report_run` as `touches`,
   at most once a minute and when the agent stops, added to the list the run already holds (it
-  is read first, so the agent's own `touches` stay), each log getting the paths of the agents
-  that claimed it (a subagent's paths go to its own log, not its parent's others).
+  is read first, so the agent's own `touches` stay). Each path goes only to the log its agent
+  was working on when it changed the file: the agent's latest claim. Logs claimed one after
+  another with no change between (a fused unit) share them; claiming a log again moves the
+  work back to it; a `report_run` on another log does not. So a session that claims LOG-1,
+  opens its pull request, then claims LOG-2 sends LOG-1 only LOG-1's files. A change made
+  before any claim goes nowhere, and a subagent's paths go to its own claim, not its
+  parent's.
   A subagent's hooks carry its parent's session id, so its paths are sent under that id, and
   only on a log the parent is on itself (it claimed it, or joined its run as lead, as
   `logbook:loop` and `logbook:dispatch` do);
@@ -510,7 +515,9 @@ message is used up by it (each would otherwise ride in its reply, be counted del
 never be shown), no run message is marked read, and the agent's seat on the run (ended, last
 seen) is left as it is. Until Logbook offers `quiet`, the plugin keeps all this in the
 session's file and sends nothing. A question to `gh` or a status that fails is tried again on
-a later flush, at most three times. A session that has claimed no log sends nothing.
+a later flush, at most three times, and a log whose reports Logbook refuses three times (its
+run closed, say) is left alone until it is claimed again. A status for something more than an
+hour old is not posted. A session that has claimed no log sends nothing.
 
 ---
 

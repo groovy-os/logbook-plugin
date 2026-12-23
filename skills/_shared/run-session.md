@@ -86,7 +86,8 @@ one):
 
 - **Touches.** The path inside its repository of each file you change with Edit, Write,
   MultiEdit or NotebookEdit, sent with `report_run` as `touches` at most once a minute and
-  when you stop, added to the list the run already holds. Only the path: never what is in
+  when you stop, added to the list the run already holds, and only to the log you claimed
+  last before the change (logs claimed together share them). Only the path: never what is in
   the file, and never a path outside the project's own repository (a linked worktree of it
   counts), inside `.git` or in a `.env` file.
 - **The base branch.** Your pull request's base, from `gh pr create` or `gh pr view`, sent
