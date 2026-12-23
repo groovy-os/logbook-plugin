@@ -460,7 +460,9 @@ every 30 seconds) and when the agent is about to stop, and puts it in front of t
 - once: Logbook counts a message handed over as delivered, so no reply carries it again;
 - at a stop, a warning the agent hasn't confirmed (`ack_message`) keeps the turn open once, so
   it tells you about it. Never twice for one warning, and never while a stop hook is already
-  holding the turn;
+  holding the turn. A note that arrives just as the agent stops is added to its context, and
+  Claude Code lets the agent answer it before stopping: that too happens once, since a message
+  is shown only once;
 - never to a subagent: its hooks carry its parent's session id, and Logbook can't address a
   subagent yet. Its messages still arrive in its own Logbook replies.
 
@@ -469,15 +471,22 @@ not tried again for 5 minutes (30 after a 404). The session's file keeps each sh
 id, never its words or its author. Your own `to: "me"` notes and messages sent to a log's run
 (`message_run`) are not in this read; they arrive as before.
 
+Logbook counts a message delivered when it answers the read. So an answer that comes after the
+hook stopped waiting (a server slow to wake, say) is never shown between turns and no reply
+carries it again; it still waits, unconfirmed, in your inbox (`check_inbox`, and Flight Deck).
+Counting it delivered only once it is confirmed would need a change on Logbook's side.
+
 **What an agent edits and where it will merge.** Logbook can only warn two agents about a
 collision if it knows what each is changing. While the session has a claimed log, the plugin
 reports, on its own:
 
 - **file paths, never contents.** Before an Edit, Write, MultiEdit or NotebookEdit, the file's
-  path inside its git repository is kept. A file outside a repository, inside `.git`, or with a
-  part of its path starting `.env` is never kept or sent. The paths go with `report_run` as
-  `touches`, at most once a minute and when the agent stops, each log getting the paths of the
-  agents that claimed it (a subagent's paths go to its own log, not its parent's others).
+  path inside the project's git repository is kept (a linked worktree of it counts). A file
+  in another repository (a link into one too), outside any, inside `.git`, or with a part of
+  its path starting `.env` is never kept or sent. The paths go with `report_run` as `touches`,
+  at most once a minute and when the agent stops, added to the list the run already holds (it
+  is read first, so the agent's own `touches` stay), each log getting the paths of the agents
+  that claimed it (a subagent's paths go to its own log, not its parent's others).
   A subagent's hooks carry its parent's session id, so its paths are sent under that id, and
   only on a log the parent is on itself (it claimed it, or joined its run as lead, as
   `logbook:loop` and `logbook:dispatch` do);
@@ -485,9 +494,12 @@ reports, on its own:
   for one opened without `--base`, your own `gh` (`gh pr view <url> --json baseRefName`), as
   `base_branch`;
 - **milestones**, one status each on the board channel: a log claimed, its pull request opened
-  (`gh pr create`, or `report_run` with a `pr`), and that pull request merged (`gh pr merge`, or
-  `gh pr view` saying it merged). People on the board read statuses; no agent is handed one.
-  A merge made in the browser leaves no trace here.
+  (`gh pr create`, or `report_run` with a `pr`), and that pull request merged. A merge is
+  taken from GitHub, never from what `gh pr merge` printed (outside a terminal it prints
+  nothing on success, and its refusal mentions merging too): after a `gh pr merge`, your
+  own `gh` is asked the pull request's state, and a `gh pr view` that shows MERGED counts.
+  People on the board read statuses; no agent is handed one. A merge made in the browser
+  leaves no trace here.
 
 These are sent by a process nobody waits for, with your own key, only to your own Logbook, and
 only after its tool list shows it takes them (asked once every six hours). A session with no

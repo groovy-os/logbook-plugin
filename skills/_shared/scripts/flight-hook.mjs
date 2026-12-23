@@ -18,8 +18,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, fetchDue, hookOutput, isSlug, messagesIn, readDelivery, render, retryAfter, shownEvents, toHold } from "./deliver-rules.mjs";
-import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, isBranch, keptPath, milestoneKey, milestonesDue, readReports, reportsDue, reportsIn, statusText } from "./report-rules.mjs";
+import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, fetchDue, hookOutput, isSlug, messagesIn, readDelivery, retryAfter, shownEvents, toHold } from "./deliver-rules.mjs";
+import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, isBranch, keptPath, milestoneKey, milestonesDue, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "./report-rules.mjs";
+import { mainCheckout } from "../../harness/scripts/harness-io.mjs";
 import { claimsIn, sessionId, sessionLogs, startedFor } from "./session-rules.mjs";
 import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
 
@@ -102,22 +103,20 @@ export async function deliver(input, session) {
   const now = Date.now();
   const state = loadSession(session, undefined, readDelivery);
   let fresh = [];
-  let context = "";
+  let more = false;
   if (fetchDue({ event, timers: loadTimers(session), now })) {
     // Marked before it is asked: a Logbook that can't be reached isn't asked at every tool call.
     saveTimers(session, { fetchedAt: now });
     const got = await fetchPending(input, session, state);
     if (got.failure) saveTimers(session, { retryAt: retryAfter(got.failure, now) });
     fresh = got.messages;
-    if (fresh.length) {
-      remember(session, shownEvents(fresh));
-      context = render(fresh, { more: got.more });
-    }
+    more = got.more;
+    if (fresh.length) remember(session, shownEvents(fresh));
   }
   let hold = toHold({ input, state, fresh });
   // Remembered first, and only then held: it can be missed, never held twice.
   if (hold.length && !remember(session, hold.map((id) => ({ kind: "held", id })))) hold = [];
-  return hookOutput({ event, context, hold });
+  return hookOutput({ event, messages: fresh, more, hold });
 }
 
 // ---------------------------------------------------------------------------
@@ -151,13 +150,18 @@ function startFlush(session, input, { urgent = false, stop = false } = {}) {
   }).unref();
 }
 
+/** A repository as git keeps it: a linked worktree is its main checkout's. */
+const repoId = (root) => realPath(mainCheckout(root) ?? root);
+
 export function touched(input, session) {
   const file = editedPath(input);
   if (!file) return;
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
   const abs = realPath(resolve(cwd, file));
   const root = repoOf(abs, { cwd });
-  if (!root) return;
+  // Only the project's own repository: a file in another one is no part of this work.
+  const project = repoOf(join(dirOf(input), "x"), { cwd });
+  if (!root || !project || repoId(root) !== repoId(project)) return;
   const path = keptPath(relative(realPath(root), abs));
   if (!path) return;
   const agent = agentOf(input);
@@ -175,11 +179,12 @@ export function reported(input, session) {
     if (e.kind === "milestone") return !reports.milestones.some((m) => m.key === milestoneKey(e.what, e.board ?? null, e.ref, e.url));
     if (e.kind === "took") return !(reports.took.get(`${e.board ?? ""}/${e.ref}`) ?? new Set()).has(e.agent ?? "");
     if (e.kind === "led") return !reports.led.has(`${e.board ?? ""}/${e.ref}`);
+    if (e.kind === "merge-check") return !reports.checks.some((c) => c.url === e.url);
     if (e.kind === "pr-seen") return !reports.prs.some((p) => p.url === e.url && (!e.base || p.base === e.base));
     return true;
   });
   if (!fresh.length || !remember(session, fresh)) return;
-  startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen") });
+  startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen" || e.kind === "merge-check") });
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +201,7 @@ export async function flush() {
   const logs = flushLogs(state, reports);
   // Nothing is sent for a session that has no open log.
   if (!logs.length) return;
-  const { boardOfUrl, callTool, ghBase, rpc, serverFor } = await import("./flight-io.mjs");
+  const { boardOfUrl, callTool, ghField, rpc, serverFor } = await import("./flight-io.mjs");
   const server = serverFor(dir);
   if (!server) return;
   const fallback = state.board ?? knownBoards(session, state)[0] ?? boardOfUrl(server);
@@ -213,12 +218,27 @@ export async function flush() {
     timers = { ...timers, ...patch };
   }
 
+  /**
+   * One report_run. The touches go added to what the run holds (the agent's
+   * own, map parts and all), read first with a report of the ref alone; when
+   * that can't be read, the touches are left out rather than replace them.
+   */
+  const send = async (d) => {
+    let touches = null;
+    if (d.touches) {
+      const stored = touchesIn(await callTool(server, boardFor(d), "report_run", { ref: d.ref, session }, FLUSH_TIMEOUT_MS));
+      if (stored) touches = withTouches(stored, d.touches);
+    }
+    if (!touches && !d.base) return;
+    await callTool(server, boardFor(d), "report_run", { ref: d.ref, session, ...(touches ? { touches } : {}), ...(d.base ? { base_branch: d.base } : {}) }, FLUSH_TIMEOUT_MS);
+  };
+
   if (timers.capsTouches) {
     // A pull request opened without --base: GitHub knows its base.
     const ask = basesToAsk(reports).slice(-3);
     if (ask.length && remember(session, ask.map((p) => ({ kind: "base-asked", url: p.url })))) {
       for (const p of ask) {
-        const base = await ghBase(p.url, FLUSH_TIMEOUT_MS);
+        const base = await ghField(p.url, "baseRefName", FLUSH_TIMEOUT_MS);
         if (isBranch(base)) remember(session, [{ kind: "pr-seen", url: p.url, ref: p.ref, ...(p.board ? { board: p.board } : {}), base, ...(p.agent ? { agent: p.agent } : {}) }]);
       }
       reports = loadSession(session, undefined, readReports);
@@ -227,8 +247,19 @@ export async function flush() {
     if (due.length) {
       saveTimers(session, { sentAt: now });
       if (remember(session, due.map((d) => ({ kind: "sent", ref: d.ref, ...(d.board ? { board: d.board } : {}), n: d.n, ...(d.base ? { base: d.base } : {}) })))) {
-        await Promise.all(due.map((d) => callTool(server, boardFor(d), "report_run", { ref: d.ref, session, touches: d.touches, ...(d.base ? { base_branch: d.base } : {}) }, FLUSH_TIMEOUT_MS)));
+        await Promise.all(due.map((d) => send(d)));
       }
+    }
+  }
+
+  if (timers.capsStatuses && reports.checks.length) {
+    // A merge, confirmed by GitHub: what `gh pr merge` printed proves nothing.
+    const ask = reports.checks.slice(-3);
+    if (remember(session, ask.map((c) => ({ kind: "merge-checked", url: c.url })))) {
+      for (const c of ask) {
+        if ((await ghField(c.url, "state", FLUSH_TIMEOUT_MS)) === "MERGED") remember(session, [{ kind: "milestone", what: "merged", ref: c.ref, ...(c.board ? { board: c.board } : {}), url: c.url }]);
+      }
+      reports = loadSession(session, undefined, readReports);
     }
   }
 

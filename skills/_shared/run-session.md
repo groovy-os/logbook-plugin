@@ -84,12 +84,14 @@ report for your session without being asked, and only while it has a claimed log
 
 - **Touches.** The path inside its repository of each file you change with Edit, Write,
   MultiEdit or NotebookEdit, sent with `report_run` as `touches` at most once a minute and
-  when you stop. Only the path: never what is in the file, and never a path outside a
-  repository, inside `.git` or in a `.env` file.
+  when you stop, added to the list the run already holds. Only the path: never what is in
+  the file, and never a path outside the project's own repository (a linked worktree of it
+  counts), inside `.git` or in a `.env` file.
 - **The base branch.** Your pull request's base, from `gh pr create` or `gh pr view`, sent
   as `base_branch`.
 - **Statuses.** One status on the board channel each when you claim a log, open its pull
-  request and see it merge. People on the board read them; no agent is handed one.
+  request and see it merge (a merge is confirmed with GitHub, never read from what
+  `gh pr merge` printed). People on the board read them; no agent is handed one.
 
 They go under the session id the hook is given, which inside a subagent is its parent's. They
 add to what you report and change none of it: send what this file says as if they did not

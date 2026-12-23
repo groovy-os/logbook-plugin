@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, flushDue, ghPr, keptPath, mergedLog, milestonesDue, prViewed, readReports, reportsDue, reportsIn, statusText } from "../report-rules.mjs";
+import { SEND_EVERY_MS, TOUCHES_MAX, basesToAsk, capsDue, capsIn, editedPath, flushDue, ghPr, keptPath, mergedLog, milestonesDue, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "../report-rules.mjs";
 
 const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, ...e, at: "2026-12-23T10:00:00Z" })}\n`).join("");
 const PR7 = "https://github.com/acme/widgets/pull/7";
@@ -101,13 +101,28 @@ test("gh pr view: the base from --json, a merge from either form, for a pull req
   assert.deepEqual(reportsIn({ input: bash("gh pr view 9", plain.replace("(LOG-12)", "(LOG-99)")), logs: LOGS, state: empty }), []);
 });
 
-test("gh pr merge: a merge of a pull request the session opened, not an auto-merge or a failure", () => {
+// What `gh pr merge` prints outside a terminal, as Claude Code's shell is: on
+// success nothing (its success line is written only to a terminal); refused,
+// a warning that says "merged" too. Neither is read: GitHub is asked.
+const MERGED_QUIET = "";
+const NOT_MERGEABLE = "X Pull request acme/widgets#7 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\nTo use administrator privileges to immediately merge the pull request, add the `--admin` flag.\n";
+
+test("gh pr merge: a pull request the session opened is checked with GitHub, whatever gh printed; an auto-merge is not", () => {
   const known = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }));
-  const merged = [{ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 }];
-  assert.deepEqual(reportsIn({ input: bash("gh pr merge 7 --squash", "", "✓ Squashed and merged pull request acme/widgets#7"), logs: LOGS, state: known }), merged);
-  assert.deepEqual(reportsIn({ input: bash(`gh pr merge ${PR7} --merge`, "✓ Merged pull request #7"), logs: LOGS, state: known }), merged);
-  for (const input of [bash("gh pr merge 7 --auto --squash", "✓ Pull request will be automatically merged"), bash("gh pr merge 7", "", "X Pull request is not mergeable: not merged"), bash("gh pr merge 9", "✓ Merged pull request #9")])
+  const check = [{ kind: "merge-check", url: PR7, ref: "LOG-12", board: "acme" }];
+  assert.deepEqual(reportsIn({ input: bash("gh pr merge 7 --squash", MERGED_QUIET), logs: LOGS, state: known }), check);
+  assert.deepEqual(reportsIn({ input: bash(`gh pr merge ${PR7} --merge`, "", NOT_MERGEABLE), logs: LOGS, state: known }), check, "refused: GitHub will say it is open");
+  assert.deepEqual(reportsIn({ input: bash("gh pr merge --squash --delete-branch"), logs: LOGS, state: known }), check, "no number: the current branch's, the last opened");
+  for (const input of [bash("gh pr merge 7 --auto --squash"), bash("gh pr merge 7 --disable-auto"), bash("gh pr merge 9", MERGED_QUIET)])
     assert.deepEqual(reportsIn({ input, logs: LOGS, state: known }), [], input.tool_input.command);
+  // Never a milestone from the output itself.
+  assert.ok(!reportsIn({ input: bash("gh pr merge 7", "", NOT_MERGEABLE), logs: LOGS, state: known }).some((e) => e.kind === "milestone"));
+  // Pending until checked, and no longer once merged.
+  const pending = readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme" }, ...check));
+  assert.deepEqual(pending.checks, [{ url: PR7, ref: "LOG-12", board: "acme" }]);
+  assert.deepEqual(readReports(lines(...check, { kind: "merge-checked", url: PR7 })).checks, []);
+  assert.deepEqual(readReports(lines(...check, { kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 })).checks, []);
+  assert.equal(flushDue({ logs: LOGS, state: pending, timers: { capsAt: Date.now(), capsStatuses: true }, now: Date.now() }), true);
 });
 
 test("report_run with a pull request counts as opening it, once", () => {
@@ -141,8 +156,8 @@ test("touches are due at most once a minute, or at the stop, each log with its o
   );
   const logs = [{ ref: "LOG-12", board: "acme" }, { ref: "LOG-13", board: "acme" }];
   const now = 10_000_000;
-  // Within the minute only a new base goes, at once; new paths wait.
-  assert.deepEqual(reportsDue({ logs, state, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now }).map((d) => d.ref), ["LOG-12"]);
+  // Within the minute only a new base goes, at once, without the touches; new paths wait.
+  assert.deepEqual(reportsDue({ logs, state, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now }), [{ ref: "LOG-12", board: "acme", touches: null, base: "main", n: 0 }]);
   const noBase = { ...state, prs: [] };
   assert.deepEqual(reportsDue({ logs, state: noBase, timers: { sentAt: now - SEND_EVERY_MS + 1 }, now }), []);
   const want = [
@@ -206,4 +221,15 @@ test("sent only to a Logbook whose tools take it", () => {
   assert.equal(flushDue({ logs: [], state: work, timers: {}, now }), false);
   assert.equal(mergedLog(readReports(lines({ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 })), "LOG-12", "acme"), true);
   assert.equal(mergedLog(work, "LOG-12", "acme"), false);
+});
+
+test("the hook's touches are added to what the run holds, never put in its place", () => {
+  const answer = (v) => ({ content: [{ type: "text", text: JSON.stringify(v) }, { type: "text", text: "Board: acme" }] });
+  assert.deepEqual(touchesIn(answer({ ref: "LOG-12", run: {}, touches: ["map:billing", "src/a.js", 3] })), ["map:billing", "src/a.js"]);
+  for (const nothing of [null, answer({ ref: "LOG-12" }), { content: [{ type: "text", text: "Error: no_open_run" }] }]) assert.equal(touchesIn(nothing), null);
+  assert.deepEqual(withTouches(["map:billing", "src/a.js"], ["src/a.js", "src/b.js"]), ["map:billing", "src/a.js", "src/b.js"]);
+  const full = Array.from({ length: TOUCHES_MAX }, (_, i) => `old/${i}`);
+  const merged = withTouches(full, ["new.js"]);
+  assert.equal(merged.length, TOUCHES_MAX);
+  assert.equal(merged.at(-1), "new.js");
 });

@@ -3,8 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,10 +34,12 @@ function run(what, input, env) {
 
 /**
  * A Logbook stub. `pending` answers the between-turns read (a function of the
- * board, or { hang: true }), `tools` its tool list. Every request is kept.
+ * board, or { hang: true }), `tools` its tool list, `stored` the touches each
+ * run holds, kept as report_run does with one participant. Every request is kept.
  */
-async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL } = {}) {
+async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL, stored = {} } = {}) {
   const seen = [];
+  const runs = { ...stored };
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -57,7 +59,10 @@ async function logbook(t, { pending = () => ({ messages: [] }), tools = FULL } =
         return res.end(JSON.stringify({ board: m[1], messages: answer.messages, envelope: null, about: "…" }));
       }
       if (url.pathname.startsWith("/api/mcp")) {
-        const result = call.method === "tools/list" ? { tools } : { content: [{ type: "text", text: call.params.name === "send_message" ? "Posted to the board channel." : JSON.stringify({ ref: call.params.arguments.ref, run: { id: "r", status: "open" } }) }] };
+        const args = call.params?.arguments ?? {};
+        if (call.params?.name === "report_run" && Array.isArray(args.touches)) runs[args.ref] = args.touches;
+        const text = call.params?.name === "send_message" ? "Posted to the board channel." : JSON.stringify({ ref: args.ref, run: { id: "r", status: "open" }, touches: runs[args.ref] ?? [] });
+        const result = call.method === "tools/list" ? { tools } : { content: [{ type: "text", text }] };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
       }
@@ -151,7 +156,7 @@ test("a stop is held once for a warning shown and not acted on, and never twice"
   // Acked, a new one is not confused with it; and one arriving at the stop holds it once, shown in the reason.
   await run("deliver", after("mcp__logbook__ack_message", { tool_input: { id: "8f2c41a0" } }), env);
   const second = JSON.parse((await run("deliver", stop(), env)).stdout);
-  assert.match(second.reason, /^# Messages from other agents[\s\S]*id `1d07b9c3`/);
+  assert.match(second.reason, /^Before you stop: a warning from another agent reached you \(id `1d07b9c3`\)[\s\S]*\n\n# Messages from other agents[\s\S]*> Merged #212/);
   assert.ok(!second.reason.includes("8f2c41a0"));
 });
 
@@ -207,15 +212,21 @@ test("an over-long message stays under the hook's 10,000 characters, with a poin
 const pre = (tool_name, tool_input, more = {}) => ({ session_id: ID, hook_event_name: "PreToolUse", tool_name, tool_input, ...more });
 const claimed = (ref = "LOG-12", more = {}) => ({ session_id: ID, hook_event_name: "PostToolUse", tool_name: "mcp__logbook__pull_item", tool_input: { query: ref, claim: true, board: "acme" }, tool_response: [{ type: "text", text: JSON.stringify({ ref, claimed: true }) }], ...more });
 
-test("each edit tool's path is kept inside its repository, and nothing outside it, in .git or .env*", async (t) => {
+test("each edit tool's path is kept inside the project's repository, and nothing outside it, in .git or .env*", async (t) => {
   const env = place(t, null);
   const at = (p) => join(env.HOME, p);
+  // Another repository beside the project, and a link from the project into it.
+  mkdirSync(at("other/.git"), { recursive: true });
+  mkdirSync(at("other/src"), { recursive: true });
+  symlinkSync(at("other/src"), at("repo/linked"));
   for (const input of [
     pre("Edit", { file_path: at("repo/src/app.ts"), old_string: "a secret", new_string: "b" }),
     pre("Write", { file_path: at("repo/docs/new.md"), content: "a secret" }),
     pre("MultiEdit", { file_path: at("repo/src/app.ts"), edits: [] }),
     pre("NotebookEdit", { notebook_path: at("repo/notes/n.ipynb"), new_source: "a secret" }),
     pre("Write", { file_path: at("plain/outside.md"), content: "x" }),
+    pre("Write", { file_path: at("other/src/secret-plan.ts"), content: "x" }),
+    pre("Write", { file_path: at("repo/linked/through-link.ts"), content: "x" }),
     pre("Write", { file_path: at("repo/.git/config"), content: "x" }),
     pre("Write", { file_path: at("repo/.env"), content: "KEY=1" }),
     pre("Write", { file_path: at("repo/apps/web/.env.local"), content: "KEY=1" }),
@@ -228,11 +239,42 @@ test("each edit tool's path is kept inside its repository, and nothing outside i
     .map((l) => JSON.parse(l));
   assert.deepEqual(kept.map((e) => e.path), ["src/app.ts", "docs/new.md", "notes/n.ipynb"]);
   assert.ok(kept.every((e) => e.kind === "touch" && !JSON.stringify(e).includes("secret")));
+  // A session started in another repository keeps nothing of this one.
+  const elsewhere = { ...env, CLAUDE_PROJECT_DIR: at("other") };
+  await run("touched", pre("Write", { file_path: at("repo/src/late.ts"), content: "x" }), elsewhere);
+  assert.ok(!readFileSync(sessionFile(ID, env.HOME), "utf8").includes("late.ts"));
 });
+
+test("a linked worktree of the project's repository counts as the project's", async (t) => {
+  const env = place(t, null);
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.email=a@example.com", "-c", "user.name=a", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "ignore" });
+  const main = join(env.HOME, "real");
+  mkdirSync(main);
+  git(main, "init", "-q");
+  git(main, "commit", "-q", "--allow-empty", "-m", "start");
+  git(main, "worktree", "add", "-q", join(env.HOME, "real-wt"), "-b", "work");
+  const inTree = { ...env, CLAUDE_PROJECT_DIR: main };
+  await run("touched", pre("Write", { file_path: join(env.HOME, "real-wt/src/a.ts"), content: "x" }), inTree);
+  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/src/b.ts"), content: "x" }), inTree);
+  const kept = readFileSync(sessionFile(ID, env.HOME), "utf8").trim().split("\n").map((l) => JSON.parse(l).path);
+  assert.deepEqual(kept, ["src/a.ts"]);
+});
+
+/** A `gh` of the person's, made up: it answers --json baseRefName and --json state, and says what it was asked. */
+function fakeGh(env, { base = "main", state = "MERGED" } = {}) {
+  const bin = join(env.HOME, "bin");
+  mkdirSync(bin, { recursive: true });
+  const asked = join(env.HOME, "gh-asked.log");
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${asked}"\ncase "$*" in\n  *baseRefName*) echo '{"baseRefName":"${base}"}' ;;\n  *state*) echo '{"state":"${state}"}' ;;\n  *) exit 1 ;;\nesac\n`);
+  chmodSync(join(bin, "gh"), 0o755);
+  return { env: { ...env, PATH: `${bin}:/usr/bin:/bin` }, asked: () => (existsSync(asked) ? readFileSync(asked, "utf8").trim().split("\n") : []) };
+}
+const sent = (lb) => lb.seen.filter((s) => s.tool === "report_run" && (s.args.touches || s.args.base_branch));
 
 test("with a claim: touches and the base go with report_run, and claim, pull request and merge each post one status", async (t) => {
   const lb = await logbook(t);
-  const env = place(t, lb.url);
+  const gh = fakeGh(place(t, lb.url));
+  const env = gh.env;
   const edit = (p) => pre("Edit", { file_path: join(env.HOME, "repo", p), old_string: "x", new_string: "a secret" });
   await run("reported", claimed(), env);
   await until(() => lb.seen.some((s) => s.tool === "send_message"));
@@ -243,8 +285,9 @@ test("with a claim: touches and the base go with report_run, and claim, pull req
   await run("reported", open, env); // a repeat posts nothing
   await until(() => lb.seen.filter((s) => s.tool === "send_message").length >= 2);
   await run("reported", stop(), env);
-  await until(() => lb.seen.some((s) => s.tool === "report_run"));
-  await run("reported", { ...open, tool_input: { command: "gh pr merge 7 --squash" }, tool_response: { stdout: "", stderr: "✓ Squashed and merged pull request acme/widgets#7" } }, env);
+  await until(() => sent(lb).some((s) => s.args.touches));
+  // A merge outside a terminal prints nothing: GitHub is asked, and says MERGED.
+  await run("reported", { ...open, tool_input: { command: "gh pr merge 7 --squash" }, tool_response: { stdout: "", stderr: "" } }, env);
   await until(() => lb.seen.filter((s) => s.tool === "send_message").length >= 3);
   await run("reported", claimed(), env); // claimed again: no second status
   await run("reported", stop(), env);
@@ -256,32 +299,51 @@ test("with a claim: touches and the base go with report_run, and claim, pull req
     ["/api/mcp/acme", true, "status", 12, `Opened pull request #7 for LOG-12 into develop: ${PR7}`],
     ["/api/mcp/acme", true, "status", 12, `Merged pull request #7 for LOG-12: ${PR7}`],
   ]);
-  const reports = lb.seen.filter((s) => s.tool === "report_run");
-  assert.equal(reports.length, 1, "once: nothing changed after the stop");
-  assert.deepEqual(reports[0].args, { ref: "LOG-12", session: ID, touches: ["src/app.ts", "src/util.ts"], base_branch: "develop" });
+  assert.ok(gh.asked().includes(`pr view ${PR7} --json state`));
+  const withPaths = sent(lb).filter((s) => s.args.touches);
+  assert.equal(withPaths.length, 1, "once: nothing changed after the stop");
+  assert.deepEqual(withPaths[0].args, { ref: "LOG-12", session: ID, touches: ["src/app.ts", "src/util.ts"], base_branch: "develop" });
   assert.ok(lb.seen.every((s) => s.auth === `Bearer ${KEY}` && !JSON.stringify(s.args ?? {}).includes("secret")));
   assert.equal(lb.seen.filter((s) => s.rpc === "tools/list").length, 1, "what Logbook takes is asked once");
 });
 
-test("a pull request opened without --base: its base comes from gh, and touches wait for the minute", async (t) => {
+test("a refused merge posts no status: gh's refusal says 'merged' too, and GitHub says the pull request is open", async (t) => {
   const lb = await logbook(t);
+  const gh = fakeGh(place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" }, { kind: "pr-seen", url: PR7, ref: "LOG-12", board: "acme", base: "main" }), { state: "OPEN" });
+  const refused = "X Pull request acme/widgets#7 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\n";
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr merge 7 --squash" }, tool_response: { stdout: "", stderr: refused } }, gh.env);
+  await until(() => gh.asked().some((a) => a.endsWith("--json state")));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(!lb.seen.some((s) => s.tool === "send_message" && /Merged/.test(s.args.body)));
+});
+
+test("the agent's own touches are kept: the hook's paths are added to what the run holds", async (t) => {
+  const lb = await logbook(t, { stored: { "LOG-12": ["map:billing", "src/app.ts"] } });
   const env = place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" });
-  const bin = join(env.HOME, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho '{"baseRefName":"main"}'\n`);
-  chmodSync(join(bin, "gh"), 0o755);
-  const withGh = { ...env, PATH: `${bin}:/usr/bin:/bin` };
-  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/a.md"), content: "x" }), withGh);
-  await until(() => lb.seen.some((s) => s.tool === "report_run"));
-  assert.deepEqual(lb.seen.find((s) => s.tool === "report_run").args, { ref: "LOG-12", session: ID, touches: ["a.md"] });
-  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/b.md"), content: "x" }), withGh);
+  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/src/new.ts"), content: "x" }), env);
+  await until(() => sent(lb).length > 0);
+  assert.deepEqual(sent(lb)[0].args.touches, ["map:billing", "src/app.ts", "src/new.ts"]);
+  // Read first with the ref alone, which writes nothing.
+  assert.deepEqual(lb.seen.find((s) => s.tool === "report_run").args, { ref: "LOG-12", session: ID });
+});
+
+test("a pull request opened without --base: its base comes from gh at once, and new paths wait for the minute", async (t) => {
+  const lb = await logbook(t);
+  const gh = fakeGh(place(t, lb.url, CLAIMED, { kind: "took", ref: "LOG-12", board: "acme" }));
+  const env = gh.env;
+  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/a.md"), content: "x" }), env);
+  await until(() => sent(lb).length > 0);
+  assert.deepEqual(sent(lb)[0].args, { ref: "LOG-12", session: ID, touches: ["a.md"] });
+  await run("touched", pre("Write", { file_path: join(env.HOME, "repo/b.md"), content: "x" }), env);
   await new Promise((r) => setTimeout(r, 300));
-  assert.equal(lb.seen.filter((s) => s.tool === "report_run").length, 1, "within the minute, nothing more is sent");
-  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: PR7 } }, withGh);
-  await run("reported", stop(), withGh);
-  // The stop sends the new path at once; the base follows as soon as gh has answered.
-  await until(() => lb.seen.some((s) => s.tool === "report_run" && s.args.base_branch));
-  assert.deepEqual(lb.seen.findLast((s) => s.tool === "report_run").args, { ref: "LOG-12", session: ID, touches: ["a.md", "b.md"], base_branch: "main" });
+  assert.equal(sent(lb).length, 1, "within the minute, nothing more is sent");
+  await run("reported", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: PR7 } }, env);
+  await until(() => sent(lb).some((s) => s.args.base_branch));
+  // The base went at once, without the touches the minute holds back.
+  assert.deepEqual(sent(lb).find((s) => s.args.base_branch).args, { ref: "LOG-12", session: ID, base_branch: "main" });
+  await run("reported", stop(), env);
+  await until(() => sent(lb).filter((s) => s.args.touches).length >= 2);
+  assert.deepEqual(sent(lb).filter((s) => s.args.touches).at(-1).args.touches, ["a.md", "b.md"]);
 });
 
 test("a session with no claimed log sends nothing, and a Logbook without the new arguments is sent nothing", async (t) => {
@@ -301,7 +363,6 @@ test("a session with no claimed log sends nothing, and a Logbook without the new
   await until(() => old.seen.length > 0);
   await new Promise((r) => setTimeout(r, 400));
   assert.deepEqual(old.seen.map((s) => s.rpc), ["tools/list"]);
-  assert.ok(!existsSync(join(env2.HOME, "nothing")));
 });
 
 test("the timers file is private, kept whole, and forgotten with its session", (t) => {

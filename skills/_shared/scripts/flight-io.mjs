@@ -89,13 +89,14 @@ export async function callTool(server, board, name, args, ms) {
   return result && !result.isError ? result : null;
 }
 
-/** The base branch GitHub has for a pull request, asked of the person's own `gh`; null on anything else. */
-export function ghBase(url, ms) {
+/** One field GitHub has for a pull request (`baseRefName`, `state`), asked of the person's own `gh`; null on anything else. */
+export function ghField(url, field, ms) {
   return new Promise((resolve) => {
     try {
-      execFile("gh", ["pr", "view", url, "--json", "baseRefName"], { timeout: ms, maxBuffer: 1 << 16, encoding: "utf8" }, (err, stdout) => {
+      execFile("gh", ["pr", "view", url, "--json", field], { timeout: ms, maxBuffer: 1 << 16, encoding: "utf8" }, (err, stdout) => {
         try {
-          resolve(err ? null : JSON.parse(stdout).baseRefName ?? null);
+          const v = err ? null : JSON.parse(stdout)[field];
+          resolve(typeof v === "string" ? v : null);
         } catch {
           resolve(null);
         }

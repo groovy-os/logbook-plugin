@@ -1,6 +1,6 @@
 // What a session tells Logbook on its own, as pure functions: no disk, no
 // network, no clock, no environment. session-hook.mjs `touched`, `reported`
-// and `flush` are the hooks; report-io.mjs sends.
+// and `flush` (flight-hook.mjs) are the hooks; flight-io.mjs sends.
 //
 // Logbook can warn two agents about a collision only if it knows which files
 // each is changing and which branch each will merge into. An agent reports
@@ -8,18 +8,26 @@
 //
 //   - before an Edit, Write, MultiEdit or NotebookEdit, the file's path inside
 //     its git repository is remembered. Only the path: never what is written.
-//     A path outside a repository, inside `.git`, or with a part that starts
-//     `.env` is never remembered, so it is never sent;
+//     A path outside the project's own repository (a linked worktree of it
+//     counts; another repository, or a link into one, does not), inside
+//     `.git`, or with a part that starts `.env` is never remembered, so it is
+//     never sent;
 //   - the paths go with report_run as `touches`, at most once a minute and
-//     when the agent stops, on each of the session's open logs;
+//     when the agent stops, on each of the session's open logs, added to the
+//     list the run already holds, so the agent's own `touches` are kept;
 //   - a pull request's base branch, from `gh pr create` or `gh pr view`, goes
 //     with report_run as `base_branch`;
 //   - a log claimed, a pull request opened and a pull request merged each post
 //     one status to the board channel (send_message, kind "status"), which
-//     people on the board read and no agent is ever handed.
+//     people on the board read and no agent is ever handed. A merge is never
+//     read from what `gh pr merge` prints (outside a terminal it prints nothing
+//     on success, and its refusal says "merged" too): after one, GitHub is
+//     asked the pull request's state (`gh pr view --json state`), or a
+//     `gh pr view` that shows MERGED is taken as it is.
 //
 // Nothing is sent for a session that has no open log, and nothing at all
-// until Logbook says it takes these (report-io.mjs reads its tool list once).
+// until Logbook says it takes these (flight-hook.mjs `flush` reads its tool
+// list once).
 //
 // A subagent's hooks carry its parent's session id. So that one builder's
 // files are not reported on another builder's log, each path and each claim
@@ -107,6 +115,7 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
  *   posted    Map milestone key → the `by` of the first flush that took it
  *   sent      Map logKey → { n, base }: touches and base already sent
  *   asked     PR urls whose base was asked of gh
+ *   checks    [{ url, ref, board }]: merges to confirm with gh, not yet asked
  */
 export function readReports(text) {
   const touches = [];
@@ -118,6 +127,8 @@ export function readReports(text) {
   const posted = new Map();
   const sent = new Map();
   const asked = new Set();
+  const checks = new Map();
+  const checked = new Set();
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
@@ -149,9 +160,14 @@ export function readReports(text) {
       sent.set(logKey(board, e.ref), { n: Number.isInteger(e.n) ? e.n : 0, base: isBranch(e.base) ? e.base : null });
     } else if (e.kind === "base-asked" && prNumber(e.url)) {
       asked.add(e.url);
+    } else if (e.kind === "merge-check" && isRef(e.ref) && prNumber(e.url)) {
+      checks.set(e.url, { url: e.url, ref: e.ref, board });
+    } else if (e.kind === "merge-checked" && prNumber(e.url)) {
+      checked.add(e.url);
     }
   }
-  return { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], posted, sent, asked };
+  const pendingChecks = [...checks.values()].filter((c) => !checked.has(c.url) && !milestones.has(milestoneKey("merged", c.board, c.ref, c.url)));
+  return { touches, took, led, prs: [...prs.values()], milestones: [...milestones.values()], posted, sent, asked, checks: pendingChecks };
 }
 
 export const milestoneKey = (what, board, ref, url) => `${what}|${board ?? ""}|${ref}|${prNumber(url) ?? ""}`;
@@ -264,11 +280,13 @@ export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) 
         if (!was || (seen.base && seen.base !== was.base)) pr(seen.url, log, seen.base);
         if (seen.merged) events.push({ kind: "milestone", what: "merged", ref: log.ref, ...(log.board ? { board: log.board } : {}), url: seen.url });
       } else if (verb === "merge") {
-        if (args.includes("--auto") || !/\bmerged\b/i.test(out) || /\bnot merged\b|\bfailed\b/i.test(out)) continue;
-        const named = args.find((a) => !a.startsWith("-") && (prNumber(a) || /^[0-9]{1,9}$/.test(a)));
-        const n = named ? prNumber(named) ?? named : null;
-        const was = n ? state.prs.find((p) => p.number === n) : null;
-        if (was) events.push({ kind: "milestone", what: "merged", ref: was.ref, ...(was.board ? { board: was.board } : {}), url: was.url });
+        // What it printed says nothing either way: GitHub is asked (flush).
+        if (args.includes("--auto") || args.includes("--disable-auto")) continue;
+        const named = args.find((a) => !a.startsWith("-"));
+        const n = named ? prNumber(named) ?? (/^[0-9]{1,9}$/.test(named) ? named : null) : null;
+        // No pull request named: the current branch's, the last this agent opened.
+        const was = named ? (n ? state.prs.find((p) => p.number === n) : null) : state.prs.filter((p) => mine.some((l) => l.ref === p.ref && (l.board ?? null) === (p.board ?? null))).at(-1);
+        if (was) events.push({ kind: "merge-check", url: was.url, ref: was.ref, ...(was.board ? { board: was.board } : {}) });
       }
     }
     return events;
@@ -292,7 +310,7 @@ export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) 
 
 /**
  * The report_run calls due now, for the session's open logs ([{ ref, board }]):
- * [{ ref, board, touches, base, n }]. A log is sent the paths of the agents
+ * [{ ref, board, touches, base, n }], `touches` null when only the base goes. A log is sent the paths of the agents
  * that claimed it (the session's own when none is known) and the base of its
  * latest pull request, when either changed since it was last sent: new paths
  * once a minute has passed since the last send, or at `stop` (the agent is
@@ -311,7 +329,8 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
     const base = state.prs.filter((p) => p.ref === l.ref && (p.board ?? null) === (l.board ?? null) && p.base).at(-1)?.base ?? null;
     const was = state.sent.get(key) ?? { n: 0, base: null };
     // A new base is sent at once: it changes rarely, and it is what others merge against.
-    if ((waited && paths.length > was.n) || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: paths, base, n: paths.length });
+    const fresh = waited && paths.length > was.n;
+    if (fresh || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: fresh ? paths : null, base, n: fresh ? paths.length : was.n });
   }
   return due;
 }
@@ -336,7 +355,7 @@ export function flushDue({ logs, state, timers = {}, now, stop = false }) {
   if (!logs.length) return false;
   if (capsDue(timers, now)) return true;
   if (timers.capsTouches && (reportsDue({ logs, state, timers, now, stop }).length || basesToAsk(state).length)) return true;
-  return Boolean(timers.capsStatuses && milestonesDue({ logs, state }).length);
+  return Boolean(timers.capsStatuses && (milestonesDue({ logs, state }).length || state.checks.length));
 }
 
 /** The pull requests whose base nobody has said yet, and gh has not been asked about. */
@@ -361,3 +380,19 @@ export function capsIn(result) {
 
 /** Whether to ask Logbook again what it takes. */
 export const capsDue = (timers, now) => now - (timers.capsAt ?? 0) >= (timers.capsFailed ? CAPS_RETRY_MS : CAPS_FOR_MS);
+
+/** The touches a report_run answer says the run holds, or null when it doesn't say. */
+export function touchesIn(result) {
+  for (const block of Array.isArray(result?.content) ? result.content : []) {
+    const v = typeof block?.text === "string" ? parseObject(block.text) : null;
+    if (v && Array.isArray(v.touches)) return v.touches.filter((t) => typeof t === "string");
+  }
+  return null;
+}
+
+/** What the run holds with the hook's paths added: each once, the newest kept when over the limit. */
+export function withTouches(stored, paths) {
+  const named = new Set(paths);
+  const merged = [...stored.filter((t) => !named.has(t)), ...paths];
+  return merged.slice(-TOUCHES_MAX);
+}
