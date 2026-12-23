@@ -29,6 +29,11 @@
 //                        repo's main checkout as well). A
 //                        repo's .mcp.json is never read, and nothing is
 //                        ${VAR}-expanded.
+//   the `logbook` command line, only when there is no key and a board is named:
+//                        `logbook harness …`, with the sign-in the person made
+//                        with it (cliFor in harness-io.mjs). When it isn't
+//                        there, isn't signed in, fails or is slow, nothing is
+//                        printed, as with no key at all.
 //   LOGBOOK_BOARD        and .logbook/logbook.json (its board only; its server
 //                        is only compared with the key's), through the shared
 //                        board resolver (skills/_shared/scripts/board.sh); else the
@@ -48,8 +53,10 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  CLI_TIMEOUT_MS,
   TOTAL_BUDGET_MS,
   cachePath,
+  cliHarness,
   conditionalHeader,
   decide,
   harnessUrl,
@@ -59,7 +66,7 @@ import {
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { askCli, cliFor, fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
 import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
 import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
@@ -125,9 +132,10 @@ function coreText(response, cache) {
  * The card for this session, or "": not a session's start, or it failed. The
  * gates the core asks for (session-rules.mjs) are remembered here, where the
  * core is at hand: `core` is its text, "" for a board with none, and null when
- * it couldn't be read, which changes nothing.
+ * it couldn't be read, which changes nothing. `cli`: it came through the
+ * command line, so the session may have no Logbook tools of its own.
  */
-async function card(waitForInput, board, core) {
+async function card(waitForInput, board, core, cli) {
   try {
     const input = await waitForInput();
     if (!input) return "";
@@ -138,11 +146,36 @@ async function card(waitForInput, board, core) {
     if (session && core !== null && (on.join() !== state.gates.join() || (on.length && state.board !== board))) {
       if (remember(session, [{ kind: "gate", board, on }])) state = loadSession(session);
     }
-    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted });
+    if (session && state.cli !== cli) remember(session, [{ kind: "cli", on: cli }]);
+    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted, cli });
   } catch (err) {
     say(`no card (${(err && err.name) || "error"})`);
     return "";
   }
+}
+
+/** Print the file `out` decided on, then the card. */
+async function print(out, waitForInput, board, core, cli) {
+  // The core first and at once: the card can fail, or wait, without it.
+  if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
+  else say("no harness to print");
+  const more = waitForInput ? await card(waitForInput, board, core, cli) : "";
+  if (more) process.stdout.write(out.print ? `\n${more}` : more);
+}
+
+/** No key: the same file through the person's command line, which keeps the cache itself. False when it had no answer. */
+async function throughCli(target, dir, mcp, waitForInput) {
+  const cli = await cliFor(dir, mcp);
+  if (!cli) return false;
+  const what = target.kind === "core" ? "core" : target.key;
+  const file = cliHarness(await askCli(cli, ["harness", what, "--board", cli.board, "--json"], CLI_TIMEOUT_MS), cli.board);
+  if (!file) return false;
+  const now = new Date().toISOString();
+  const out = file.stale
+    ? decide({ target, cache: { etag: null, fetched_at: file.fetchedAt, markdown: file.markdown }, response: { failure: { kind: "network" } }, now })
+    : decide({ target, cache: null, response: { status: 200, etag: null, body: file.markdown }, now });
+  await print(out, waitForInput, cli.board, file.markdown, true);
+  return true;
 }
 
 async function main(argv) {
@@ -160,6 +193,7 @@ async function main(argv) {
   const mcp = readMcpConfig(dir);
   const server = resolveServer({ envKey, mcp });
   if (server.skip) {
+    if (server.skip === "no-key" && (await throughCli(target, dir, mcp, waitForInput))) return;
     say(`nothing to load (${server.skip})`);
     return;
   }
@@ -183,11 +217,7 @@ async function main(argv) {
   const out = decide({ target, cache, response, now: new Date().toISOString() });
   if (out.remove) rmSync(file, { force: true });
   if (out.write) writeCache(file, out.write);
-  // The core first and at once: the card can fail, or wait, without it.
-  if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
-  else say("no harness to print");
-  const more = waitForInput ? await card(waitForInput, where.board, coreText(response, cache)) : "";
-  if (more) process.stdout.write(out.print ? `\n${more}` : more);
+  await print(out, waitForInput, where.board, coreText(response, cache), false);
 }
 
 // Whatever happens, stop in time and exit 0.

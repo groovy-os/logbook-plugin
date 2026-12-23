@@ -349,11 +349,30 @@ and one line says so), or a board-bound MCP URL. It keeps a copy in
 `~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
 copy marked stale with its date, and with no cached copy, one line saying the harness is
-unavailable. **No board, or no key (a claude.ai connector), prints nothing, a board with no
-harness prints only the session's card, and every skill works exactly as it did before.** The
-skills treat the
+unavailable. **No board, or neither a key nor a command-line sign-in, prints nothing, a board
+with no harness prints only the session's card, and every skill works exactly as it did
+before.** The skills treat the
 "Harness unavailable" and "Harness not loaded" lines the same way. The session never waits more
 than a few seconds and never fails to start.
+
+**No key? The `logbook` command line is asked instead.** A project you never connected has no
+key to find, and neither has one connected through claude.ai. If you have signed in with
+`logbook login` (`npm i -g @logbk/cli`) and a board is named, the loader runs
+`logbook harness core --board <board> --json` with that sign-in, and the card, the log-first
+switch and the closing check all work there.
+
+- **A key always comes first.** Where there is one the command line is never run, even when
+  Logbook refuses the key or is down.
+- **The plugin never sees the sign-in.** The command line makes the request; its token stays in
+  its own store.
+- **A repo chooses neither the program nor the server.** `logbook` is looked for on your `PATH`,
+  never inside the project. When the board comes from `.logbook/logbook.json`, only a sign-in
+  for the server named there is used: with none, nothing is sent and nothing is printed.
+- **It can't hold a session up.** Not installed, not signed in, an error, or no answer in
+  5 seconds: the session starts as it would with no key, and nothing is refused.
+- A session like that may have no Logbook tools, so the card also says how to call them from
+  the shell: `logbook call <tool> '<JSON arguments>' --board <board>`. Claims and reports made
+  that way are noticed like any other.
 
 ### What a session is told about itself
 
@@ -372,7 +391,8 @@ A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and af
 `logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,
 the role and the time in `~/.logbook/sessions/`, and nothing else: no prompt, no title, no
 file. The card asks; only the switch below makes it more than that. It is printed only where
-the loader finds a board and a key, and if it fails the core still loads.
+the loader finds a board and a key (or a command-line sign-in), and if it fails the core still
+loads.
 
 ### Log first: no code changes until there is a log
 
@@ -417,7 +437,8 @@ opening a pull request for a log, it is asked, once for that log:
 What is already answered is left out: rules `logbook:build` reported, a change already
 proposed, the map in a repository without `.logbook/map`. "Nothing" is a fine answer. It never
 asks twice for a log, and never after you interrupt. A pull request is noticed from
-`gh pr create` or from `report_run`; one opened any other way isn't.
+`gh pr create` or from `report_run` (`logbook call report_run` too); one opened any other way
+isn't.
 
 ---
 

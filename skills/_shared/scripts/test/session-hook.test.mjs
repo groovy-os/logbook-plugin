@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,7 +29,7 @@ const claim = (ref, more = {}) => ({
 
 function run(what, input, { HOME, ...env }) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [HOOK, what], { env: { PATH: process.env.PATH, HOME, ...env } });
+    const p = spawn(process.execPath, [HOOK, what], { env: { PATH: "/usr/bin:/bin", HOME, ...env } });
     let stdout = "";
     let stderr = "";
     p.stdout.on("data", (d) => (stdout += d));
@@ -277,4 +277,33 @@ test("without the switch nothing is noticed and nothing is asked", async (t) => 
   await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create" }, tool_response: { stdout: "https://github.com/a/b/pull/7" } }, { HOME });
   assert.ok(!readFileSync(sessionFile(ID, HOME), "utf8").includes('"pr"'));
   assert.equal((await run("stopping", { session_id: ID, hook_event_name: "Stop", stop_hook_active: false }, { HOME })).stdout, "");
+});
+
+// ---------------------------------------------------------------------------
+// No key: through the person's `logbook` command line
+
+test("with no key, a closed log is found out through the command line, and the refusal says how to claim from the shell", async (t) => {
+  const HOME = place(t, { kind: "cli", on: true }, { ...ON, on: ["log-first", "closing-check"] }, { kind: "claim", ref: "LOG-12", board: "acme" });
+  const bin = join(HOME, "bin");
+  mkdirSync(bin);
+  const ran = join(HOME, "ran.log");
+  const reply = { content: [{ type: "text", text: JSON.stringify({ count: 1, items: [{ ref: "LOG-12", status: "done" }] }) }] };
+  writeFileSync(join(bin, "logbook"), `#!/bin/sh\nfor a in "$@"; do echo "$a" >> "${ran}"; done\necho 'warning: x' >&2\ncat <<'EOF'\n${JSON.stringify(reply)}\nEOF\n`);
+  chmodSync(join(bin, "logbook"), 0o755);
+  const env = { HOME, PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CONFIG_DIR: join(HOME, ".claude"), CLAUDE_PROJECT_DIR: join(HOME, "repo"), LOGBOOK_BOARD: "acme" };
+  const edit = pre("Edit", { file_path: join(HOME, "repo/a") });
+  assert.equal((await run("before", edit, env)).stdout, "");
+  assert.deepEqual(await run("said", prompt("next"), env), { code: 0, stdout: "", stderr: "" });
+  for (let i = 0; i < 100 && !loadSession(ID, HOME).logs[0].closed; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(readFileSync(ran, "utf8").trim().split("\n"), ["call", "pull_items", '{"queries":["LOG-12"],"board":"acme","notes_limit":1}', "--json"]);
+  const shell = `\`logbook call pull_item '{"query":"LOG-…","claim":true,"session":"${ID}"}' --board acme\``;
+  assert.ok(denied(await run("before", edit, env)).permissionDecisionReason.includes(shell));
+
+  // Claimed that way, it opens; and the closing check gives the command too.
+  const said = `${JSON.stringify({ ref: "LOG-13", claimed: true })}\nBoard: acme — "Acme".\n`;
+  await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: `logbook call pull_item '{"query":"LOG-13","claim":true}'` }, tool_response: { stdout: said, stderr: "" } }, env);
+  assert.equal((await run("before", edit, env)).stdout, "");
+  await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: "https://github.com/a/b/pull/7\n" } }, env);
+  const asked = JSON.parse((await run("stopping", { session_id: ID, hook_event_name: "Stop", stop_hook_active: false }, env)).stdout).reason;
+  assert.ok(asked.includes("`logbook call <tool> '<JSON arguments>' --board acme`"), asked);
 });

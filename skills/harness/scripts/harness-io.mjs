@@ -15,14 +15,19 @@
 //   - a request carrying the key follows a redirect only to the same host,
 //     and no error text that could quote a header is ever passed on.
 //
+// With no key, the person's `logbook` command line can be asked instead
+// (cliFor, askCli): it uses its own sign-in, which is never read here, and a
+// repo never supplies the program.
+//
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FETCH_TIMEOUT_MS, MAX_REDIRECTS, mcpFromConfig, parseBoardSh, sameLogbookHost } from "./harness-rules.mjs";
+import { repoOf } from "../../_shared/scripts/session-store.mjs";
+import { FETCH_TIMEOUT_MS, MAX_REDIRECTS, cliRoute, mcpFromConfig, ownServer, parseBoardSh, sameLogbookHost } from "./harness-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const BOARD_SH = join(HERE, "..", "..", "_shared", "scripts", "board.sh");
@@ -154,6 +159,49 @@ export async function readBoard(dir, serverUrl) {
   const args = [BOARD_SH, "--dir", dir];
   if (serverUrl) args.push("--server", serverUrl);
   return parseBoardSh((await run("sh", args, 2_000)) || "");
+}
+
+const real = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The person's `logbook` command line, as an absolute path, or null. Looked for
+ * on PATH, in absolute folders only, and never one that is, or leads, inside
+ * the project (its checkout, or the main checkout of its worktree): a repo
+ * doesn't choose what runs when a session starts in it. The home folder is
+ * nobody's repo, whatever it holds.
+ */
+export function findCli(dir, { path = process.env.PATH ?? "", home = homedir() } = {}) {
+  const roots = [repoOf(join(dir, "x"), { cwd: dir, home }) ?? dir, mainCheckout(dir)].map((d) => d && real(d)).filter((d) => d && d !== real(home));
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(r + sep));
+  for (const folder of path.split(delimiter)) {
+    if (!isAbsolute(folder)) continue;
+    const file = join(folder, "logbook");
+    try {
+      accessSync(file, constants.X_OK);
+      if (!statSync(file).isFile() || inside(realpathSync(folder)) || inside(realpathSync(file))) continue;
+      return file;
+    } catch {}
+  }
+  return null;
+}
+
+/** How to ask the command line about `dir`'s board: { program, board, server }, or null when it can't be. */
+export async function cliFor(dir, mcp) {
+  const program = findCli(dir);
+  if (!program) return null;
+  const route = cliRoute({ mcp, bs: await readBoard(dir, ownServer(mcp)) });
+  return route && { program, ...route };
+}
+
+/** What the command line printed for `args`, or null. No shell, and what it says on stderr goes nowhere. */
+export function askCli(cli, args, ms) {
+  return run(cli.program, [...args, ...(cli.server ? ["--server", cli.server] : [])], ms, { cwd: homedir(), maxBuffer: 1 << 23 });
 }
 
 /**

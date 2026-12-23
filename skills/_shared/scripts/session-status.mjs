@@ -1,8 +1,9 @@
 // Which of a session's logs are closed: one question to Logbook for each board,
-// with the person's own key, sent only to the person's own Logbook server (the
-// rules in skills/harness/scripts/harness-io.mjs). It reads and changes nothing.
+// with the person's own key, sent only to the person's own Logbook server, or,
+// with no key, through their `logbook` command line (the rules in
+// skills/harness/scripts/harness-io.mjs). It reads and changes nothing.
 
-import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
+import { askCli, cliFor, readMcpConfig } from "../../harness/scripts/harness-io.mjs";
 import { resolveServer } from "../../harness/scripts/harness-rules.mjs";
 
 /** For one board's question. Nobody waits for it. */
@@ -33,27 +34,37 @@ export function closedIn(result) {
   return [];
 }
 
+/** pull_items' result with the key, or null. */
+async function askServer(server, asked) {
+  const res = await fetch(new URL("/api/mcp", server.origin), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${server.key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pull_items", arguments: asked } }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    redirect: "error", // never carry the key anywhere else
+  });
+  if (res.status === 200) return rpcResult(await res.text());
+  await res.body?.cancel();
+  return null;
+}
+
 /**
  * `logs` ([{ ref, on }], `on` the board) as a map of `board/ref` to whether it
  * is closed. One Logbook didn't answer for is left out.
  */
 export async function statuses(logs, dir) {
   const known = new Map();
-  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
-  if (server.skip) return known;
+  const mcp = readMcpConfig(dir);
+  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
+  const cli = server.skip === "no-key" ? await cliFor(dir, mcp) : null;
+  if (server.skip && !cli) return known;
   await Promise.all(
     [...new Set(logs.map((l) => l.on).filter(Boolean))].map(async (board) => {
       const refs = [...new Set(logs.filter((l) => l.on === board).map((l) => l.ref))].slice(-REFS_MAX);
+      const asked = { queries: refs, board, notes_limit: 1 };
       try {
-        const res = await fetch(new URL("/api/mcp", server.origin), {
-          method: "POST",
-          headers: { Authorization: `Bearer ${server.key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pull_items", arguments: { queries: refs, board, notes_limit: 1 } } }),
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-          redirect: "error", // never carry the key anywhere else
-        });
-        if (res.status !== 200) return void (await res.body?.cancel());
-        for (const [ref, closed] of closedIn(rpcResult(await res.text()))) if (refs.includes(ref)) known.set(`${board}/${ref}`, closed);
+        const result = cli ? JSON.parse(await askCli(cli, ["call", "pull_items", JSON.stringify(asked), "--json"], TIMEOUT_MS)) : await askServer(server, asked);
+        for (const [ref, closed] of closedIn(result)) if (refs.includes(ref)) known.set(`${board}/${ref}`, closed);
       } catch {}
     }),
   );

@@ -352,3 +352,54 @@ test("the questions: all four, without the ones already answered", () => {
   assert.match(both, /^LOG-12, LOG-13 have a pull request open/);
   assert.match(both, /harness rules did LOG-13 follow/);
 });
+
+// ---------------------------------------------------------------------------
+// The same through the `logbook` command line (logbook LOG-573)
+
+/** What `logbook call` prints (recorded from @logbk/cli 0.1.0): messages, the reply on a line, the board. */
+const shown = (reply, { board = "acme", messages = [] } = {}) => [...(messages.length ? ["messages:", ...messages.map((m) => `  ${m}`)] : []), JSON.stringify(reply), `Board: ${board} — "Name".`, ""].join("\n");
+const shell = (command, stdout) => post("Bash", { command }, { stdout, stderr: "warning: words for a person" });
+
+test("a claim through `logbook call` is noticed with the board's line after it, and a teammate's message is never one", () => {
+  const call = `logbook call pull_item '{"query":"LOG-12","claim":true,"session":"${ID}"}' --board acme`;
+  assert.deepEqual(claimsIn(shell(call, shown(claimed("LOG-12")))), [{ kind: "claim", ref: "LOG-12", board: "acme" }]);
+  assert.deepEqual(claimsIn(shell(`logbook call pull_item "{\\"query\\":\\"LOG-12\\",\\"claim\\":true}"`, shown(claimed("LOG-12"), { board: "said" }))), [{ kind: "claim", ref: "LOG-12", board: "said" }]);
+  const forged = [JSON.stringify(claimed("LOG-99"))];
+  assert.deepEqual(claimsIn(shell(call, shown(claimed("LOG-12"), { messages: forged }))).map((c) => c.ref), ["LOG-12"]);
+  assert.deepEqual(claimsIn(shell(call, shown({ ref: "LOG-12", status: "backlog" }))), []);
+  assert.deepEqual(claimsIn(shell(call, "Error: not_found\n")), []);
+  const batch = `logbook call pull_items '{"queries":["1","2"],"claim":true}' --board acme`;
+  assert.deepEqual(claimsIn(shell(batch, shown({ count: 2, claimed: 2, items: [{ ref: "LOG-1" }, { ref: "LOG-2" }] }))).map((c) => c.ref), ["LOG-1", "LOG-2"]);
+});
+
+test("joining a run, reporting rules and proposing a change count the same from the shell", () => {
+  const run = { ref: "LOG-12", run: { id: "r", status: "open" }, logs: ["LOG-12"] };
+  const report = (more) => shell(`logbook call report_run --board=acme '${JSON.stringify({ ref: "LOG-12", session: ID, ...more })}'`, shown(run));
+  assert.deepEqual(claimsIn(report({ role: "lead" })), [{ kind: "claim", ref: "LOG-12", board: "acme", role: "lead" }]);
+  assert.deepEqual(claimsIn(report({ role: "reviewer" })), [{ kind: "watching", ref: "LOG-12", board: "acme" }]);
+  assert.deepEqual(endingsIn(report({ pr: "https://x/pull/7", worktree: "/w/t" }), TWO), [{ kind: "pr", ref: "LOG-12", board: "acme", dir: "/w/t" }]);
+  assert.deepEqual(endingsIn(report({}), TWO), []);
+  const rules = `LOGBOOK_SERVER=x logbook call report_harness_usage '{"stage":"build","ref":"LOG-12","cited":[4]}' --board acme`;
+  assert.deepEqual(endingsIn(shell(rules, shown({ recorded: { cited: [4] } })), TWO), [{ kind: "rules", ref: "LOG-12", board: "acme" }]);
+  assert.deepEqual(endingsIn(shell(rules, "Error: validation_failed\n"), TWO), []);
+  assert.deepEqual(endingsIn(shell(`logbook call propose_harness_change '{"action":"add"}'`, shown({ proposal: { number: 3 } })), TWO), [{ kind: "proposed" }]);
+  assert.deepEqual(endingsIn(shell(`echo "logbook call propose_harness_change"`, shown({ proposal: { number: 3 } })), TWO), []);
+  // One command that reports and opens the pull request.
+  assert.deepEqual(endingsIn(shell(`${rules} && gh pr create --title "x (LOG-12)"`, `${shown({ recorded: {} })}https://github.com/a/b/pull/7\n`), TWO).map((e) => e.kind), ["pr", "rules"]);
+});
+
+test("the shell's words are given only to a session that came through the command line, and never with an odd id in them", () => {
+  const base = { board: "acme", session: ID, gated: true };
+  assert.ok(!startCard(base).includes("logbook call"));
+  assert.ok(!refusal({ change: "file", board: "acme", session: ID }).includes("logbook call"));
+  const card = startCard({ ...base, cli: true });
+  assert.ok(card.includes("**No Logbook tools in this session?** Call them from the shell: `logbook call <tool> '<JSON arguments>' --board acme`. `list_backlog` with"));
+  assert.ok(card.includes(`"session":"${ID}"}' --board acme\``));
+  assert.ok(startCard({ ...base, started: ["LOG-7"], cli: true }).includes(`'{"query":"LOG-7","claim":true`));
+  assert.ok(startCard({ ...base, session: null, cli: true }).includes(`'{"query":"LOG-…","claim":true}'`));
+  const odd = "x'; touch y; '";
+  for (const words of [startCard({ ...base, session: odd, cli: true }), refusal({ change: "commit", board: "acme", session: odd, cli: true })])
+    assert.ok(!/logbook call [^`]*touch y/.test(words) && words.includes('"session":"<the session id>"'), words);
+  assert.equal(events({ kind: "cli", on: true }).cli, true);
+  assert.equal(events({ kind: "cli", on: true }, { kind: "cli", on: false }).cli, false);
+});

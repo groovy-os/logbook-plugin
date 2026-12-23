@@ -22,7 +22,8 @@
 // starts "no log needed". Kept are refs, boards, roles, yes or no, and times
 // (session-rules.mjs has every rule, session-store.mjs the file).
 // `closed` alone uses the network, and sends the person's key only where the
-// harness loader does (harness-io.mjs). The card at a session's start is
+// harness loader does, or asks through their `logbook` command line
+// (harness-io.mjs). The card at a session's start is
 // printed by harness-load.mjs, after the core.
 
 import { spawn } from "node:child_process";
@@ -58,7 +59,7 @@ function stopping(input, session) {
   if (prs.length === 0) return;
   // Remembered first, and only then asked: it can be missed, never asked twice.
   if (!remember(session, prs.map((p) => ({ kind: "asked", ref: p.ref, ...(p.board ? { board: p.board } : {}) })))) return;
-  process.stdout.write(JSON.stringify({ decision: "block", reason: closingQuestions({ prs, board: state.board, session, proposed: state.proposed }) }));
+  process.stdout.write(JSON.stringify({ decision: "block", reason: closingQuestions({ prs, board: state.board, session, proposed: state.proposed, cli: state.cli }) }));
 }
 
 function before(input, session) {
@@ -71,7 +72,7 @@ function before(input, session) {
     if (!gateShut(state, started)) return;
     if (doing.change === "file" && !repoOf(doing.path, { cwd: input.cwd || process.cwd() })) return;
   }
-  const reason = refusal({ change: doing.change, board: state.board, session, logs: sessionLogs(state, started), subagent: typeof input.agent_id === "string" });
+  const reason = refusal({ change: doing.change, board: state.board, session, logs: sessionLogs(state, started), subagent: typeof input.agent_id === "string", cli: state.cli });
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }));
 }
 
