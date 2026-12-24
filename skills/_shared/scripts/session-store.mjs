@@ -4,10 +4,18 @@
 //
 // Events are only ever added, each in one write of one line, so hooks that run
 // at the same moment (several subagents claiming) need no lock and lose
-// nothing. session-rules.mjs says what an event is and reads them back.
+// nothing. session-rules.mjs says what an event is and reads them back;
+// deliver-rules.mjs and report-rules.mjs read their own kinds from the same
+// lines.
+//
+// Beside it, `<digest>.timers.json` holds a few times that change at every
+// turn (when Logbook was last asked for messages, when touches were last
+// sent), rewritten whole, so that the events file does not grow at every
+// tool call. Losing one of its writes to another hook's costs a request at
+// most.
 
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { KEEP_DAYS, eventLine, readEvents } from "./session-rules.mjs";
@@ -22,13 +30,48 @@ export function sessionFile(session, home = homedir()) {
   return join(sessionsDir(home), `${name}.jsonl`);
 }
 
-/** What is remembered of the session; nothing remembered when it can't be read. */
-export function loadSession(session, home = homedir()) {
-  if (!session) return readEvents("");
+/**
+ * What is remembered of the session; nothing remembered when it can't be read.
+ * `read` turns the file's text into what is wanted (readEvents, or another
+ * hook's own reader).
+ */
+export function loadSession(session, home = homedir(), read = readEvents) {
+  if (!session) return read("");
   try {
-    return readEvents(readFileSync(sessionFile(session, home), "utf8"));
+    return read(readFileSync(sessionFile(session, home), "utf8"));
   } catch {
-    return readEvents("");
+    return read("");
+  }
+}
+
+export const timersFile = (session, home = homedir()) => sessionFile(session, home).replace(/\.jsonl$/, ".timers.json");
+
+/** The session's timers: an object of numbers and yes-or-noes; {} when there are none. */
+export function loadTimers(session, home = homedir()) {
+  if (!session) return {};
+  try {
+    const v = JSON.parse(readFileSync(timersFile(session, home), "utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "number" || typeof x === "boolean"));
+  } catch {
+    return {};
+  }
+}
+
+/** Set some of the session's timers, keeping the rest. True when written. */
+export function saveTimers(session, patch, home = homedir()) {
+  if (!session) return false;
+  try {
+    const dir = sessionsDir(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    const file = timersFile(session, home);
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ ...loadTimers(session, home), ...patch }), { mode: 0o600 });
+    renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -66,7 +109,7 @@ export function forgetOld({ home = homedir(), now = new Date() } = {}) {
   const dir = sessionsDir(home);
   let names = [];
   try {
-    names = readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.jsonl$/.test(n));
+    names = readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.(jsonl|timers\.json)$/.test(n));
   } catch {
     return;
   }
@@ -78,7 +121,7 @@ export function forgetOld({ home = homedir(), now = new Date() } = {}) {
 }
 
 /** A path as it really is, whether or not the last parts of it exist yet. */
-function realPath(path) {
+export function realPath(path) {
   const rest = [];
   for (let at = path; ; at = dirname(at)) {
     try {

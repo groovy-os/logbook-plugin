@@ -1,5 +1,5 @@
 {
-  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. On a board whose always-on rules ask for it, refuses changes to code while the session has no open log, and asks once, when a pull request is open, what the work showed. Prints nothing where no Logbook board or key is found.",
+  "description": "Loads the board's harness core into every session, with a short card saying which board, session id and logs it has: at startup, on resume, after /clear and after compaction. Remembers which logs the session claims. On a board whose always-on rules ask for it, refuses changes to code while the session has no open log, and asks once, when a pull request is open, what the work showed. Prints nothing where no Logbook board or key is found. Between turns, puts the warnings and notes other agents sent this session in front of it, marked as information. Reports the paths (never the contents) of files changed inside a repository, a pull request's base branch, and posts claims, pull requests and merges to the board channel, for a session with an open log on a Logbook that takes them.",
   "hooks": {
     "SessionStart": [
       {
@@ -20,6 +20,15 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" said",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" deliver",
+            "timeout": 5
           }
         ]
       }
@@ -43,6 +52,16 @@
             "if": "Bash(git *)",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" before",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" touched",
+            "timeout": 5
           }
         ]
       }
@@ -74,6 +93,43 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" deliver",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*[Ll]ogbook.*__(pull_item|pull_items|report_run)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" reported",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(logbook *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" reported",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" reported",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -83,6 +139,20 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" stopping",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" deliver",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/session-hook.mjs\" reported",
+            "timeout": 5
           }
         ]
       }

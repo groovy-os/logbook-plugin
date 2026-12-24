@@ -15,9 +15,11 @@
 // What is remembered is a list of small events, one JSON object a line, in the
 // session's own file (session-store.mjs). An event holds a kind, a log's ref, a
 // board slug, a role, a gate's name, a yes or no, and a time. Never a prompt, a
-// command, a file's name or contents, a title or a session id. A line that
-// isn't one of these is skipped, so an older or a newer plugin can read the
-// same file.
+// command, a file's contents, a title or a session id. A line that isn't one
+// of these is skipped, so an older or a newer plugin can read the same file.
+// (The delivery and reporting hooks keep their own kinds in it too:
+// deliver-rules.mjs and report-rules.mjs say which; among them, a changed
+// file's path inside its repository.)
 
 /** A log's ref as Logbook writes it: `LOG-12`. */
 const REF_RE = /^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$/;
