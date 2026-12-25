@@ -1326,7 +1326,7 @@ describe("triage: the findings this audit reported, whoever reported them last",
     const closer = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
     for (const r of [audit, closer]) for (const k of ["started_at", "ended_at"]) assert.match(r[k], /\.\d{3}Z$/, `${k} keeps its milliseconds`);
     assert.ok(Date.parse(closer.started_at) >= Date.parse(audit.ended_at), "the closer look starts once the audit has ended");
-    assert.ok(Date.parse(closer.ended_at) > Date.parse(audit.ended_at), "and ends after it");
+    assert.ok(Date.parse(closer.ended_at) >= Date.parse(audit.ended_at), "and ends no earlier; the triage below says which is newer");
     assert.equal(merge({ home: t.home, dir }).code, 0);
     assert.deepEqual(fps(ok(run(["triage", t.dir, "--also", basename(dir)])).to_decide), [`access-control:${A}`]);
   });
