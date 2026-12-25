@@ -171,6 +171,13 @@ test("the lookups from a worktree choose only among the person's own entries", (
 test("projectDirName: Claude Code's name for a folder's transcripts", () => {
   assert.equal(projectDirName("/Users/sam/app-v2"), "-Users-sam-app-v2");
   assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
+  // An accent is one character, spelled as one or as a letter and a mark.
+  assert.equal(projectDirName("/w/caf\u00e9"), "-w-caf-");
+  assert.equal(projectDirName("/w/cafe\u0301"), "-w-caf-");
+  // Over 200 characters it is cut there, and a hash of the whole path follows.
+  assert.equal(projectDirName(`/w/${"a".repeat(197)}`), `-w-${"a".repeat(197)}`);
+  assert.equal(projectDirName(`/w/${"a".repeat(198)}`), `-w-${"a".repeat(197)}-ipsd09`);
+  assert.equal(projectDirName(`/w/${"a".repeat(197)}/b.c`), `-w-${"a".repeat(197)}-egl8si`);
   // Nothing that could leave the projects folder survives.
   assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
 });
@@ -470,6 +477,28 @@ test("mayLeaveOutAgentFiles: any sign that CLAUDE.md may not be read is doubt", 
     assert.equal(mayLeaveOutAgentFiles(some), true, some);
 });
 
+test("mayLeaveOutAgentFiles: a deny rule that could cover a Read of the file is doubt, and no other rule is", () => {
+  const paths = ["/Users/sam/app/CLAUDE.md", "/Users/sam/app/AGENTS.md"];
+  const says = (permissions, at = paths) => mayLeaveOutAgentFiles(JSON.stringify({ permissions }), at);
+  // Claude Code 2.1.358 left CLAUDE.md out under each of these.
+  for (const rule of ["Read", "Read(*)", "*", "R*", "Read(./CLAUDE.md)", "Read(CLAUDE.md)", "Read(claude.md)", "Read(/CLAUDE.md)", "Read(**/*.md)", "Read(C?AUDE.md)", "Read(CLAUDE*)", "Read(CLAUDE.m[d])", "Read(\\CLAUDE.md)", "Read(//**)", "Read(//Users/sam/app/**)", "Read(//**/app)"])
+    assert.equal(says({ deny: ["Bash(rm *)", rule] }), true, rule);
+  // It loaded the file under each of these.
+  for (const rule of ["Read(./.env)", "Read(secrets/**)", "Read(docs/*.md)", "Read(!CLAUDE.md)", "Edit(./CLAUDE.md)", "Grep(CLAUDE.md)", "read(./CLAUDE.md)", "Bash(cat CLAUDE.md)", "Read(//Users/kim/app/**)"])
+    assert.equal(says({ deny: [rule] }), false, rule);
+  assert.equal(says({ allow: ["Read"], ask: ["Read(./CLAUDE.md)"] }), false, "only a deny rule keeps it out");
+  // The file an import leads to counts, and so does the real path of a link.
+  assert.equal(says({ deny: ["Read(./AGENTS.md)"] }), true);
+  assert.equal(says({ deny: ["Read(./AGENTS.md)"] }, paths.slice(0, 1)), false);
+  assert.equal(says({ deny: ["Read(rules/**)"] }, [...paths, "/Users/sam/rules/ours.md"]), true);
+  assert.equal(says({ deny: ["Read(//c/Users/sam/**)"] }, ["C:\\Users\\sam\\app/CLAUDE.md"]), true, "a Windows drive");
+  // What isn't a list of rules says nothing, and a rule full of stars is no wait.
+  for (const deny of [undefined, null, 7, {}, [null, 7, {}, "", "("]]) assert.equal(says({ deny }), false, JSON.stringify(deny));
+  const t0 = Date.now();
+  assert.equal(says({ deny: [`Read(${"*a".repeat(2_000)})`] }, [`/w/${"a".repeat(250)}/CLAUDE.md`]), false);
+  assert.ok(Date.now() - t0 < 1_000);
+});
+
 test("importsAgentsFile: a real `@AGENTS.md` line only; fences, inline code, comments and anything doubtful don't count", () => {
   const yes = ["@AGENTS.md", "@./AGENTS.md", "# Ours\n\n@AGENTS.md\n", "  @AGENTS.md  ", "@AGENTS.md\r\n", "```\ncode\n```\n\n@AGENTS.md\n", "<!-- note -->\n@AGENTS.md\n", "<!--\nold\n-->\n@AGENTS.md\n", "# Ours\n@AGENTS.md\n", "@docs/a.md\n@AGENTS.md\n", "Our rules.\n\n@AGENTS.md\nMore.\n", "<details>\n\n@AGENTS.md\n"];
   for (const t of yes) assert.equal(importsAgentsFile(t), true, JSON.stringify(t));
@@ -536,11 +565,22 @@ test("exportedAgentFile: a copy in CLAUDE.md, or in AGENTS.md when CLAUDE.md rea
   assert.ok(!isSnapshot(null));
 });
 
-test("coreInSession: sure only when nothing is in doubt; one doubt of any kind prints the core, and says why", () => {
+test("coreInSession: the core is left out only when every check agrees; one doubt of any kind prints it, and says why", () => {
   const text = exportedText();
   const file = (t = text, more = {}) => ({ text: t, size: t.length, link: false, ...more });
   const at = { project: "/w/repo", cwd: "/w/repo", projectTop: "/w/repo", cwdTop: "/w/repo", main: null, lost: false };
-  const facts = (more = {}) => ({ board: "logbook", core: SERVED_CORE, files: { "CLAUDE.md": file(), "AGENTS.md": null }, input: { cwd: "/w/repo" }, folders: at, settings: [undefined, "{}"], env: {}, ...more });
+  const keptBy = (folder) => `/home/sam/.claude/projects/${folder}/5e551011-0000-4000-8000-000000000001.jsonl`;
+  // The hook's input: the shell in the project, and the transcript in the project's own folder, unless a row says otherwise.
+  const facts = ({ input, ...more } = {}) => ({
+    board: "logbook",
+    core: SERVED_CORE,
+    files: { "CLAUDE.md": file(), "AGENTS.md": null },
+    input: input === null ? null : { cwd: "/w/repo", transcript_path: keptBy(projectDirName((more.folders ?? at).project)), ...input },
+    folders: at,
+    settings: [undefined, "{}"],
+    env: {},
+    ...more,
+  });
   const folders = (more) => ({ folders: { ...at, ...more } });
   const imported = (claude = {}, agents = {}) => ({ "CLAUDE.md": file("@AGENTS.md\n", claude), "AGENTS.md": file(text, agents) });
   const copy = (name, same) => ({ name, board: "logbook", date: "2026-12-06", same });
@@ -548,12 +588,17 @@ test("coreInSession: sure only when nothing is in doubt; one doubt of any kind p
   for (const [what, more, name = "CLAUDE.md"] of [
     ["one checkout, the current export", {}],
     ["in a folder below", folders({ cwd: "/w/repo/src" })],
+    ["its transcript, by name", { input: { transcript_path: keptBy("-w-repo") } }],
+    ["a path with dots, spaces and an accent", { ...folders({ project: "/w/.config/my app_1.2/caf\u00e9", cwd: "/w/.config/my app_1.2/caf\u00e9", projectTop: null, cwdTop: null }), input: { transcript_path: keptBy("-w--config-my-app-1-2-caf-") } }],
+    ["a long path", folders({ project: `/w/${"a".repeat(300)}`, cwd: `/w/${"a".repeat(300)}`, projectTop: null, cwdTop: null })],
+    ["a rule against reading other files", { settings: ['{"permissions":{"deny":["Read(./.env)","Read(secrets/**)"]}}'] }],
     ["in no repo at all", folders({ projectTop: null, cwdTop: null })],
     ["a CLAUDE.md that is a link", { files: { "CLAUDE.md": file(text, { link: true }) } }],
     ["an import", { files: imported() }, "AGENTS.md"],
     ["an import of a link", { files: imported({}, { link: true }) }, "AGENTS.md"],
     ["a file of just the size that is read", { files: { "CLAUDE.md": file(text, { size: AGENT_FILE_MAX }) } }],
     ["Windows paths", folders({ project: "C:\\w\\repo", cwd: "C:\\w\\repo\\src", projectTop: "C:\\w\\repo", cwdTop: "C:\\w\\repo" })],
+    ["a transcript's Windows path", { ...folders({ project: "C:\\w\\repo", cwd: "C:\\w\\repo", projectTop: null, cwdTop: null }), input: { transcript_path: "C:\\Users\\sam\\.claude\\projects\\C--w-repo\\5e55.jsonl" } }],
   ])
     assert.deepEqual(coreInSession(facts(more)), { sure: true, because: "the same text", copy: copy(name, true) }, what);
 
@@ -568,6 +613,18 @@ test("coreInSession: sure only when nothing is in doubt; one doubt of any kind p
     ["a folder whose name begins the same", folders({ projectTop: null, cwdTop: null, cwd: "/w/repo-two" }), /another checkout, or out of/],
     ["above the project", folders({ project: "/w/repo/app" }), /another checkout, or out of/],
     ["a worktree git doesn't know", folders({ cwd: "/w/repo/.claude/worktrees/a" }), /worktree inside/],
+    // The shell is back in the project, by a `cd`, and the session is not.
+    ["in a worktree inside, by its transcript", { input: { transcript_path: keptBy("-w-repo--claude-worktrees-a") } }, /transcript isn't kept/],
+    ["in a checkout beside, by its transcript", { input: { transcript_path: keptBy("-w-other") } }, /transcript isn't kept/],
+    ["in a folder below, by its transcript", { input: { transcript_path: keptBy("-w-repo-src") } }, /transcript isn't kept/],
+    // Two folders of one name: the transcript can't tell them apart, and `cwd` can.
+    ["a folder that shares the project's name", { ...folders({ cwd: "/w-repo", projectTop: null, cwdTop: null }), input: { transcript_path: keptBy("-w-repo") } }, /another checkout, or out of/],
+    ...[undefined, null, 7, "", {}, "5e55.jsonl", "projects/-w-repo/5e55.jsonl", "c/projects/-w-repo/5e55.jsonl", "/c/projects/-w-repo", "/c/projects/-w-repo/", "/c/projects/-w-repo/5e55.txt", "/c/sessions/-w-repo/5e55.jsonl", "/c/projects/-w-repo/sub/5e55.jsonl", "/c/projects/-W-repo/5e55.jsonl"].map((path) => [
+      `a transcript path that says nothing: ${JSON.stringify(path)}`,
+      { input: { transcript_path: path } },
+      /transcript isn't kept/,
+    ]),
+    ["a transcripts' folder named by hand", { env: { CLAUDE_CODE_PROJECT_DIR_NAME: "-w-repo" } }, /environment names/],
     ["a link, from below", { files: { "CLAUDE.md": file(text, { link: true }) }, ...folders({ cwd: "/w/repo/src" }) }, /linked or imported/],
     ["an import, from below", { files: imported(), ...folders({ cwd: "/w/repo/src" }) }, /linked or imported/],
     ["an import in a linked file", { files: imported({ link: true }) }, /import is in a linked file/],
@@ -577,6 +634,9 @@ test("coreInSession: sure only when nothing is in doubt; one doubt of any kind p
     ["turned off in the environment", { env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }, /turned off/],
     ["a lost main checkout", folders({ lost: true }), /local settings/],
     ["a setting", { settings: ["{}", '{"claudeMdExcludes":["x"]}'] }, /a setting/],
+    ["a rule against reading CLAUDE.md", { settings: ['{"permissions":{"deny":["Read(./CLAUDE.md)"]}}'] }, /a setting/],
+    ["a rule against reading what it imports", { files: imported(), settings: ['{"permissions":{"deny":["Read(./AGENTS.md)"]}}'] }, /a setting/],
+    ["a rule against reading what it links to", { files: { "CLAUDE.md": file(text, { link: true, path: "/w/rules/ours.md" }) }, settings: ['{"permissions":{"deny":["Read(//w/rules/**)"]}}'] }, /a setting/],
     ["over the size", { files: { "CLAUDE.md": file(text, { size: AGENT_FILE_MAX + 1 }) } }, /over the size/],
     ["an import in a file over the size", { files: imported({ size: AGENT_FILE_MAX + 1 }) }, /over the size/],
     ["an import of a file over the size", { files: imported({}, { size: AGENT_FILE_MAX + 1 }) }, /over the size/],

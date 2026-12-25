@@ -1294,6 +1294,7 @@ function layOut(sb, files) {
 
 const fence = (open, close = open) => `# Ours\n\n${open}\n@AGENTS.md\n${close}\n`;
 const excludes = (v) => JSON.stringify({ claudeMdExcludes: v });
+const denies = (...deny) => JSON.stringify({ permissions: { deny } });
 
 // What a session needs in each layout. "same": one line in place of the core.
 // "differs": one line, then the core. "load": the core, and not a word more.
@@ -1327,6 +1328,10 @@ const LAYOUTS = [
   ["project settings that leave agent files out", { "CLAUDE.md": EXPORTED, ".claude/settings.json": excludes(["**/CLAUDE.md"]) }, "load"],
   ["local settings that leave agent files out", { "CLAUDE.md": EXPORTED, ".claude/settings.local.json": excludes(["/x/**"]) }, "load"],
   ["the person's own settings that leave agent files out", { "CLAUDE.md": EXPORTED, "../claude-config/settings.json": '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}' }, "load"],
+  ["a rule against reading CLAUDE.md", { "CLAUDE.md": EXPORTED, ".claude/settings.json": denies("Read(./CLAUDE.md)") }, "load"],
+  ["the person's own rule against reading any Markdown file", { "CLAUDE.md": EXPORTED, "../claude-config/settings.json": denies("Read(**/*.md)") }, "load"],
+  ["a rule against reading the AGENTS.md it imports", { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED, ".claude/settings.local.json": denies("Read(AGENTS.md)") }, "load"],
+  ["rules against reading other files", { "CLAUDE.md": EXPORTED, ".claude/settings.json": denies("Read(./.env)", "Read(secrets/**)") }, "same:CLAUDE.md"],
   ["settings that can't be read as JSON", { "CLAUDE.md": EXPORTED, ".claude/settings.json": "{ // ours\n" }, "load"],
   ["agent files turned off in the environment", { "CLAUDE.md": EXPORTED }, "load", { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }],
   ["CLAUDE.md is a link out of the project that comes back into it", { "AGENTS.md": EXPORTED, "../outside/back.md": { link: "../project/AGENTS.md" }, "CLAUDE.md": { link: "../outside/back.md" } }, "load"],
@@ -1366,10 +1371,13 @@ const LAYOUTS = [
   ["a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n\n- Be careful.\n" }, "load"],
 ];
 
+/** Where Claude Code keeps the transcript of a session that is in `folder` now. */
+const transcriptIn = (sb, folder) => join(sb.config, "projects", projectDirName(realpathSync(folder)), `${SESSION}.jsonl`);
+
 /** A session's start in a sandbox: what it printed, and the gates it left behind. `input` says what else than a start in the project folder the hook was told. */
 async function startIn(sb, env, input = {}) {
   const t0 = Date.now();
-  const r = await start(sb, { ...starting("startup"), cwd: sb.project, ...input }, env);
+  const r = await start(sb, { ...starting("startup"), cwd: sb.project, transcript_path: transcriptIn(sb, sb.project), ...input }, env);
   assert.equal(r.code, 0);
   assert.ok(Date.now() - t0 < 6_000, "the session was held up");
   return { text: r.stdout, gates: loadSession(SESSION, sb.home).gates };
@@ -1498,7 +1506,7 @@ describe("the core and the copy an export left in the repo", () => {
       }
   });
 
-  // Which folder's CLAUDE.md the session reads: the hook's `cwd` says, and CLAUDE_PROJECT_DIR stays where it started.
+  // Which folder's CLAUDE.md the session reads: the hook's `cwd` and `transcript_path` say, and CLAUDE_PROJECT_DIR stays where it started.
   const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { stdio: ["ignore", "pipe", "ignore"] });
   /** The sandbox's project as a repo whose main checkout holds the current export, and a worktree of it at `at`. */
   const withWorktree = (sb, at, files = {}) => {
@@ -1521,10 +1529,15 @@ describe("the core and the copy an export left in the repo", () => {
 
   for (const where of ["inside the project, under .claude/worktrees", "beside the project"])
     test(`a session that went into a worktree ${where}, cut before the export: the core; back in the project: one line`, async (t) => {
-      const { sb, got, plain, again } = await both(t, (box) => ({
-        input: { source: "compact", cwd: withWorktree(box, where.startsWith("inside") ? join(box.project, ".claude", "worktrees", "a") : join(box.root, "a")) },
-      }));
+      let at;
+      const { sb, got, plain, again } = await both(t, (box) => {
+        at = withWorktree(box, where.startsWith("inside") ? join(box.project, ".claude", "worktrees", "a") : join(box.root, "a"));
+        return { input: { source: "compact", cwd: at, transcript_path: transcriptIn(box, at) } };
+      });
       compare(got, plain, "load");
+      // Its shell went back with a `cd`, and the session didn't: it still reads the worktree's CLAUDE.md. And the other way round.
+      compare(await again({ source: "compact", transcript_path: transcriptIn(sb, at) }), plain, "load");
+      compare(await again({ source: "compact", cwd: at }), plain, "load");
       compare(await again({ source: "compact" }), plain, "same:CLAUDE.md");
       mkdirSync(join(sb.project, "src"));
       compare(await again({ source: "compact", cwd: join(sb.project, "src") }), plain, "same:CLAUDE.md");
@@ -1547,6 +1560,43 @@ describe("the core and the copy an export left in the repo", () => {
     for (const cwd of [undefined, null, 7, "", "project", "/no/such/folder"]) {
       const { got, plain } = await both(t, (sb) => (layOut(sb, { "CLAUDE.md": EXPORTED }), { input: { cwd } }));
       compare(got, plain, "load");
+    }
+  });
+
+  test("a hook's input with no transcript, or one that isn't where this folder's are kept: the core", async (t) => {
+    const { sb, got, plain, again } = await both(t, (box) => (layOut(box, { "CLAUDE.md": EXPORTED }), {}));
+    compare(got, plain, "same:CLAUDE.md");
+    const own = transcriptIn(sb, sb.project);
+    for (const transcript_path of [undefined, null, 7, "", "projects", own.slice(1), dirname(own), `${own}.txt`, join(sb.config, "elsewhere", `${SESSION}.jsonl`)])
+      compare(await again({ transcript_path }), plain, "load");
+  });
+
+  test("the transcripts' folder is named by hand: its name doesn't say where the session is, so the core", async (t) => {
+    const env = { ...mcpEnv(), CLAUDE_CODE_PROJECT_DIR_NAME: "work" };
+    const { got, plain } = await both(t, (sb) => (layOut(sb, { "CLAUDE.md": EXPORTED }), { input: { transcript_path: join(sb.config, "projects", "work", `${SESSION}.jsonl`) } }), env);
+    compare(got, plain, "load");
+  });
+
+  test("an ordinary start in a folder with dots, spaces or an accent, a long one, or through a link: one line", async (t) => {
+    const deep = join(...Array.from({ length: 5 }, (_, i) => `${"long-folder-name-".repeat(3)}${i}`));
+    for (const name of [".config/app.v2.1", "my app (two)", "my_app", "caf\u00e9", "cafe\u0301-2", deep]) {
+      const { got, plain } = await both(t, (sb) => {
+        const project = join(sb.root, name);
+        mkdirSync(project, { recursive: true });
+        writeFileSync(join(project, "CLAUDE.md"), EXPORTED);
+        return { project };
+      });
+      compare(got, plain, "same:CLAUDE.md");
+    }
+    // Claude Code names the folder a link leads to, and `cwd` may be either.
+    for (const real of [false, true]) {
+      const { got, plain } = await both(t, (sb) => {
+        layOut(sb, { "CLAUDE.md": EXPORTED });
+        const project = join(sb.root, "link");
+        symlinkSync(sb.project, project);
+        return { project, input: real ? { cwd: realpathSync(project) } : {} };
+      });
+      compare(got, plain, "same:CLAUDE.md");
     }
   });
 
@@ -1617,7 +1667,7 @@ describe("the core and the copy an export left in the repo", () => {
     handler = serve(200, GATED);
     assert.equal((await load(sb, "core", mcpEnv())).stdout, GATED);
     // Another event's input is no start either.
-    assert.equal((await start(sb, { ...starting("startup"), cwd: sb.project, hook_event_name: "PreToolUse" }, mcpEnv())).stdout, GATED);
+    assert.equal((await start(sb, { ...starting("startup"), cwd: sb.project, transcript_path: transcriptIn(sb, sb.project), hook_event_name: "PreToolUse" }, mcpEnv())).stdout, GATED);
     requests = [];
     handler = serve(200, BUILD, { ETag: '"b1"' });
     assert.equal((await load(sb, "build", mcpEnv())).stdout, BUILD);
