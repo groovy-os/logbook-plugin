@@ -1763,6 +1763,31 @@ describe("the core and the copy an export left in the repo", () => {
     compare(got, plain, "load");
   });
 
+  // What Claude Code 2.1.358 gives each kind of fork: --fork-session, /branch and a copy in the background, from the
+  // folder it is in, then a copy whose transcripts' folder another terminal named. Each reads CLAUDE.md anew.
+  test("a forked session gets the core once: from the export, or printed where the export can't be counted on (LOG-715)", async (t) => {
+    const id = "99999999-2222-4333-8444-555555555555";
+    const forked = (sb, folder) => ({ source: "fork", session_id: id, transcript_path: join(dirname(transcriptIn(sb, folder)), `${id}.jsonl`) });
+    for (const [what, env, want, folder] of [
+      ["in the terminal", {}, "same:CLAUDE.md"],
+      ["in the background", { CLAUDE_JOB_DIR: "/jobs/1", LOGBOOK_SESSION_ID: "fd-1" }, "same:CLAUDE.md"],
+      ["in the background, with the name another terminal gave", { CLAUDE_JOB_DIR: "/jobs/1", CLAUDE_CODE_PROJECT_DIR_NAME: "work" }, "load", "work"],
+      ["in the terminal, with a name of its own", { CLAUDE_CODE_PROJECT_DIR_NAME: "work" }, "load", "work"],
+    ]) {
+      const [sb, other] = [sandbox(), sandbox()];
+      t.after(sb.cleanup);
+      t.after(other.cleanup);
+      handler = serve(200, GATED);
+      layOut(sb, { "CLAUDE.md": EXPORTED });
+      const input = { ...forked(sb, sb.project), ...(folder ? { transcript_path: join(sb.config, "projects", folder, `${id}.jsonl`) } : {}) };
+      const print = async (box, starts) => (await start(box, { ...starting("fork"), cwd: box.project, ...starts }, { ...mcpEnv(), ...env })).stdout;
+      const [got, plain] = [await print(sb, input), split(await print(other, forked(other, other.project)))];
+      assert.equal(got, want === "load" ? plain.before + plain.card : `${SAME("CLAUDE.md")}\n${plain.card}`, what);
+      assert.ok(plain.card.includes(`\`${id}\``) && !got.includes("fd-1"), what);
+      assert.deepEqual(loadSession(id, sb.home).gates, ["log-first", "closing-check"], what);
+    }
+  });
+
   test("an ordinary start in a folder with dots, spaces or an accent, a long one, or through a link: one line", async (t) => {
     const deep = join(...Array.from({ length: 5 }, (_, i) => `${"long-folder-name-".repeat(3)}${i}`));
     for (const name of [".config/app.v2.1", "my app (two)", "my_app", "caf\u00e9", "cafe\u0301-2", deep]) {
