@@ -8,7 +8,9 @@
 //   - the key and the server come only from the person: LOGBOOK_API_KEY, or
 //     the `logbook` MCP server in their own Claude Code config (local scope,
 //     then user scope; from a linked git worktree, the local scope of the
-//     repo's main checkout too). A repo's .mcp.json is never read and nothing is
+//     repo's main checkout too; and, for a command an agent runs that finds
+//     none there, the one filed under the folder its session was started in,
+//     sessionServer). A repo's .mcp.json is never read and nothing is
 //     ${VAR}-expanded (see mcpFromConfig and resolveServer in
 //     harness-rules.mjs);
 //   - a repo file supplies only a board, through the shared board resolver;
@@ -22,12 +24,25 @@
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repoOf } from "../../_shared/scripts/session-store.mjs";
-import { FETCH_TIMEOUT_MS, MAX_REDIRECTS, cliRoute, mcpFromConfig, ownServer, parseBoardSh, sameLogbookHost } from "./harness-rules.mjs";
+import {
+  FETCH_TIMEOUT_MS,
+  MAX_REDIRECTS,
+  claudeSessionId,
+  cliRoute,
+  mcpFromConfig,
+  ownServer,
+  parseBoardSh,
+  projectDirName,
+  resolveServer,
+  sameLogbookHost,
+  serverProjects,
+  transcriptCwd,
+} from "./harness-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const BOARD_SH = join(HERE, "..", "..", "_shared", "scripts", "board.sh");
@@ -152,6 +167,98 @@ export function readMcpConfig(dir) {
     } catch {}
   }
   return mcpFromConfig({ claudeJson: readText(join(configDir, ".claude.json")), projectDirs: dirs });
+}
+
+/** How much of a transcript is read to find where its session started. */
+const TRANSCRIPT_HEAD_BYTES = 256 * 1024;
+
+/** The first `bytes` of a plain file as text, or null. Like plainText, it never opens a link, a pipe or a device. */
+function readHead(file, bytes) {
+  let fd = null;
+  try {
+    if (!lstatSync(file).isFile()) return null;
+    fd = openSync(file, "r");
+    const buf = Buffer.alloc(bytes);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, bytes, 0));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
+}
+
+/**
+ * Which of `candidates` (folders from the person's own config) this Claude
+ * Code session was started in, or null. Claude Code gives a command it runs
+ * the session's id (CLAUDE_CODE_SESSION_ID) and keeps the session's
+ * transcript at <claude dir>/projects/<the start folder's name>/<id>.jsonl,
+ * where the claude dir is $CLAUDE_CONFIG_DIR or ~/.claude.
+ *
+ * The name only says where to look: other folders share it (projectDirName),
+ * so a session started in a folder that merely has a configured folder's name
+ * is filed in the same place. What says where the session started is the
+ * transcript itself: the folder its first record names (transcriptCwd) must
+ * BE the candidate, the same path or the same real path. The transcript is in
+ * the person's own Claude folder, where no repo can write, and Claude Code
+ * writes that record with the folder it was started in. Only the head of the
+ * file is read, for that one field, and nothing of it is kept or printed. No
+ * such record, a folder that is not an absolute path, or a transcript that is
+ * not a plain file or cannot be read: null. Two candidates that share a name,
+ * or are one folder under two paths, answer null too.
+ */
+export function sessionFolder(candidates, claudeDir, id = process.env.CLAUDE_CODE_SESSION_ID) {
+  const session = claudeSessionId(id);
+  if (!session) return null;
+  const hits = candidates.filter((dir, _, all) => {
+    // Two configured folders with one name: neither, whatever the transcript says.
+    if (all.some((other) => other !== dir && projectDirName(other) === projectDirName(dir))) return false;
+    const started = transcriptCwd(readHead(join(claudeDir, "projects", projectDirName(dir), `${session}.jsonl`), TRANSCRIPT_HEAD_BYTES));
+    // Claude Code records an absolute path; a relative one would be read against this script's own folder.
+    if (!started || !isAbsolute(started)) return false;
+    return started === dir || sameFile(started, dir);
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * What to use where nothing nearer gave a key: the entry filed under the folder
+ * this Claude Code session was started in (sessionFolder), as resolveServer
+ * answers for it ({ key, origin, boardUrl }), or null. For an agent working in
+ * another repo's worktree, or in no repo.
+ *
+ * `mcp` is readMcpConfig's answer for the folder the work is in. Ask only when
+ * resolveServer had none for it, nor the command line where a script asks that:
+ * a setup that has an answer without this keeps it. So a session started in a
+ * folder with its own entry still sends its scripts' requests with a working
+ * user-scope key, though its own `logbook` tools use that folder's entry.
+ *
+ * Null as well:
+ *   - when the folder, or its main checkout, has an entry of its own that can't
+ *     be used: it says which Logbook that folder is on, and this one may be
+ *     another;
+ *   - when the session's entry has no address or no key. (LOGBOOK_API_KEY always
+ *     has a server, so with one set this is never asked);
+ *   - when CLAUDE_PROJECT_DIR is set. Claude Code sets it for a hook, to the
+ *     folder the session was started in, so that folder was looked under
+ *     already; an id that disagrees with it is another session's (one that
+ *     started this one from its shell).
+ *
+ * It is an entry the person made, and its key goes to its own server: no file in
+ * a repo names either.
+ */
+export function sessionServer(mcp = {}) {
+  const { CLAUDE_CONFIG_DIR, CLAUDE_PROJECT_DIR } = process.env;
+  if (mcp.local || CLAUDE_PROJECT_DIR) return null;
+  const claudeJson = readText(join(CLAUDE_CONFIG_DIR || homedir(), ".claude.json"));
+  // The transcripts are in ~/.claude, though the config file is beside it.
+  const started = sessionFolder(serverProjects({ claudeJson }), CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+  if (!started) return null;
+  const { local } = mcpFromConfig({ claudeJson, projectDirs: [started] });
+  const server = resolveServer({ mcp: { local } });
+  return server.skip ? null : server;
 }
 
 /** The shared board resolver's answer for `dir`, checked against `serverUrl`. */

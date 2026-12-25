@@ -272,6 +272,25 @@ describe("server: the folder's server, by the harness loader's rule", () => {
     assert.match(r.stdout, /^note=There is no logbook entry/m);
   });
 
+  test("nothing nearer: the entry of the folder this session was started in, before the hosted one is assumed; never before an answer", () => {
+    const home = freshHome();
+    const [started, session] = ["/work/reports", "0a1b2c3d-1111-4222-8333-444455556666"];
+    const entry = (url) => ({ mcpServers: { logbook: { type: "http", url, headers: { Authorization: "Bearer lb_test_not_a_real_key" } } } });
+    const projects = { [started]: entry("http://localhost:3000/api/mcp/reports") };
+    mkdirSync(join(home, "projects", "-work-reports"), { recursive: true });
+    writeFileSync(join(home, "projects", "-work-reports", `${session}.jsonl`), `${JSON.stringify({ type: "user", cwd: started })}\n`);
+    const at = (config, env = {}) => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify(config));
+      const r = run(["server"], { home, env: { CLAUDE_CODE_SESSION_ID: session, ...env } });
+      assert.doesNotMatch(r.stdout + r.stderr, /lb_test_not_a_real_key/);
+      return r.stdout;
+    };
+    assert.equal(at({ projects }), "server=http://localhost:3000\nfrom=config\n");
+    assert.match(at({ projects }, { CLAUDE_CODE_SESSION_ID: "" }), /^from=default$/m);
+    assert.equal(at({ projects, ...entry("https://logbook.example.test/api/mcp") }), "server=https://logbook.example.test\nfrom=config\n");
+    assert.equal(at({ projects }, { LOGBOOK_API_KEY: "lb_test_env_key_0000" }), "server=https://www.logbk.dev\nfrom=config\n");
+  });
+
   test("an entry whose key cannot be read still gives its server's address", () => {
     const home = freshHome();
     writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://logbook.example.test/api/mcp", headers: { Authorization: "Bearer ${LOGBOOK_KEY}" } } } }));

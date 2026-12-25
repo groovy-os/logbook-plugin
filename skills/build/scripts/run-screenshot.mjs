@@ -15,7 +15,8 @@
 //   --dir         the folder whose Claude Code config holds the `logbook` MCP
 //                 server (default: $CLAUDE_PROJECT_DIR, else the current
 //                 directory). Give the folder the session was started in when
-//                 you work in a worktree somewhere else.
+//                 no key is found: a session started in a worktree, or moved
+//                 to one, needs it.
 //
 // Prints key=value lines and exits 0 when the screenshot is stored:
 //
@@ -33,7 +34,8 @@
 // (harness-io.mjs and resolveServer in harness-rules.mjs): LOGBOOK_API_KEY,
 // else the bearer header of the `logbook` MCP server in their own Claude Code
 // config ($CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json: local scope, then
-// user scope). It goes only to that entry's server (the hosted Logbook when
+// user scope; where neither gives a key, the entry filed under the folder the
+// session was started in). It goes only to that entry's server (the hosted Logbook when
 // there is only LOGBOOK_API_KEY). No file in a repo is read for a key or a
 // server: not .mcp.json, not .logbook/logbook.json. The key is never written
 // to stdout, stderr or a file; no message here carries it, a server's message
@@ -44,7 +46,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { MAX_REDIRECTS, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
-import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
+import { readMcpConfig, sessionServer } from "../../harness/scripts/harness-io.mjs";
 import { UPLOAD_TIMEOUT_MS, USAGE, outcome, parseArgs, prepare, sizeRefusal, skipReason, uploadUrl } from "./run-screenshot-rules.mjs";
 
 const refuse = (reason) => {
@@ -105,7 +107,9 @@ async function main(argv) {
   // Where, with which key. Reading the config is a file read: no command
   // runs, so nothing can print the key.
   const dir = args.dir || process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
+  const mcp = readMcpConfig(dir);
+  let server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
+  if (server.skip) server = sessionServer(mcp) || server;
   if (server.skip) return refuse(skipReason(server.skip));
 
   const result = outcome(await send(uploadUrl(server.origin, args.runId, ready), server.key, ready.contentType, bytes), server.key);

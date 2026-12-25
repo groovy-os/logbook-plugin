@@ -122,7 +122,8 @@ node "<skill dir>/scripts/run-screenshot.mjs" <run id> <image file> \
 
 It takes a PNG, JPEG, WebP or GIF under 4.5 MB and prints the stored screenshot's id. It uses
 your own Logbook key (`LOGBOOK_API_KEY`, else the `logbook` MCP server in your own Claude Code
-config; `--dir <folder>` names the folder that config entry belongs to), sends it only to that
+config; `--dir <folder>` names the folder that config entry belongs to, for a session whose key
+isn't found from where it works), sends it only to that
 server and never prints it. A screenshot that does not upload is reported with the server's
 message and never fails a build. A picture taken again on the same run goes up under a new
 name (the server keeps both).
@@ -341,7 +342,15 @@ work exactly as before.
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
 Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
 own Claude Code config (local or user scope), which the script reads itself and never
-prints. It goes only to that server, or to `https://www.logbk.dev` when there is only
+prints. A local-scope entry is filed under the folder you added it in; from a git worktree the
+one filed under the repo's main checkout is found too. When none of these gives a key, nor
+the command line (below), a command an agent runs uses the entry filed under the folder its
+session was started in, read from the session's own transcript in your Claude folder and
+never guessed from a name. It is always one of your own entries, with its own server. It
+comes last, so a setup that works without it keeps its key: in a session started in a folder
+with its own entry, a working user-scope key is still the one the scripts use elsewhere,
+though the session's own Logbook tools use that folder's. The key goes only
+to that server, or to `https://www.logbk.dev` when there is only
 `LOGBOOK_API_KEY`: never to a server named by a file in the repo. A repo's `.mcp.json` is
 never read, and no `${VAR}` is expanded. The board comes from `LOGBOOK_BOARD`,
 `.logbook/logbook.json` (its board only; if its `server` isn't the key's, nothing loads
@@ -362,7 +371,8 @@ key to find, and neither has one connected through claude.ai. If you have signed
 switch and the closing check all work there.
 
 - **A key always comes first.** Where there is one the command line is never run, even when
-  Logbook refuses the key or is down.
+  Logbook refuses the key or is down. (Only the entry of the folder an agent's session was
+  started in waits for it: that one is tried when the command line has no answer.)
 - **The plugin never sees the sign-in.** The command line makes the request; its token stays in
   its own store.
 - **A repo chooses neither the program nor the server.** `logbook` is looked for on your `PATH`,

@@ -207,6 +207,57 @@ export function mcpFromConfig({ claudeJson = null, projectDirs = [], name = MCP_
   return { local, user };
 }
 
+/**
+ * The folders in the person's own Claude Code config that have a `name`
+ * server filed under them (local scope): the keys of `projects`. The lookup
+ * by the session's start folder (sessionFolder in harness-io.mjs) only ever
+ * chooses among these: a key always travels with the server the person filed
+ * it with.
+ */
+export function serverProjects({ claudeJson = null, name = MCP_NAME }) {
+  const global = parseJsonObject(claudeJson) || {};
+  const projects = isObject(global.projects) ? global.projects : {};
+  return Object.keys(projects).filter((dir) => isObject(projects[dir]) && isObject(projects[dir].mcpServers) && Object.hasOwn(projects[dir].mcpServers, name));
+}
+
+/**
+ * Claude Code's name for a folder under <config dir>/projects/, where it
+ * keeps that folder's session transcripts: every character that is not a
+ * letter or a digit becomes `-`. One way only, and many folders share a name
+ * (`/w/app-v2`, `/w/app_v2`, `/w/app.v2` and `/w/app/v2` are all `-w-app-v2`):
+ * the name says where to look for a transcript, never which folder a session
+ * was started in. That is the transcript's own record (transcriptCwd).
+ */
+export const projectDirName = (dir) => String(dir).replace(/[^a-zA-Z0-9]/g, "-");
+
+/**
+ * The folder a session was started in, from the head of its transcript: the
+ * `cwd` of the first record that has one. A transcript is JSON lines, written
+ * by Claude Code into the person's own config folder; a few records without
+ * a folder (the session's owner, its mode, queued prompts) come before the
+ * first that carries one.
+ *
+ * `head` is the first bytes of the file and may stop mid-line, so the last
+ * piece is never read. Only a top-level string `cwd` of a line that is a JSON
+ * object counts: text a repo can get into a record (a prompt, a file's
+ * content, a title) is a string inside one, where its quotes and newlines are
+ * escaped, so it can never be a line or a top-level field of its own.
+ * Returns the folder, or null.
+ */
+export function transcriptCwd(head) {
+  if (typeof head !== "string") return null;
+  const lines = head.split("\n");
+  lines.pop();
+  for (const line of lines) {
+    const record = parseJsonObject(line);
+    if (record && typeof record.cwd === "string" && record.cwd) return record.cwd;
+  }
+  return null;
+}
+
+/** A session id as Claude Code writes it (a UUID), or null: it becomes a file name. */
+export const claudeSessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
+
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */
 export function parseBoardSh(text) {
   const out = {};

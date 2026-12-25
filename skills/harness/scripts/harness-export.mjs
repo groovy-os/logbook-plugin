@@ -30,7 +30,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_STAGE_KEYS, failureReason, harnessUrl, resolveBoard, resolveServer } from "./harness-rules.mjs";
 import { AGENT_FILES, HARNESS_DIR, SKILLS_DIR, isSnapshot, leaks, planExport } from "./harness-export-rules.mjs";
-import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { fetchFile, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
 
 const USAGE = `usage:
   node harness-export.mjs [repo] [--base <branch>] [--date <YYYY-MM-DD>] [--message <text>] [--dry-run] [--json]
@@ -112,7 +112,9 @@ export function httpClient({ origin, key, board }) {
 
 /** Where to read from, the way the loader finds it. Throws CannotRun when it can't. */
 export async function resolveWhere(top) {
-  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(top) });
+  const mcp = readMcpConfig(top);
+  let server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
+  if (server.skip) server = sessionServer(mcp) || server;
   if (server.skip === "no-key")
     throw new CannotRun("no Logbook key: set LOGBOOK_API_KEY, or add the logbook MCP server with its key to your own Claude Code config");
   if (server.skip) throw new CannotRun("the logbook MCP server in your Claude Code config has no usable URL");
