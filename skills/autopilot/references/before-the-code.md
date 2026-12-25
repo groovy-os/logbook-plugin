@@ -7,7 +7,7 @@ Nothing in the repository changes in these three stages. "Stop" is the page's "E
 **In:** the ref and your brief.
 
 1. **Read the log without claiming it:** `pull_item(ref, board, session)`. Stop here, unclaimed, with a note on the log saying why, when it is done already; when "Sizes" refuses it; when it is `in_progress` or `stuck` and its assignees do not include your person (`whoami`); or when "Two agents, one log" says to stop.
-2. **Claim it** (build steps 0 and 1, with your `session` and `base_branch`) and send `claimed` with the start of this stage. If the reply carries `plan`, ask the script now: this may not be a fresh start.
+2. **Claim it** (build steps 0 and 1, with your `session` and `base_branch`) and send `claimed` with the start of this stage. If the reply carries `plan`, ask the script now: this may not be a fresh start. **Going on with a plan this session did not write** (`keep-plan`, `wait` or a `stage:`)? It opens with an earlier brief's limits. Before anything else, put yours in a note on the log: `Brief: <your limits, or "none">`.
 3. **Can it be built alone?**
    - It has acceptance criteria someone else could check.
    - It is about this repository: any repository it names is this one (`git remote get-url origin`), and the files it says to change are here.

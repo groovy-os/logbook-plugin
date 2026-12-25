@@ -2,10 +2,10 @@
 
 Start each of these only when the script said so. "Stop" is the page's "Ending".
 
-**In a resumed or compacted session, first:** the stored plan (`read_plan`), whose research opens
-with your brief's limits. They hold in every stage here. Then your work: what is committed is done,
-what is not is yours to finish (`git worktree list`, `git status`, `git log <base>..HEAD`,
-`gh pr list --head <branch>`).
+**In a resumed or compacted session, first:** your brief's limits, from the first line of the
+stored plan's research (`read_plan`) or your `Brief:` note on the log, whichever is newer. They hold
+in every stage here. Then the plan, and your work: what is committed is done, what is not is yours
+to finish (`git worktree list`, `git status`, `git log <base>..HEAD`, `gh pr list --head <branch>`).
 
 ### 4. build
 

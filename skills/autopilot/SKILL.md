@@ -10,7 +10,7 @@ Argument: `$ARGUMENTS`, one log's ref. This session's Claude session id: `${CLAU
 
 This is about being hands-off, not about speed. A person reads the plan and the pull request, not the terminal.
 
-**Resumed, or compacted? Read this page again from its file now,** then your brief, then the file the script names below. What you remember of them is not enough to go on. **Your brief's limits (branch, push, pull request) are also the first line of the stored plan's research:** read them there, with `read_plan`, when the brief itself is gone. In the file, the ref and the session id show as placeholders; both stay what they were when the skill was loaded.
+**Resumed, or compacted? Read this page again from its file now,** then your brief, then the file the script names below. What you remember of them is not enough to go on. **Your brief's limits (branch, push, pull request) are written down too:** in the first line of the stored plan's research (`read_plan`) or in your note on the log that starts with `Brief:`, whichever is newer. Go by that when the brief itself is gone. In the file, the ref and the session id show as placeholders; both stay what they were when the skill was loaded.
 
 ## What binds you
 
@@ -42,7 +42,7 @@ This is about being hands-off, not about speed. A person reads the plan and the 
 
    - No `plan` in the reply: `next --no-plan --gate yes`, or `no` when it has no `plan_gate` either.
    - A person sent the run back, or asked for a change of scope ("Messages"): add `--person-asked-at <its time>`. That is `run.round.asks.at` when `run.round.source` is `person`, the message's `at`, or, for words typed here, the newest reply's `reported_at`. On an approved plan add `--decided-at <plan.decision.at>` too.
-   - The note with the approval (`plan.decision`) changes the scope: add `--note-changes-scope`. **Any other note is part of what was approved:** build with it, say in a step how, and store nothing.
+   - The note with the approval (`plan.decision`) changes the scope, or you are in doubt: add `--note-changes-scope`. **Any other note is part of what was approved:** build with it, say in a step how, and store nothing.
    - `run.round.source` is `review`, and what it asks is not all fixed or answered yet: add `--review-open`. `run.round` says `unread`: add `--round-unread`.
 3. **Do what it says.** Have the harness stage in `rules=` loaded, read the file in `steps=`, and do that stage:
 
@@ -80,7 +80,7 @@ Look in the list this session has, deferred tools included; never by calling one
 
 Do all of readiness, then ask the script, this once, with what the claim's reply says and `--no-plan-tools`:
 
-- `build-skill`: follow `../build/SKILL.md` from its Step 0 to its Handoff, and the plan it has if `read_plan` can read it. In `references/code-to-pull-request.md`, take from verify what the pull request must list, then do review and package. With no plan to hold them, your brief's limits go in a note on the log. Of rule 4 only the first half is set aside; the rest of this page holds, reporting stages apart.
+- `build-skill`: follow `../build/SKILL.md` from its Step 0 to its Handoff, and the plan it has if `read_plan` can read it. In `references/code-to-pull-request.md`, take from verify what the pull request must list, then do review and package. With no plan to hold them, your brief's limits go in a `Brief:` note on the log. Of rule 4 only the first half is set aside; the rest of this page holds, reporting stages apart.
 - `stop`: the plan needs a person's yes, and this session can't store or wait on one. Ask for the missing tool by name.
 
 With no Logbook tools at all, work from your brief the same way, unless it says the plan must be approved; then stop.
@@ -122,7 +122,7 @@ Ask only what the code, the brief, the harness and the board don't settle. Ask o
 
 Read the reply to every report: a message is handed to you once. The build skill's "Messages to the run" holds, and:
 
-- **Direction in the middle of the work:** finish or undo the edit you are in, and commit. **It changes the scope** when it adds or replaces work, or changes a criterion: then ask the script with `--person-asked-at`. A name, a wording, a choice inside a piece, or leaving something out does not: do it, and say so in a step. If it goes against rules 4 to 6, the harness or your brief, ask on the run and carry on with the rest.
+- **Direction in the middle of the work:** finish or undo the edit you are in, and commit. **It changes the scope** when it adds or replaces work, or changes a criterion: then ask the script with `--person-asked-at`. A name, a wording, a choice inside a piece, or leaving something out does not: do it, and say so in a step. **In doubt, it changes the scope.** If it goes against rules 4 to 6, the harness or your brief, ask on the run and carry on with the rest.
 - **`stop_request` or `wrap_up`:** stop. One marked `queue` is for a build a queue started: if your brief names no queue, ask on the run and carry on.
 - **A warning from another agent:** say in a step what it changes, then confirm it with `ack_message`.
 

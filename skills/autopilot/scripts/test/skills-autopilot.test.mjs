@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,24 +173,35 @@ test("the critique may cut and may not add, and never costs a criterion", () => 
 });
 
 test("an approval with a note is built with the note; only a change of scope asks again, and says why", () => {
-  assert.match(section("How a run goes"), /The note with the approval \(`plan\.decision`\) changes the scope: add `--note-changes-scope`\. \*\*Any other note is part of what was approved:\*\* build with it, say in a step how, and store nothing\./);
+  assert.match(section("How a run goes"), /The note with the approval \(`plan\.decision`\) changes the scope, or you are in doubt: add `--note-changes-scope`\. \*\*Any other note is part of what was approved:\*\* build with it, say in a step how, and store nothing\./);
   assert.match(section("How a run goes"), /On an approved plan add `--decided-at <plan\.decision\.at>` too/);
-  assert.match(section("Messages"), /\*\*It changes the scope\*\* when it adds or replaces work, or changes a criterion: then ask the script with `--person-asked-at`\. A name, a wording, a choice inside a piece, or leaving something out does not: do it, and say so in a step\./);
+  assert.match(section("Messages"), /\*\*It changes the scope\*\* when it adds or replaces work, or changes a criterion: then ask the script with `--person-asked-at`\. A name, a wording, a choice inside a piece, or leaving something out does not: do it, and say so in a step\. \*\*In doubt, it changes the scope\.\*\*/);
   const text = section("When the plan waits", waiting);
   assert.match(text, /\*\*An approval with a note is an approval:\*\* build with the note, and say in a step how/);
+  assert.match(text, /When the note changes the scope, or you are in doubt \("Messages" says when\), it needs another version/);
   assert.match(text, /say on the run that this one needs an approval of its own, and why/);
 });
 
-test("the brief's limits come back from the stored plan, which opens with them", () => {
-  assert.match(flat(page.slice(0, page.indexOf("\n## "))), /\*\*Your brief's limits \(branch, push, pull request\) are also the first line of the stored plan's research:\*\* read them there, with `read_plan`, when the brief itself is gone/);
-  assert.match(flat(code.slice(0, code.indexOf("\n### "))), /\*\*In a resumed or compacted session, first:\*\* the stored plan \(`read_plan`\), whose research opens with your brief's limits\. They hold in every stage here\./);
+test("the brief's limits come back from the plan, or from the newer note of a run that kept an earlier one", () => {
+  const top = flat(page.slice(0, page.indexOf("\n## ")));
+  assert.match(top, /\*\*Your brief's limits \(branch, push, pull request\) are written down too:\*\* in the first line of the stored plan's research \(`read_plan`\) or in your note on the log that starts with `Brief:`, whichever is newer\. Go by that when the brief itself is gone/);
+  assert.match(flat(code.slice(0, code.indexOf("\n### "))), /\*\*In a resumed or compacted session, first:\*\* your brief's limits, from the first line of the stored plan's research \(`read_plan`\) or your `Brief:` note on the log, whichever is newer\. They hold in every stage here\./);
   assert.match(format, /```\nBrief: <the limits the brief you were started with sets: branch, push, pull request/);
+  // A plan this session didn't write opens with the limits of the brief it was written under.
+  assert.match(stage("readiness"), /\*\*Going on with a plan this session did not write\*\* \(`keep-plan`, `wait` or a `stage:`\)\? It opens with an earlier brief's limits\. Before anything else, put yours in a note on the log: `Brief: <your limits, or "none">`\./);
   // Without a plan there is nowhere else to keep them.
-  assert.match(section("Without plan tools"), /With no plan to hold them, your brief's limits go in a note on the log/);
+  assert.match(section("Without plan tools"), /With no plan to hold them, your brief's limits go in a `Brief:` note on the log/);
 });
 
 test("read from the file, the page's placeholders don't cost the run its ref or its session", () => {
   assert.match(flat(page.slice(0, page.indexOf("\n## "))), /the ref and the session id show as placeholders; both stay what they were when the skill was loaded/);
+});
+
+test("the review call the text shows is one the script answers", () => {
+  const calls = [...code.matchAll(/^ *node "<skill dir>\/scripts\/autopilot\.mjs" (review .+)$/gm)].map((m) => m[1].split(" "));
+  assert.equal(calls.length, 1);
+  const got = spawnSync(process.execPath, [join(SKILL_DIR, "scripts", "autopilot.mjs"), ...calls[0]], { encoding: "utf8" });
+  assert.deepEqual([got.status, got.stdout], [0, "do=fix\nstate=working\n"], got.stderr);
 });
 
 // ---------------------------------------------------------------------------
@@ -357,6 +369,7 @@ test("rounds are counted from verdicts the run's own account posted, under the r
 
 test("a brief that forbids pushing holds in the fix rounds too", () => {
   const text = section("When the brief forbids the pull request", code);
+  assert.match(text, /There are no checks to read: `--checks ok`\./);
   assert.match(text, /No push when it says so/);
   assert.match(text, /A fix round is committed, not pushed/);
 });
