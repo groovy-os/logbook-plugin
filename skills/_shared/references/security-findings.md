@@ -146,7 +146,7 @@ never stops an older one from merging. Adding a kind is not a version change.
 | `scope.full` | boolean | yes | Whether the run covered all of the repo. See below. |
 | `scope.paths` | list of repo paths | no | What a partial run read (a pull request's changed files, say). |
 | `scope.note` | string | no | One line on the scope, for a person. |
-| `started_at`, `ended_at` | time | yes | `ended_at` orders runs; it is not before `started_at`. |
+| `started_at`, `ended_at` | time | yes | `ended_at` orders runs; it is not before `started_at`. The audit writes both to the millisecond, so a closer look that ends in the same second as the audit it re-read still comes after it; only runs ending in the same millisecond fall back to their ids. |
 | `report_sha256` | 64 hex | no | An importer's digest of the report it read (see "Importing another scanner's results"). Kept in the run's entry in `findings.json`. |
 
 **What "full" means.** `scope.full` is `true` only when the run covered every part of the

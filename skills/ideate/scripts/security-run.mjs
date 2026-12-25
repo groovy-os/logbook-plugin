@@ -234,6 +234,12 @@ function tightenAll(dir) {
 const work = (dir) => join(dir, "work");
 const slotDir = (dir, slot) => join(dir, "work", "slots", slot);
 const readIf = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+/**
+ * Now, to the millisecond: a run's started_at and ended_at. The store orders runs
+ * by ended_at, so a time cut to the whole second would tie a closer look with the
+ * audit it re-read when both end in one second, and leave their order to the ids.
+ */
+const now = () => new Date().toISOString();
 
 /**
  * Whether the store holds this run: its id in the board's findings.json. A
@@ -446,7 +452,7 @@ function startCmd(args) {
         if (l.start_key === startKey(ask)) return { ledger: l, effects: { mkSlots: [], rmSlots: [], clearOutputs: false, inputs: [] }, unchanged: true };
         throw new Refusal("this run has started already, with other arguments", "status; to change a lane, reopen --lane <id> --split <id>=<entry point>,...; for another run, security-store.mjs new-run, then start");
       }
-      const base = { run: basename(dir), repo: ask.repo, commit: ask.commit, startedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z") };
+      const base = { run: basename(dir), repo: ask.repo, commit: ask.commit, startedAt: now() };
       if (ask.kind === "closer") {
         const kept = readIf(join(dirname(dirname(dir)), KEPT_FILE));
         const k = kept === null ? null : checkKept(kept);
@@ -606,7 +612,7 @@ function joinCmd(args) {
         }
       }
       const map = l.kind === "audit" ? compareScope(l.scope, mapNow(l.root)) : null;
-      const j = markJoined(l, new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), map);
+      const j = markJoined(l, now(), map);
       const { files, counts } = outputsOf(j.ledger);
       const errors = storeErrors(files, basename(dir));
       if (errors.length) throw new Refusal(`the store would refuse this run; nothing written:\n  ${errors.join("\n  ")}`, "status");
