@@ -321,7 +321,7 @@ describe("planImport", () => {
 describe("the core budget, as the server renders core.md", () => {
   const board = { name: "Pantry", slug: "pantry" };
 
-  test("header and entry blocks match delivery.ts word for word", () => {
+  test("header and entry blocks match the server word for word", () => {
     assert.equal(
       coreHeader(board),
       "# Harness core: Pantry\n\nThe always-on rules and docs for every agent session on the Logbook board `pantry`. " +
@@ -334,7 +334,7 @@ describe("the core budget, as the server renders core.md", () => {
     assert.equal(renderEntry({ kind: "doc", number: 4, version: 1, tier: null, title: "Map", body: "x" }), "## Map\n\n*doc #4 · v1*\n\nx\n");
   });
 
-  // assembleCore's no-overflow path: header and blocks joined by newlines.
+  // The server's no-overflow path: header and blocks joined by newlines.
   const serverCore = (entries) => [coreHeader(board), ...entries.map((e) => renderEntry(e))].join("\n");
   const existing = [1, 2, 3, 4, 5].map((n) => ({
     number: n, kind: "rule", title: `House rule ${n}`, tier: "judgement", version: 1, core: true, status: "active",

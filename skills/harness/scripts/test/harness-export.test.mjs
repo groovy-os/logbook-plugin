@@ -31,7 +31,7 @@ const KEY = "lgbk_export_test_key";
 const DATE = "2026-12-06";
 
 // ---------------------------------------------------------------------------
-// A fixture harness, as the server serves it (lib/harness/delivery.ts).
+// A fixture harness, as the server serves it.
 
 const CORE = `# Harness core: Pantry
 

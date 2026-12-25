@@ -353,6 +353,15 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     assert.equal(requests[0].auth, `Bearer ${KEY}`);
     quiet(sb, r);
 
+    // And from a folder inside the main checkout, which the entry is not filed under (LOG-715).
+    const app = join(main, "packages", "app");
+    mkdirSync(app, { recursive: true });
+    requests.length = 0;
+    r = await from(app);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(requests.map((q) => q.auth), [`Bearer ${KEY}`]);
+    quiet(sb, r);
+
     // And from a folder that is no worktree of it, through the session's own folder.
     const session = "0a1b2c3d-1111-4222-8333-444455556666";
     const other = join(sb.root, "other");

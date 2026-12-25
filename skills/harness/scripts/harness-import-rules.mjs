@@ -10,15 +10,14 @@
 // harness-scan.mjs only gathers the input (file text, the get_harness answer)
 // and does the git work for the trim; every decision is made here.
 
-// The server's limits (logbook lib/harness/rules.ts) and the core budget from
-// the harness epic: sessions load the always-on core at start, and Claude
-// Code's start-of-session context is capped at 10,000 characters.
+// The server's limits and the core budget: sessions load the always-on core at
+// start, and Claude Code's start-of-session context is capped at 10,000 characters.
 export const CORE_MAX = 8_000;
 export const CORE_ENTRY_MAX = 1_500; // one imported section may join the core only up to this size
 export const BODY_MAX = 50_000;
 export const TITLE_MAX = 200;
 export const NOTE_MAX = 2_000;
-// The server's DEFAULT_STAGES keys, in loop order.
+// The server's default stages' keys, in loop order.
 export const DEFAULT_STAGE_KEYS = ["plan", "build", "design", "review"];
 export const BUCKETS = ["rule", "doc", "kept"];
 // A section carrying this marker always stays in the file.
@@ -383,13 +382,12 @@ const activeEntries = (harness) =>
 // ---------------------------------------------------------------------------
 // The core budget, counted the way the server renders core.md
 //
-// The server (logbook lib/harness/delivery.ts, assembleCore) caps the whole
-// rendered core file at CORE_MAX characters: a header naming the board, then
-// each core entry as `renderEntry` writes it, joined by newlines, kept in
-// number order while they fit. Bodies alone undercount it. These mirror that
-// format exactly; keep them in step with delivery.ts.
+// The server caps the whole rendered core file at CORE_MAX characters: a header
+// naming the board, then each core entry as `renderEntry` writes it, joined by
+// newlines, kept in number order while they fit. Bodies alone undercount it. These mirror that
+// format exactly; keep them in step with the server.
 
-/** The core file's header, as delivery.ts `coreHeader` writes it. */
+/** The core file's header, as the server writes it. */
 export function coreHeader(board) {
   return (
     `# Harness core: ${board.name}\n\n` +
@@ -398,7 +396,7 @@ export function coreHeader(board) {
   );
 }
 
-/** One entry as delivery.ts `renderEntry` writes it. */
+/** One entry, as the server writes it. */
 export function renderEntry(e) {
   const meta = [`${e.kind} #${e.number}`, `v${e.version}`];
   if (e.tier) meta.push(`tier: ${e.tier}`);
