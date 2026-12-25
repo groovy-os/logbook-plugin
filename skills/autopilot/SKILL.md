@@ -104,7 +104,7 @@ The keys, in order: `readiness`, `research`, `plan`, `build`, `verify`, `review`
 - **Nothing is reported before the claim:** a report could open a run on a log you may still refuse.
 - **Before this run has a version to go by,** there is nowhere to put a stage: send a step `note`, key `<ref>:note:<stage>-<state>-<time>`.
 - **After that:** `stages: [{key, state, evidence}]` with `plan_version`. A new version starts blank: send again what is done. A done stage stays done; a fix round belongs to `review`.
-- **`state: "ready_for_review"` is said once, in package,** and only when the review was READY. Where the build or loop skill sends it earlier, send `working`: a queue takes it as finished.
+- **`state: "ready_for_review"` is said once, in package,** and only when the review was READY and nothing is left for a person. Where the build or loop skill sends it earlier, send `working`: a queue takes it as finished.
 - **A refused stage** is in `reported.stages.refused`, with why. Ask the script again before anything else; refused three times, stop.
 - **A report that fails never fails the work.** Try once more, carry on, and send it with the next. Only build doesn't start without its reply.
 

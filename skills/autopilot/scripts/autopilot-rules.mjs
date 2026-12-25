@@ -76,14 +76,18 @@ export const STEPS_FILE = Object.freeze({
   page: "SKILL.md",
 });
 
-const APPROVALS = ["not_needed", "waiting", "approved", "sent_back", "closed"];
-const STATES = ["started", "done", "failed", "skipped"];
+/** Every approval and every stage state a reply can give. Any other word is not a yes. */
+export const APPROVALS = Object.freeze(["not_needed", "waiting", "approved", "sent_back", "superseded", "closed"]);
+export const STATES = Object.freeze(["started", "done", "failed", "skipped"]);
+/** What a reviewer can say. */
+export const VERDICTS = Object.freeze(["ready", "changes"]);
 
 const time = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? Date.parse(v) : NaN);
 
 /** Why this list of stages can't be the whole plan, or null. `count` is the reply's own number of stages. */
 function listProblem(stages, count) {
   if (!Array.isArray(stages) || !stages.length) return "no stages were given";
+  if (!Number.isInteger(count)) return "the number of stages in the plan is not known";
   if (stages.length !== count || new Set(stages.map((s) => s.key)).size !== count) return `the plan has ${count} stages, and the list doesn't name each of them once`;
   return stages.some((s) => s.state !== null && !STATES.includes(s.state)) ? "a stage has a state this skill doesn't know" : null;
 }
@@ -104,6 +108,8 @@ const isOwn = (stages) => stages.length === STAGES.length && stages.every((s) =>
  *   noteChangesScope  the note that came with the approval changes the scope
  *   reviewOpen        a reviewer's round on the run still has something unanswered
  *   roundUnread       the reply says that the round's asks could not be read
+ *   packaged          the reply is the one to package's last report: said for a
+ *                     plan without a package stage, whose list can't say it
  *
  * Returns { next, why, code, store, rules, steps }: `code` is whether code may
  * change now, `store` whether a version may be stored now, `rules` the harness
@@ -119,8 +125,25 @@ const isOwn = (stages) => stages.length === STAGES.length && stages.every((s) =>
  *   scope. What they asked before the decision, and any other note, is part of
  *   what they approved;
  *   only an approved plan is kept in a shape that isn't this skill's own.
+ *
+ * A change of scope takes another version, and none is written before this run
+ * has done readiness and research. The plan's own list says whether it has, so
+ * where the run stands settles where it goes on (with code=no, always):
+ *
+ *   no plan yet                                      readiness
+ *   written, not approved: both are done             new-version (back to plan)
+ *   written, not approved: they are not              own-version (from readiness)
+ *   approved, nothing done                           own-version
+ *   approved, readiness started or done, no more     own-version
+ *   approved, research started, failed or skipped    own-version
+ *   approved, research done                          new-version
+ *   approved, build started, or anything after it    new-version
+ *   approved, with another agent's stages            own-version: their list
+ *                                                    can't say what this run did
+ *
+ * A version that was sent back goes by the same rule.
  */
-export function nextStep({ plan = null, planTools = true, gate = false, personAskedAt = null, noteChangesScope = false, reviewOpen = false, roundUnread = false } = {}) {
+export function nextStep({ plan = null, planTools = true, gate = false, personAskedAt = null, noteChangesScope = false, reviewOpen = false, roundUnread = false, packaged = false } = {}) {
   const say = (next, why, { code = false, store = false, rules = "none", steps = STEPS_FILE.page } = {}) => ({ next, why, code, store, rules, steps });
   const planning = { store: true, rules: "plan", steps: STEPS_FILE.before };
 
@@ -152,8 +175,9 @@ export function nextStep({ plan = null, planTools = true, gate = false, personAs
 
   const { stages } = plan;
   const own = isOwn(stages);
-  // Another version is needed: straight away when this run did readiness and research for this one, else from the start.
-  const another = (why) => (reported && own ? say("new-version", why, planning) : say("own-version", `${why}, and this run starts at readiness`, planning));
+  // Another version is needed: straight away when this run has done readiness and research, else from the start.
+  const researched = own && ["readiness", "research"].every((key) => stages.find((s) => s.key === key).state === "done");
+  const another = (why) => (researched ? say("new-version", why, planning) : say("own-version", `${why}; readiness and research are not done in this run, so it starts there`, planning));
   if (approval === "closed") return say("own-version", "this version waited in a run that is over, and nobody decided on it", planning);
   if (approval === "sent_back") return another("a person sent this version back");
   if (wider) return another("the note with the approval changes the scope, so the version with it needs an approval of its own: say so on the run, and why");
@@ -171,6 +195,7 @@ export function nextStep({ plan = null, planTools = true, gate = false, personAs
   const working = { code: true, rules: "build", steps: STEPS_FILE.code };
   if (reviewOpen && stages.every((s) => behind(s) || !CODE_STAGES.includes(s.kind))) return say(`stage:${stages.findLast((s) => s.kind === "review").key}`, "a reviewer's round on the run is still open", working);
   const open = stages.find((s) => !behind(s));
+  if (!open && !packaged && !stages.some((s) => s.kind === "package")) return say("stage:package", "the plan has no package stage, and that work is still owed: do it, report no stage for it, and ask with its last report's reply and --packaged", { ...working, code: false });
   if (!open) return say("finish", "build, verify and review are done, and so is the rest", { ...working, code: false });
   const why = open.state ? `it is ${open.state}` : "it is the first stage not reported";
   if (CODE_STAGES.includes(open.kind)) return say(`stage:${open.key}`, why, working);
@@ -200,20 +225,21 @@ export function parseStages(text) {
 
 /**
  * What follows a review: { do: "package" | "fix" | "stop", state } with the
- * run's state to report, or null when there is no verdict to go by.
+ * run's state for package to report, or null when there is no verdict or no
+ * count to go by.
  *
  *   verdict    "ready" or "changes"
  *   reviews    how many verdicts there are so far, this one included. Every fix
  *              round ends in one, whatever it was for, so this counts them all
- *   leftOnly   all it still asks for is what was left to a person on purpose:
- *              no fix can answer that, and it is not ready either
+ *   leftOnly   all that is still open was left to a person on purpose: no fix
+ *              can answer that, and the run waits for them whatever the verdict
  *   checksRed  a check is red because of this change
  */
 export function afterReview({ verdict, reviews, leftOnly = false, checksRed = false }) {
-  if (verdict !== "ready" && verdict !== "changes") return null;
-  if (!checksRed && verdict === "ready") return { do: "package", state: "ready_for_review" };
+  if (!VERDICTS.includes(verdict) || !Number.isInteger(reviews) || reviews < 1) return null;
   if (!checksRed && leftOnly) return { do: "package", state: "waiting_on_person" };
-  return Number.isInteger(reviews) && reviews > 0 && reviews <= FIX_ROUND_CAP ? { do: "fix", state: "working" } : { do: "stop", state: "waiting_on_person" };
+  if (!checksRed && verdict === "ready") return { do: "package", state: "ready_for_review" };
+  return reviews <= FIX_ROUND_CAP ? { do: "fix", state: "working" } : { do: "stop", state: "waiting_on_person" };
 }
 
 // ---------------------------------------------------------------------------

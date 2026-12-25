@@ -84,7 +84,7 @@ test("every stage is reported at its start and end; ready_for_review once, and o
   assert.match(text, /Report each when it starts and when it ends/);
   assert.match(text, /`stages: \[\{key, state, evidence\}\]` with `plan_version`/);
   assert.match(text, /\*\*Nothing is reported before the claim:\*\*/);
-  assert.match(text, /\*\*`state: "ready_for_review"` is said once, in package,\*\* and only when the review was READY/);
+  assert.match(text, /\*\*`state: "ready_for_review"` is said once, in package,\*\* and only when the review was READY and nothing is left for a person\./);
   assert.match(stage("verify"), /The run's state stays `working`/);
   assert.match(stage("package"), /`package` done, that `state`, `session_ended: true`/);
 });
@@ -108,8 +108,8 @@ test("the commands in the text are ones the script takes", () => {
   const cli = mine("scripts/autopilot.mjs");
   const used = [...everything.matchAll(/autopilot\.mjs" (\w+) ([^\n]+)/g)];
   assert.deepEqual([...new Set(used.map((m) => m[1]))].sort(), ["next", "review", "wait"]);
-  const flags = new Set(everything.match(/(?<=[` ])--(approval|count|stages|written-at|no-plan|gate|person-asked-at|decided-at|note-changes-scope|review-open|round-unread|no-plan-tools|since|until|verdict|reviews|checks|left-only)\b/g));
-  assert.equal(flags.size, 17);
+  const flags = new Set(everything.match(/(?<=[` ])--(approval|count|stages|written-at|no-plan|gate|person-asked-at|decided-at|note-changes-scope|review-open|round-unread|no-plan-tools|packaged|since|until|verdict|reviews|checks|left-only)\b/g));
+  assert.equal(flags.size, 18);
   for (const flag of flags) assert.ok(cli.includes(`"${flag}"`), flag);
   // The example names the stages in their order.
   const example = used.find((m) => m[1] === "next")[2];
@@ -123,7 +123,7 @@ test("the script is asked with a fresh reply, and not where it would send the ru
   assert.match(text, /do readiness, research and plan in order without asking in between/);
   assert.match(text, /What the reply lacks is `unknown`/);
   // Asked in plan, `own-version` comes again: there it means "write it", not "start over".
-  assert.match(stage("plan"), /Any other answer with `store=yes`: go on at 2\./);
+  assert.match(stage("plan"), /Any other answer with `store=yes`: go on at 2, once this run has done readiness and research, and has researched what a person's change adds\./);
 });
 
 // ---------------------------------------------------------------------------
@@ -354,9 +354,15 @@ test("a fresh reviewer, at most three fix rounds, and the cap leaves the pull re
 
 test("a review that only asks for what is left to a person goes on to package, and only for what is really left", () => {
   const text = stage("review");
-  assert.match(text, /Add `--left-only` when every point is left for a person/);
+  assert.match(text, /Add `--left-only` when all that is still open is left for a person \(2\), \*\*after READY too\*\*: the run then waits for them, and is not ready\./);
   assert.match(text, /What you could do yourself never counts as left/);
   assert.match(stage("package"), /With `waiting_on_person`, the summary's first words say what the person has to do/);
+  // Logbook refuses a call that carries a pass and any other state, and the whole of it with that.
+  assert.match(stage("package"), /Never put a `review` verdict in this call: with a pass, Logbook takes no state but `ready_for_review`\./);
+});
+
+test("a plan without a package stage is packaged the same way, and the script is told", () => {
+  assert.match(stage("package"), /\*\*When the plan has no package stage,\*\* do all of this the same, leave the stage out, and add `--packaged` when you ask with the reply\./);
 });
 
 test("rounds are counted from verdicts the run's own account posted, under the review skill's heading", () => {

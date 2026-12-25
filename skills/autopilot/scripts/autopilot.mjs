@@ -14,7 +14,8 @@
 //                                --stages <key=state,key=state,key…> --written-at <time>
 //           When it applies:     --person-asked-at <time> (with --decided-at <time> on an
 //                                approved plan), --note-changes-scope, --review-open,
-//                                --round-unread, --no-plan-tools
+//                                --round-unread, --packaged, --no-plan-tools
+//           What the reply lacks is written unknown, which is never a yes.
 //   size    what a log of this size needs; the larger, when given two
 //   review  what follows a verdict, and the state to report
 //   wait    sleeps one interval, then do=report, or do=last-report at the limit;
@@ -25,13 +26,13 @@
 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterReview, nextStep, parseStages, sizeNeeds, STEPS_FILE, waitFor, waitUntil } from "./autopilot-rules.mjs";
+import { afterReview, APPROVALS, nextStep, parseStages, sizeNeeds, STAGES, STATES, STEPS_FILE, VERDICTS, waitFor, waitUntil } from "./autopilot-rules.mjs";
 
 const USAGE = `usage:
   node autopilot.mjs next --no-plan --gate <yes|no> [--no-plan-tools]
   node autopilot.mjs next --approval <approval> --count <number> --stages <key=state,…> --written-at <time>
                           [--person-asked-at <time> --decided-at <time>] [--note-changes-scope]
-                          [--review-open] [--round-unread] [--no-plan-tools]
+                          [--review-open] [--round-unread] [--packaged] [--no-plan-tools]
   node autopilot.mjs size <S|M|L|XL> [<S|M|L|XL>]
   node autopilot.mjs review --verdict <ready|changes> --reviews <number> --checks <ok|red> [--left-only]
   node autopilot.mjs wait --since <time|now> [--until <time>]`;
@@ -53,17 +54,46 @@ function flags(args, valued, bare = []) {
   return out;
 }
 
+const UNKNOWN = "unknown";
+
+const not = (value) => (value === undefined ? "" : `, not "${value}"`);
+
+/** `value`, when it is one of the words that may stand there; `hint` says how to choose. */
+function oneOf(what, words, value, hint = "") {
+  if (!words.includes(value)) throw new Unreadable(`${what} is one of ${words.join(", ")}${not(value)}${hint && `: ${hint}`}`);
+  return value;
+}
+
+/** `value` as a whole number from 1; NaN for `unknown`, where the reply may lack it. */
+function count(what, value, lacking = false) {
+  if (lacking && value === UNKNOWN) return NaN;
+  if (!/^[1-9]\d*$/.test(value ?? "")) throw new Unreadable(`${what}: a whole number from 1${lacking ? `, or ${UNKNOWN}` : ""}${not(value)}`);
+  return Number(value);
+}
+
 const print = (lines) => process.stdout.write(Object.entries(lines).map(([k, v]) => `${k}=${v}\n`).join(""));
 const yes = (v) => (v ? "yes" : "no");
 
 function next(args) {
   const PLAN = ["--approval", "--count", "--stages", "--written-at"];
-  const f = flags(args, [...PLAN, "--gate", "--person-asked-at", "--decided-at"], ["--no-plan", "--no-plan-tools", "--note-changes-scope", "--review-open", "--round-unread"]);
+  const f = flags(args, [...PLAN, "--gate", "--person-asked-at", "--decided-at"], ["--no-plan", "--no-plan-tools", "--note-changes-scope", "--review-open", "--round-unread", "--packaged"]);
   const given = PLAN.filter((name) => f[name] !== undefined);
   if (f["--no-plan"] ? given.length : given.length < PLAN.length) throw new Unreadable(`say --no-plan, or give all of ${PLAN.join(", ")}`);
-  if (f["--no-plan"] && !["yes", "no"].includes(f["--gate"])) throw new Unreadable("--gate says whether the reply carries plan_gate: yes or no");
+  if (f["--no-plan"] || f["--gate"] !== undefined) oneOf("--gate", ["yes", "no"], f["--gate"], "whether the reply carries plan_gate");
   if (f["--approval"] === "approved" && f["--person-asked-at"] !== undefined && f["--decided-at"] === undefined) throw new Unreadable("--decided-at is needed too: what a person asked before they approved the plan is part of what they approved");
-  const plan = f["--no-plan"] ? null : { approval: f["--approval"], count: Number(f["--count"]), stages: parseStages(f["--stages"]), writtenAt: f["--written-at"], decidedAt: f["--decided-at"] };
+  const plan = f["--no-plan"]
+    ? null
+    : {
+        approval: oneOf("--approval", [...APPROVALS, UNKNOWN], f["--approval"], `any other word in the reply is written ${UNKNOWN}, which is not a yes`),
+        count: count("--count is the reply's plan.stages", f["--count"], true),
+        stages: parseStages(f["--stages"]),
+        writtenAt: f["--written-at"],
+        decidedAt: f["--decided-at"],
+      };
+  for (const { kind, state } of plan?.stages ?? []) {
+    if (kind !== null) oneOf("a stage's kind", STAGES, kind);
+    if (state !== null) oneOf("a stage's state", [...STATES, UNKNOWN], state);
+  }
   const a = nextStep({
     plan,
     planTools: !f["--no-plan-tools"],
@@ -72,6 +102,7 @@ function next(args) {
     noteChangesScope: Boolean(f["--note-changes-scope"]),
     reviewOpen: Boolean(f["--review-open"]),
     roundUnread: Boolean(f["--round-unread"]),
+    packaged: Boolean(f["--packaged"]),
   });
   print({
     next: a.next,
@@ -92,11 +123,10 @@ function size(args) {
 
 function review(args) {
   const f = flags(args, ["--verdict", "--reviews", "--checks"], ["--left-only"]);
-  if (f["--reviews"] === undefined) throw new Unreadable("--reviews is how many verdicts there are so far, this one included");
-  if (!["ok", "red"].includes(f["--checks"])) throw new Unreadable("--checks is red when a check is red because of this change, else ok: read them first");
-  const answer = afterReview({ verdict: f["--verdict"], reviews: Number(f["--reviews"]), leftOnly: Boolean(f["--left-only"]), checksRed: f["--checks"] === "red" });
-  if (!answer) throw new Unreadable("--verdict is ready or changes; with neither there was no review, so start a new reviewer");
-  print(answer);
+  const verdict = oneOf("--verdict", VERDICTS, f["--verdict"], "with neither there was no review, so start a new reviewer");
+  const reviews = count("--reviews is how many verdicts there are so far, this one included", f["--reviews"]);
+  const checksRed = oneOf("--checks", ["ok", "red"], f["--checks"], "red when a check is red because of this change; read them first") === "red";
+  print(afterReview({ verdict, reviews, leftOnly: Boolean(f["--left-only"]), checksRed }));
 }
 
 async function wait(args) {
