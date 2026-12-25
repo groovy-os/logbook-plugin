@@ -39,7 +39,7 @@ export const MCP_NAME = "logbook";
 
 /** The default stages (logbook lib/harness/rules.ts) and the skills that load each. */
 export const STAGE_SKILLS = {
-  plan: ["ideate", "plan", "add"],
+  plan: ["ideate", "plan", "add", "autopilot"],
   build: ["build"],
   design: ["ux"],
   review: ["review"],

@@ -93,7 +93,7 @@ test("targets: core and stage keys, never anything else", () => {
   for (const bad of [undefined, "", " ", "../core", "a/b", "-x", "core?x"]) assert.equal(parseTarget(bad), null, String(bad));
   assert.deepEqual(DEFAULT_STAGE_KEYS, ["plan", "build", "design", "review"]);
   assert.ok(!DEFAULT_STAGE_KEYS.includes("design-ux"));
-  assert.deepEqual(STAGE_SKILLS.plan, ["ideate", "plan", "add"]);
+  assert.deepEqual(STAGE_SKILLS.plan, ["ideate", "plan", "add", "autopilot"]);
   assert.deepEqual(STAGE_SKILLS.design, ["ux"]);
 });
 

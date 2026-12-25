@@ -347,7 +347,8 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
 - **A stage, when its work starts.** Four small skills each run the loader for one stage:
   `harness-plan`, `harness-build`, `harness-design` and `harness-review`. The work skills
   load their own stage the same way: `build` loads `build`; `review` loads `review`; `ux`
-  loads `design`; `ideate`, `add` and `plan` load `plan`. A default stage's file already
+  loads `design`; `ideate`, `add`, `plan` and
+  `autopilot` load `plan`. A default stage's file already
   holds any custom stage attached to it, so there is no stage list to read.
 
 - **The session's card, after the core.** The same hook ends with the board, the session id,

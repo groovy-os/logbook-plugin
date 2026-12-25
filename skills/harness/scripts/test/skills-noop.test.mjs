@@ -26,9 +26,14 @@ test("the loader's mismatch line is the one the skills name", () => {
 // The skill → stage map, from the stage → skills map the loader documents.
 const SKILL_STAGE = Object.fromEntries(Object.entries(STAGE_SKILLS).flatMap(([stage, skills]) => skills.map((s) => [s, stage])));
 
-test("the six work skills and their stages", () => {
-  assert.deepEqual(SKILL_STAGE, { ideate: "plan", plan: "plan", add: "plan", build: "build", ux: "design", review: "review" });
+test("the seven work skills and their stages", () => {
+  assert.deepEqual(SKILL_STAGE, { ideate: "plan", plan: "plan", add: "plan", autopilot: "plan", build: "build", ux: "design", review: "review" });
 });
+
+// Autopilot works with nobody watching, so a harness it can't load stops it
+// instead of being skipped. Its own guard is pinned in
+// skills/autopilot/scripts/test/skills-autopilot.test.mjs.
+const STOPS_WITHOUT = ["autopilot"];
 
 for (const [skill, stage] of Object.entries(SKILL_STAGE)) {
   test(`${skill} loads the ${stage} stage, and only it`, () => {
@@ -37,6 +42,8 @@ for (const [skill, stage] of Object.entries(SKILL_STAGE)) {
     assert.ok(stages.length >= 1, `${skill} runs the loader`);
     assert.deepEqual([...new Set(stages)], [stage]);
   });
+
+  if (STOPS_WITHOUT.includes(skill)) continue;
 
   test(`${skill} with no harness: the step is skipped and the skill runs as before`, () => {
     const text = read(skill);
