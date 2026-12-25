@@ -46,7 +46,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { MAX_REDIRECTS, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
-import { readMcpConfig, sessionServer } from "../../harness/scripts/harness-io.mjs";
+import { readMcpConfig, sessionServer, topServer } from "../../harness/scripts/harness-io.mjs";
 import { UPLOAD_TIMEOUT_MS, USAGE, outcome, parseArgs, prepare, sizeRefusal, skipReason, uploadUrl } from "./run-screenshot-rules.mjs";
 
 const refuse = (reason) => {
@@ -109,7 +109,7 @@ async function main(argv) {
   const dir = args.dir || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const mcp = readMcpConfig(dir);
   let server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
-  if (server.skip) server = sessionServer(mcp) || server;
+  if (server.skip) server = sessionServer(mcp) || topServer(mcp) || server;
   if (server.skip) return refuse(skipReason(server.skip));
 
   const result = outcome(await send(uploadUrl(server.origin, args.runId, ready), server.key, ready.contentType, bytes), server.key);

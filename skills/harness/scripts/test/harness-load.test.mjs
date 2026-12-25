@@ -723,6 +723,161 @@ describe("a setup that works without the session's own entry keeps its key, serv
   });
 });
 
+// ---------------------------------------------------------------------------
+// From a folder inside a repository (LOG-715). Claude Code files a local-scope
+// entry under the repository's top folder, whichever folder it was added from.
+
+/** `dir`/<names>, made, as a real path. */
+const folder = (dir, ...names) => {
+  mkdirSync(join(dir, ...names), { recursive: true });
+  return realpathSync(join(dir, ...names));
+};
+const TOP = "the logbook entry is the one filed under the top folder of this repository";
+
+test("from any folder inside a repository, the entry filed under its top folder is found, by a session's start and in an agent's shell", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  const { main } = repoWithWorktree(sb);
+  fileEntries(sb, { [main]: [`${origin}/api/mcp/logbook`, KEY] });
+  const app = folder(main, "packages", "app");
+  symlinkSync(join(main, "packages"), join(sb.root, "link"));
+  for (const [what, dir, env] of [
+    ["the SessionStart hook", app, { CLAUDE_PROJECT_DIR: app }],
+    ["an agent's shell", app, {}],
+    ["a folder further down", folder(app, "src", "ui"), {}],
+    ["through a link into it", join(sb.root, "link", "app"), { CLAUDE_PROJECT_DIR: join(sb.root, "link", "app") }],
+  ]) {
+    requests = [];
+    const r = await loadFrom(sb, dir, "core", env);
+    assert.equal(r.stdout, CORE, `${what}: ${r.stderr}`);
+    assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [["/api/harness/logbook/core", `Bearer ${KEY}`]], what);
+    assert.ok(r.stderr.includes(TOP) && !r.stderr.includes(KEY), what);
+  }
+  // An entry filed under the exact folder comes first.
+  fileEntries(sb, { [main]: [`${origin}/api/mcp/logbook`, KEY], [app]: [`${origin}/api/mcp/own`, "lgbk_own"] });
+  requests = [];
+  await loadFrom(sb, app, "core");
+  assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [["/api/harness/own/core", "Bearer lgbk_own"]]);
+});
+
+test("from a folder inside a linked worktree: the main checkout's entry, then the one under the worktree's own top", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, BUILD);
+  const { main, worktree } = repoWithWorktree(sb);
+  const app = folder(worktree, "packages", "app");
+  const [atMain, atTop] = [{ [main]: [`${origin}/api/mcp/main`, "lgbk_main"] }, { [realpathSync(worktree)]: [`${origin}/api/mcp/tree`, "lgbk_tree"] }];
+  for (const [entries, want] of [[atMain, "main lgbk_main"], [atTop, "tree lgbk_tree"], [{ ...atMain, ...atTop }, "main lgbk_main"]]) {
+    fileEntries(sb, entries);
+    requests = [];
+    const r = await loadFrom(sb, app, "build");
+    const [board, key] = want.split(" ");
+    assert.equal(r.stdout, BUILD, r.stderr);
+    assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [[`/api/harness/${board}/stages/build`, `Bearer ${key}`]], want);
+  }
+});
+
+test("a folder never borrows the entry of a repository around it, nor the home folder's", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE);
+  const { main, worktree } = repoWithWorktree(sb);
+  git(main, "commit", "-q", "--allow-empty", "-m", "second");
+  const part = repoWithWorktree(sb, "part", "part-wt").main;
+  git(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", part, "vendor/part");
+  const inner = folder(main, "inner");
+  git(inner, "init", "-q");
+  const odd = (name, make) => {
+    make(join(folder(main, name), ".git"));
+    return folder(main, name, "src");
+  };
+  // The home folder kept in git: every folder under it that is in no other repository.
+  git(sb.home, "init", "-q");
+  fileEntries(sb, { [main]: [`${origin}/api/mcp/logbook`, KEY], [realpathSync(sb.home)]: [`${origin}/api/mcp/logbook`, "lgbk_home"] });
+  const cases = [
+    ["a submodule", folder(main, "vendor", "part", "src")],
+    ["a repository inside it", folder(inner, "src")],
+    ["a .git file that is none", odd("odd-file", (at) => writeFileSync(at, "not a gitdir line\n"))],
+    ["a .git file that names a stranger's worktree", odd("odd-stranger", (at) => writeFileSync(at, readFileSync(join(worktree, ".git"))))],
+    ["a .git link to nowhere", odd("odd-link", (at) => symlinkSync(join(sb.root, "nowhere"), at))],
+    ["a .git folder with nothing in it", odd("odd-empty", (at) => mkdirSync(at))],
+    ["a folder of a home that is a repository", folder(sb.home, "notes", "deep")],
+    ["a folder in no repository", folder(sb.root, "loose", "deep")],
+  ];
+  for (const [what, dir] of cases)
+    for (const env of [{}, { CLAUDE_PROJECT_DIR: dir }]) {
+      const r = await loadFrom(sb, dir, "core", { LOGBOOK_BOARD: "logbook", ...env });
+      assert.equal(r.stdout, "", what);
+      assert.match(r.stderr, /nothing to load \(no-key\)/, what);
+    }
+  assert.deepEqual(requests, [], "no key went anywhere");
+  // The home folder itself is still a folder like any other.
+  await loadFrom(sb, sb.home, "core");
+  assert.deepEqual(requests.map((r) => r.auth), ["Bearer lgbk_home"]);
+});
+
+// The repository's top is asked for last of all: every setup above that finds a
+// key from a folder finds the same one with an entry at the top as well.
+describe("from a subfolder, whatever found a key without the entry at the top still finds that one", () => {
+  const atTop = () => entryFor(`${origin}/api/mcp/top`, "lgbk_top");
+  /** `working`, with the work in a subfolder, which has the case's own entry if it has one, and an entry at the top. */
+  const inSubfolder = (t, setup) => {
+    const { sb, main } = working(t, { ...setup, own: null });
+    const app = folder(main, "packages", "app");
+    const file = join(sb.config, ".claude.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    config.projects[main] = { mcpServers: { logbook: atTop() } };
+    if (setup.own) config.projects[app] = { mcpServers: { logbook: setup.own() } };
+    writeFileSync(file, JSON.stringify(config));
+    return { sb, main, app };
+  };
+
+  for (const [what, setup, before] of KEYS_KEPT) {
+    // Only where nothing at all was found is the top's used; and not past an entry of the folder's own that can't be.
+    const want = before ?? (setup.own ? null : "top lgbk_top");
+    test(`${what}${want === before ? "" : " before, the top's now"}`, async (t) => {
+      const { sb, app } = inSubfolder(t, setup);
+      handler = serve(200, BUILD);
+      const r = await loadFrom(sb, app, "build", { CLAUDE_CODE_SESSION_ID: STARTED, ...setup.env });
+      const [board, key] = want ? want.split(" ") : [];
+      assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), want ? [[`/api/harness/${board}/stages/build`, `Bearer ${key}`]] : [], r.stderr);
+      assert.equal(r.stdout, want ? BUILD : "");
+      assert.deepEqual(evilRequests, []);
+    });
+  }
+
+  test("a user-scope entry with no key, and no session to go by: the top's", async (t) => {
+    const { sb, app } = inSubfolder(t, { session: atTop, user: () => entryFor(`${origin}/api/mcp/user`) });
+    handler = serve(200, BUILD);
+    await loadFrom(sb, app, "build");
+    assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [["/api/harness/top/stages/build", "Bearer lgbk_top"]]);
+  });
+
+  test("LOGBOOK_API_KEY and no other entry: the hosted Logbook, not the top's server", async (t) => {
+    const { sb, app } = inSubfolder(t, { session: atTop });
+    const [stub, asked] = [join(sb.root, "stub.mjs"), join(sb.root, "asked.json")];
+    writeFileSync(stub, `import { writeFileSync } from "node:fs";\nglobalThis.fetch = async (url, o) => (writeFileSync(${JSON.stringify(asked)}, JSON.stringify([String(url), o.headers.Authorization])), new Response("# From the stub\\n"));\n`);
+    const r = await loadFrom(sb, app, "build", { LOGBOOK_API_KEY: "lgbk_env", LOGBOOK_BOARD: "theirs", NODE_OPTIONS: `--import=${pathToFileURL(stub)}` });
+    assert.equal(r.stdout, "# From the stub\n", r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(asked, "utf8")), ["https://www.logbk.dev/api/harness/theirs/stages/build", "Bearer lgbk_env"]);
+    assert.deepEqual(requests, []);
+  });
+
+  test("the `logbook` command line: its answer when signed in, the top's entry when not", async (t) => {
+    const { sb, app } = inSubfolder(t, { session: atTop, file: () => ({ board: "theirs", server: origin }) });
+    handler = serve(200, BUILD);
+    standIn(sb.bin, sb.cliLog, `cat <<'EOF'\n${JSON.stringify({ board: "theirs", markdown: BUILD, stale: false, fetched_at: "2026-12-23T09:00:00.000Z" })}\nEOF`);
+    assert.equal((await loadFrom(sb, app, "build")).stdout, BUILD);
+    assert.equal(readFileSync(sb.cliLog, "utf8"), `harness build --board theirs --json --server ${origin}\n`);
+    assert.deepEqual(requests, []);
+    standIn(sb.bin, sb.cliLog, "exit 2");
+    assert.equal((await loadFrom(sb, app, "build")).stdout, BUILD);
+    assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [["/api/harness/theirs/stages/build", "Bearer lgbk_top"]]);
+  });
+});
+
 test("a transcript that is not a regular file (a FIFO, a symlink) is never opened: prompt, and nothing sent", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
@@ -1053,6 +1208,37 @@ test("the card follows the core at every kind of start, and names what the sessi
     assert.ok(r.stdout.startsWith(CORE), source);
     assert.match(r.stdout, /claimed here:\*\* LOG-12\n/, source);
   }
+});
+
+test("a forked session gets the rules once and a card of its own, which replaces the first session's (LOG-715)", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, `${CORE}\n## Log before building\n\n*rule #9 · v1 · tier: judgement*\n\nNo code without a log.\n\nGate: log-first\n`);
+  await start(sb, starting("startup"), mcpEnv());
+  remember(SESSION, [{ kind: "claim", ref: "LOG-12", board: "logbook" }, { kind: "lifted" }], { home: sb.home });
+  // As Claude Code starts a fork: an id of its own, and nothing that names the session it came from.
+  const FORK = "99999999-2222-4333-8444-555555555555";
+  const fork = { ...starting("fork"), session_id: FORK, transcript_path: `/projects/-x/${FORK}.jsonl` };
+  const r = await start(sb, fork, mcpEnv());
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout.split(CORE).length - 1, 1, "the rules, once");
+  assert.equal(r.stdout.split("# This session\n").length - 1, 1, "one card");
+  assert.ok(r.stdout.includes(`**Session id:** \`${FORK}\``) && !r.stdout.includes(SESSION));
+  assert.match(r.stdout, /\*\*Forked session:\*\* this card replaces every earlier one/);
+  // The first session's claim, and its "no log needed", are not the fork's; its gate is on.
+  assert.match(r.stdout, /claimed here:\*\* none/);
+  assert.deepEqual([loadSession(FORK, sb.home).gates, loadSession(FORK, sb.home).lifted], [["log-first"], false]);
+  assert.deepEqual(loadSession(SESSION, sb.home).logs.map((l) => l.ref), ["LOG-12"]);
+  // A copy in the background, with another terminal's id and log in its environment: still its own.
+  const copied = { ...mcpEnv(), LOGBOOK_SESSION_ID: "fd-1", LOGBOOK_ITEM: "LOG-7", CLAUDE_JOB_DIR: "/jobs/1" };
+  const bg = (await start(sb, fork, copied)).stdout;
+  assert.ok(bg.includes(`\`${FORK}\``) && !bg.includes("fd-1") && !bg.includes("LOG-7"), bg);
+  // A branch in a terminal with an id of its own goes on under it, with the logs the terminal has, listed.
+  remember("fd-1", [{ kind: "claim", ref: "LOG-8", board: "logbook" }], { home: sb.home });
+  const branch = (await start(sb, fork, { ...mcpEnv(), LOGBOOK_SESSION_ID: "fd-1" })).stdout;
+  assert.match(branch, /\*\*Session id:\*\* `fd-1`/);
+  assert.match(branch, /claimed here:\*\* LOG-8\n/);
+  assert.match(branch, /\*\*Forked session:\*\*/);
 });
 
 test("a board with no harness, and one that can't be reached, still get the card", async (t) => {

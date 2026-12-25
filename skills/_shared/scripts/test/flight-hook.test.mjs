@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -148,6 +148,19 @@ test("at a prompt the waiting messages are put in front of the agent, marked as 
   assert.deepEqual([again.code, again.stdout, again.stderr], [0, "", ""]);
   const kept = readFileSync(sessionFile(ID, env.HOME), "utf8");
   assert.ok(kept.includes(W1) && !kept.includes("rebase") && !kept.includes("Sam"));
+});
+
+test("a session started in a folder of the repository gets its messages with the entry filed under the top (LOG-715)", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ messages: [msg(W1, "warning")] }) });
+  const env = place(t, null, CLAIMED);
+  const repo = realpathSync(join(env.HOME, "repo"));
+  writeFileSync(join(env.HOME, "config", ".claude.json"), JSON.stringify({ projects: { [repo]: { mcpServers: { logbook: { type: "http", url: lb.url, headers: { Authorization: `Bearer ${KEY}` } } } } } }));
+  const r = await run("deliver", prompt(), { ...env, CLAUDE_PROJECT_DIR: join(repo, "src") });
+  assert.ok(context(r)?.includes("Merged #212 into main"), r.stdout);
+  assert.deepEqual(reads(lb).map((s) => [s.path, s.session, s.auth]), [["/api/messages/acme/pending", ID, `Bearer ${KEY}`]]);
+  // A folder that is in no repository still has none.
+  assert.equal((await run("deliver", prompt(), { ...env, CLAUDE_PROJECT_DIR: join(env.HOME, "plain") })).stdout, "");
+  assert.equal(reads(lb).length, 1);
 });
 
 test("after a tool call at most every 30 seconds; a subagent is given nothing", async (t) => {

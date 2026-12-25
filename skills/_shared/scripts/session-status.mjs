@@ -1,9 +1,10 @@
 // Which of a session's logs are closed: one question to Logbook for each board,
 // with the person's own key, sent only to the person's own Logbook server, or,
-// with no key, through their `logbook` command line (the rules in
+// with no key, through their `logbook` command line; where that has no answer,
+// with the entry filed under the repository's top folder (the rules in
 // skills/harness/scripts/harness-io.mjs). It reads and changes nothing.
 
-import { askCli, cliFor, readMcpConfig } from "../../harness/scripts/harness-io.mjs";
+import { askCli, cliFor, readMcpConfig, topServer } from "../../harness/scripts/harness-io.mjs";
 import { resolveServer } from "../../harness/scripts/harness-rules.mjs";
 
 /** For one board's question. Nobody waits for it. */
@@ -34,6 +35,15 @@ export function closedIn(result) {
   return [];
 }
 
+/** pull_items' result through the command line, or null: not signed in, or not an answer. */
+async function askShell(cli, asked) {
+  try {
+    return JSON.parse(await askCli(cli, ["call", "pull_items", JSON.stringify(asked), "--json"], TIMEOUT_MS));
+  } catch {
+    return null;
+  }
+}
+
 /** pull_items' result with the key, or null. */
 async function askServer(server, asked) {
   const res = await fetch(new URL("/api/mcp", server.origin), {
@@ -55,15 +65,16 @@ async function askServer(server, asked) {
 export async function statuses(logs, dir) {
   const known = new Map();
   const mcp = readMcpConfig(dir);
-  const server = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
-  const cli = server.skip === "no-key" ? await cliFor(dir, mcp) : null;
-  if (server.skip && !cli) return known;
+  const found = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
+  const cli = found.skip === "no-key" ? await cliFor(dir, mcp) : null;
+  const server = found.skip ? topServer(mcp) : found;
+  if (!server && !cli) return known;
   await Promise.all(
     [...new Set(logs.map((l) => l.on).filter(Boolean))].map(async (board) => {
       const refs = [...new Set(logs.filter((l) => l.on === board).map((l) => l.ref))].slice(-REFS_MAX);
       const asked = { queries: refs, board, notes_limit: 1 };
       try {
-        const result = cli ? JSON.parse(await askCli(cli, ["call", "pull_items", JSON.stringify(asked), "--json"], TIMEOUT_MS)) : await askServer(server, asked);
+        const result = (cli && (await askShell(cli, asked))) || (server && (await askServer(server, asked)));
         for (const [ref, closed] of closedIn(result)) if (refs.includes(ref)) known.set(`${board}/${ref}`, closed);
       } catch {}
     }),

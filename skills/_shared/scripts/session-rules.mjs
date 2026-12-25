@@ -54,13 +54,23 @@ export function parseHookInput(text) {
 }
 
 /**
+ * Whether this session runs in Claude Code's background service: a `/fork`
+ * copy, a conversation moved there, `claude --bg`. Its environment is that of
+ * whichever terminal the service was first started from (seen with 2.1.358), so
+ * what says who a terminal is, or what it was started for, says nothing of it.
+ */
+const inBackground = (env) => Boolean(env.CLAUDE_JOB_DIR);
+
+/**
  * The session's own id, in the order run-session.md gives: LOGBOOK_SESSION_ID
- * (Flight Deck sets it, and it stays the same through /clear), else the id the
- * hook was given, which inside a subagent is its parent's. Null when neither
- * is one the Logbook tools would take.
+ * (Flight Deck sets it, and it stays the same through /clear and /branch), else
+ * the id the hook was given, which inside a subagent is its parent's. In the
+ * background only the hook's: the variable there may be another session's. Null
+ * when neither is one the Logbook tools would take.
  */
 export function sessionId({ env = {}, input = null }) {
-  for (const v of [env.LOGBOOK_SESSION_ID, input && input.session_id]) {
+  const terminal = input && inBackground(env) ? null : env.LOGBOOK_SESSION_ID;
+  for (const v of [terminal, input && input.session_id]) {
     if (typeof v !== "string") continue;
     const id = v.trim();
     // (the card shows it inside quotes, inside a code span)
@@ -71,9 +81,11 @@ export function sessionId({ env = {}, input = null }) {
 
 /**
  * The logs a terminal was started for (Flight Deck's start contract):
- * LOGBOOK_ITEM, or LOGBOOK_ITEMS with commas between. Not a claim.
+ * LOGBOOK_ITEM, or LOGBOOK_ITEMS with commas between. Not a claim. None in the
+ * background, where they are some terminal's (inBackground).
  */
 export function startedFor(env = {}) {
+  if (inBackground(env)) return [];
   const refs = [env.LOGBOOK_ITEM, ...String(env.LOGBOOK_ITEMS ?? "").split(",")].map((r) => String(r ?? "").trim()).filter(isRef);
   return [...new Set(refs)];
 }
@@ -648,17 +660,20 @@ function nameLogs(logs, board) {
  *   gated    this board holds changes back until there is a log
  *   lifted   the person said this session needs none
  *   cli      the board was reached through the `logbook` command line
+ *   forked   it is a copy of another session: that one's card, with its id and
+ *            its logs, is still in the conversation
  */
-export function startCard({ board, session = null, logs = [], started = [], gated = false, lifted = false, cli = false }) {
+export function startCard({ board, session = null, logs = [], started = [], gated = false, lifted = false, cli = false, forked = false }) {
   const waiting = started.filter((ref) => !logs.some((l) => l.ref === ref && (!l.board || l.board === board)));
   const open = logs.filter((l) => !l.closed);
   const lines = ["# This session", "", `- **Board:** \`${board}\``];
   lines.push(session ? `- **Session id:** \`${session}\`. Send it as \`session\` whenever you claim, read or report on a log, and write it nowhere else.` : "- **Session id:** none found. Leave `session` out; never make one up.");
+  if (forked) lines.push(`- **Forked session:** this card replaces every earlier one in this conversation. A log not listed below is the first session's: to work on it here, claim it again${session ? " with the id above" : ""}.`);
   if (cli) lines.push(`- **No Logbook tools in this session?** Call them from the shell: ${inShell(board)}. \`list_backlog\` with \`{"search":"…"}\` looks for a log, and \`create_item\` files one.`);
   lines.push(`- **Logs claimed here:** ${logs.length ? nameLogs(logs, board) : "none"}`);
   if (waiting.length) lines.push(`- **Started for:** ${nameLogs(waiting.map((ref) => ({ ref, board })), board)}`);
   if (gated && lifted) lines.push("- **Log first:** the person said this session needs no log, so nothing is held back.");
-  else if (gated) lines.push("- **Log first:** on this board, file edits in a git repository and commits are refused while the session has no open log.");
+  else if (gated) lines.push(`- **Log first:** on this board, file edits in a git repository and commits are refused while the session has no open log.${forked ? ' A "no log needed" from before the fork doesn\'t count here.' : ""}`);
   lines.push("");
   if (open.length) {
     lines.push(
@@ -670,8 +685,9 @@ export function startCard({ board, session = null, logs = [], started = [], gate
   } else if (gated && lifted) {
     lines.push("**Next:** carry on with what the person asked for.");
   } else {
+    const fresh = `${forked ? "to carry on with a log from before the fork, claim it again. For anything else, " : ""}this session has no log, and finding none on the board is not leave to start without one`;
     lines.push(
-      `**Next, before you change any code:** ${logs.length ? "every log above is closed, so new work needs its own" : "this session has no log, and finding none on the board is not leave to start without one"}. ` +
+      `**Next, before you change any code:** ${logs.length ? "every log above is closed, so new work needs its own" : fresh}. ` +
         "Search the board, closed logs too. When nothing covers the work, draft the log and show it to the person (`logbook:add`), and file it when they say yes. " +
         `Then claim it: ${howToClaim("LOG-…", board, session, cli)}. The claim opens the run and is what the person sees beside the session. ` +
         "Answering questions, reading and planning need no log.",

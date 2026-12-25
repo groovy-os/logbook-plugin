@@ -10,14 +10,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs" core';
 
-test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs the loader", () => {
+test("hooks/hooks.json: SessionStart runs the loader at every start Claude Code names: startup, resume, clear, compact and fork", () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
   assert.deepEqual(Object.keys(hooks.hooks), ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]);
   const groups = hooks.hooks.SessionStart;
   assert.equal(groups.length, 1);
 
   const matchers = groups[0].matcher.split("|").sort();
-  assert.deepEqual(matchers, ["clear", "compact", "resume", "startup"]);
+  assert.deepEqual(matchers, ["clear", "compact", "fork", "resume", "startup"]);
 
   assert.equal(groups[0].hooks.length, 1);
   const [hook] = groups[0].hooks;
@@ -29,6 +29,14 @@ test("hooks/hooks.json: SessionStart on startup, resume, clear and compact runs 
 
   const script = hook.command.match(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"/)[1];
   assert.ok(existsSync(join(ROOT, script)), `${script} exists`);
+});
+
+test("hooks/hooks.json: no other hook is chosen by how the session started, so a forked one has them all", () => {
+  const { hooks } = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
+  // These two take no matcher; the rest match a tool's name.
+  for (const event of ["UserPromptSubmit", "Stop"]) assert.ok(hooks[event].every((g) => g.matcher === undefined), event);
+  const starts = /\b(startup|resume|clear|compact)\b/;
+  for (const event of ["PreToolUse", "PostToolUse"]) assert.ok(hooks[event].every((g) => !starts.test(g.matcher)), event);
 });
 
 test("hooks/hooks.json: a claim is noticed on Logbook's claim tools and on the logbook command, never on anything else", () => {

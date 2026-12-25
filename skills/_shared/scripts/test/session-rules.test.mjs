@@ -87,6 +87,16 @@ test("the session's id: Flight Deck's, else the hook's, else none; never one the
   assert.equal(sessionId({}), null);
 });
 
+test("in a background session the terminal's id and logs are another's: the hook's own id, and no log it was started for", () => {
+  const env = { LOGBOOK_SESSION_ID: "fd-1", LOGBOOK_ITEM: "LOG-12", LOGBOOK_ITEMS: "LOG-13", CLAUDE_JOB_DIR: "/jobs/1" };
+  assert.equal(sessionId({ env, input: { session_id: ID } }), ID);
+  assert.equal(sessionId({ env, input: { session_id: "a`b" } }), null, "never the terminal's");
+  assert.deepEqual(startedFor(env), []);
+  // A process of ours, started with no input, is told the id it works for.
+  assert.equal(sessionId({ env: { ...env, LOGBOOK_SESSION_ID: ID } }), ID);
+  assert.equal(sessionId({ env: { ...env, CLAUDE_JOB_DIR: "" }, input: { session_id: ID } }), "fd-1");
+});
+
 test("a terminal started for a log, or for a batch", () => {
   assert.deepEqual(startedFor({ LOGBOOK_ITEM: "LOG-12" }), ["LOG-12"]);
   assert.deepEqual(startedFor({ LOGBOOK_ITEM: "LOG-12", LOGBOOK_ITEMS: "LOG-12, LOG-13,nonsense" }), ["LOG-12", "LOG-13"]);
@@ -286,6 +296,28 @@ test("the card on a board with the gate says so, and what the person said", () =
   assert.match(closed, /claimed here:\*\* LOG-12 \(closed\)/);
   assert.match(closed, /every log above is closed, so new work needs its own/);
   assert.ok(!startCard({ board: "acme", session: ID }).includes("Log first"));
+});
+
+test("a forked session's card: it replaces the earlier one, in one line, and says how to go on with a log from before", () => {
+  const card = startCard({ board: "acme", session: ID, forked: true, gated: true });
+  const line = card.split("\n").filter((l) => l.startsWith("- **Forked session:**"));
+  assert.equal(line.length, 1);
+  assert.match(line[0], /this card replaces every earlier one in this conversation/);
+  assert.match(line[0], /claim it again with the id above/);
+  assert.ok(card.indexOf(ID) < card.indexOf("**Forked session:**"), "the id is above");
+  assert.match(card, /claimed here:\*\* none/);
+  // The gate, and words the person said to the other session.
+  assert.match(card, /refused while the session has no open log\. A "no log needed" from before the fork doesn't count here\./);
+  assert.match(card, /\*\*Next, before you change any code:\*\* to carry on with a log from before the fork, claim it again\./);
+  assert.ok(card.includes(`claim: true, board: "acme", session: "${ID}"`));
+  // One whose id has logs (a terminal's, which goes on in the fork): they are listed, and it carries on.
+  const same = startCard({ board: "acme", session: "fd-1", forked: true, logs: [{ ref: "LOG-12", board: "acme" }] });
+  assert.match(same, /claimed here:\*\* LOG-12\n/);
+  assert.match(same, /A log not listed below/);
+  assert.match(same, /carry on with the logs above/);
+  // With no id there is none to claim with; and no other start says any of it.
+  assert.ok(!startCard({ board: "acme", forked: true }).includes("the id above"));
+  assert.ok(!/fork/i.test(startCard({ board: "acme", session: ID, gated: true })));
 });
 
 // ---------------------------------------------------------------------------

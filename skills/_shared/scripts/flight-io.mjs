@@ -11,14 +11,15 @@
 // could quote a header).
 
 import { execFile } from "node:child_process";
-import { BOARD_SH, readMcpConfig, run } from "../../harness/scripts/harness-io.mjs";
+import { BOARD_SH, readMcpConfig, run, topServer } from "../../harness/scripts/harness-io.mjs";
 import { MAX_REDIRECTS, boardFromMcpUrl, parseBoardSh, resolveBoard, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
 import { rpcResult } from "./session-status.mjs";
 
 /** The person's Logbook for `dir`: { key, origin, boardUrl }, or null. */
 export function serverFor(dir, env = process.env) {
-  const server = resolveServer({ envKey: env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
-  return server.skip ? null : server;
+  const mcp = readMcpConfig(dir);
+  const server = resolveServer({ envKey: env.LOGBOOK_API_KEY || "", mcp });
+  return server.skip ? topServer(mcp) : server;
 }
 
 /** The board a folder names (LOGBOOK_BOARD, its .logbook/logbook.json, the MCP URL), or null. */

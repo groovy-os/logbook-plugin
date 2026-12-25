@@ -31,7 +31,9 @@ The first that applies:
    one of its own. Use it as given.
 2. **`LOGBOOK_SESSION_ID`**, when the environment variable is set and not empty. Read it with
    `printenv LOGBOOK_SESSION_ID`. Flight Deck sets it for the agents it starts, and it stays
-   the same through `/clear` and a resumed session.
+   the same through `/clear` and a resumed session. Not in a background session
+   (`CLAUDE_JOB_DIR` is set too): there it is the id of whichever terminal Claude Code's
+   background service was started from. Go on to 3.
 3. **The Claude session id.** The skill that sent you here gives it, in its line "This
    session's Claude session id". Claude Code fills that line in when the skill loads. If the
    line still shows a placeholder (a dollar sign and a name in braces) or nothing at all, you
@@ -48,6 +50,11 @@ The first that applies:
    part-way (it would show as two participants). `logbook:dispatch` gives the line of 3,
    so an agent that came here through it uses 3, as `logbook:loop` does, and the two agree.
 5. **None.** Leave `session` out. Never make an id up.
+
+**A forked session is a session of its own.** Its conversation still holds the first
+session's card, and calls made with that session's id. Take your id again from the list
+above, or from the newest session card, which says it is a fork's. Claim a log from before
+the fork again before you report on it, and never send the first session's id.
 
 **An id longer than 200 characters is none.** The tools refuse it. Leave `session` out, and
 hand no builder an id made from it.
