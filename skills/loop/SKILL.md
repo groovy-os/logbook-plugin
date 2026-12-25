@@ -178,6 +178,8 @@ For each build unit (one item, or one fused cluster), run this loop. In sequenti
 
    → report_run: put the builder's own session id in its dispatch, and say there that you are on each log's run and build nothing ("Each builder gets a session id of its own").
 
+   **The files it expects to change.** Put the unit's footprint from Step 1.6 (the files checked against the tree) in the builder's dispatch, as the files the unit expects to change. When the claim tool's schema has `expects`, the builder names them on its claim without reading the log twice, and tells you of any `overlaps` its reply lists (`logbook:build`, "Expected files at the claim"). Pass those lines on to the person in your next message; they are information, and the build carries on. When the schema has no `expects`, the footprint is still a fair start for the builder, and nobody mentions overlaps.
+
 2. **Review (fresh eyes).** Dispatch a **separate subagent** with the `logbook:review` skill.
 
    **How fresh eyes is guaranteed, concretely** — this is a dispatch property, not a promise:
