@@ -298,8 +298,10 @@ retired as easily as added. `/logbook:harness` starts one:
   and nothing in the repo changes.
 - `/logbook:harness export` writes a **snapshot** of the board's harness into the repo as
   one pull request (branch `harness/export-<date>`, in its own worktree), so the harness
-  is never locked in: the core replaces CLAUDE.md and AGENTS.md, stages and guiding docs go
-  under `.logbook/harness/`, and skills under `.claude/skills/<name>/SKILL.md`. Every file
+  is never locked in: the core replaces CLAUDE.md and AGENTS.md (a `.claude/CLAUDE.md` is
+  retired with them: replaced with a pointer to CLAUDE.md that holds no copy of the core),
+  stages and guiding docs go under `.logbook/harness/`, and
+  skills under `.claude/skills/<name>/SKILL.md`. Every file
   opens with a notice that it is a snapshot and will not update itself. It only reads the
   board (GETs, with the same key and server rules as the session loader), flags a core
   over 8,000 characters, and writes nothing for a board with no harness
@@ -312,8 +314,20 @@ script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`
 (`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
 on resume, after `/clear` and after compaction, so the board's always-on core (at most
 8,000 characters) is in context from the first message. A short card about the session
-itself follows it (**What a session is told about itself**, below). Each stage loads when
-its work starts:
+itself follows it (**What a session is told about itself**, below).
+
+After an export the repo's CLAUDE.md holds a copy of that core, and the hook does not print
+it twice. It still fetches the core, keeps its gates and prints the card, and it compares
+the exported copy with the live one (or with the cached one when Logbook can't be reached).
+The same text: one line says the core is in the file, with the date it was exported. Not
+the same, because the harness changed since or the file was edited: one line says so and the
+live core follows. It leaves the text out only when everything it can check says the session
+reads that very text from the repo; any doubt it can see prints it: a session that has moved
+into another worktree, a setting or a deny rule that may keep CLAUDE.md from loading, a run
+by hand. What counts, the cases that still print it twice, and the few a hook can't see are
+in `skills/harness/SKILL.md`.
+
+Each stage loads when its work starts:
 
 | Stage | Loaded by |
 |---|---|

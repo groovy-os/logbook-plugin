@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mainCheckout, sessionFolder } from "../harness-io.mjs";
 import { projectDirName } from "../harness-rules.mjs";
+import { planExport } from "../harness-export-rules.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadSession, remember } from "../../../_shared/scripts/session-store.mjs";
 
@@ -1246,4 +1247,441 @@ test("a `logbook` the project carries is never the one that runs", async (t) => 
   assert.ok(!existsSync(planted));
   assert.equal((await start(sb, starting("startup"), { ...env, PATH: `${inside}:${linked}:/usr/bin:/bin` })).stdout, "");
   assert.ok(!existsSync(planted));
+});
+
+// ---------------------------------------------------------------------------
+// The core, and the copy of it an export left in the repo
+
+// The core with a rule that asks for the gates, and what `/logbook:harness
+// export` really writes for it: CLAUDE.md / AGENTS.md (the notice, the core,
+// where the rest is), and the pointer that replaces a retired .claude/CLAUDE.md
+// (the notice, no core).
+const LOG_FIRST = "\n## Log before building\n\n*rule #9 · v1 · tier: judgement*\n\nNo code without a log.\n\nGate: log-first, closing-check\n";
+const GATED = CORE + LOG_FIRST;
+const exportOf = (board, core = GATED, retire = []) => planExport({ board, date: "2026-12-06", core: { markdown: core, headers: {} }, stages: {}, retire });
+const exportedFor = (board, core) => exportOf(board, core).files.find((f) => f.path === "CLAUDE.md").text;
+const EXPORTED = exportedFor("logbook");
+const POINTER = exportOf("logbook", GATED, [".claude/CLAUDE.md"]).files.find((f) => f.path === ".claude/CLAUDE.md").text;
+const NOTICE_LINE = EXPORTED.split("\n")[0];
+// The three lines that mark an export, around a text that is nobody's core.
+const MARKED = `${NOTICE_LINE}\n\n# Harness core: Logbook\n\n- Be nice.\n\n---\n\n# The rest of this harness\n`;
+const IMPORT = "# Ours\n\n@AGENTS.md\n";
+
+const SAME = (name, as = "Logbook has it now") =>
+  `> **Harness core not loaded twice.** This repo's ${name}, exported on 2026-12-06, holds the \`logbook\` board's core exactly as ${as}; follow it there. Each stage's rules still load from Logbook.\n`;
+const DIFFERS = (name, which = "live") =>
+  `> **Exported copy differs.** The core in this repo's ${name}, exported on 2026-12-06, is not the same as the ${which} one below; follow the one below.\n`;
+
+/**
+ * Lay out a sandbox. Paths are relative to the project folder ("../x" is
+ * outside it). A value is the file's text, or { link }, { dir }, { fifo },
+ * or { text, mode } for a file with those permissions.
+ */
+function layOut(sb, files) {
+  for (const [p, v] of Object.entries(files)) {
+    const path = join(sb.project, p);
+    mkdirSync(dirname(path), { recursive: true });
+    if (typeof v === "string") writeFileSync(path, v);
+    else if (v.link) symlinkSync(v.link, path);
+    else if (v.dir) mkdirSync(path);
+    else if (v.fifo) execFileSync("mkfifo", [path]);
+    else {
+      writeFileSync(path, v.text);
+      chmodSync(path, v.mode);
+    }
+  }
+}
+
+const fence = (open, close = open) => `# Ours\n\n${open}\n@AGENTS.md\n${close}\n`;
+const excludes = (v) => JSON.stringify({ claudeMdExcludes: v });
+const denies = (...deny) => JSON.stringify({ permissions: { deny } });
+
+// What a session needs in each layout. "same": one line in place of the core.
+// "differs": one line, then the core. "load": the core, and not a word more.
+const LAYOUTS = [
+  ["CLAUDE.md is the export", { "CLAUDE.md": EXPORTED }, "same:CLAUDE.md"],
+  ["both files are the export", { "CLAUDE.md": EXPORTED, "AGENTS.md": EXPORTED }, "same:CLAUDE.md"],
+  ["CLAUDE.md links to the exported AGENTS.md", { "AGENTS.md": EXPORTED, "CLAUDE.md": { link: "AGENTS.md" } }, "same:CLAUDE.md"],
+  ["a real @AGENTS.md import, AGENTS.md exported", { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
+  ["a real @./AGENTS.md import, AGENTS.md exported", { "CLAUDE.md": "# Ours\n\n@./AGENTS.md\n", "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
+  ["the export with Windows line endings", { "CLAUDE.md": EXPORTED.replace(/\n/g, "\r\n") }, "same:CLAUDE.md"],
+  ["the export with blanks at its lines' ends", { "CLAUDE.md": EXPORTED.replace(/\n/g, " \n") }, "same:CLAUDE.md"],
+  ["the import right under a heading", { "CLAUDE.md": "# Ours\n@AGENTS.md\n", "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
+  ["the export with the team's own notes under it", { "CLAUDE.md": `${EXPORTED}\n# Ours\n\n- Be careful.\n` }, "same:CLAUDE.md"],
+  ["the export, and settings that say nothing of agent files", { "CLAUDE.md": EXPORTED, ".claude/settings.json": '{"model":"x","claudeMdExcludes":[]}' }, "same:CLAUDE.md"],
+
+  ["an older export", { "CLAUDE.md": exportedFor("logbook", CORE) }, "differs:CLAUDE.md"],
+  ["an older export through the import", { "CLAUDE.md": IMPORT, "AGENTS.md": exportedFor("logbook", CORE) }, "differs:AGENTS.md"],
+  ["an export with one rule changed", { "CLAUDE.md": EXPORTED.replace("No code without a log.", "Code as you like.") }, "differs:CLAUDE.md"],
+  ["an export with one rule changed, through the import", { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED.replace("No code without a log.", "Code as you like.") }, "differs:AGENTS.md"],
+  ["an export with one rule taken out", { "CLAUDE.md": EXPORTED.replace(LOG_FIRST, "") }, "differs:CLAUDE.md"],
+  ["an export with its Gate line taken out", { "CLAUDE.md": EXPORTED.replace("Gate: log-first, closing-check\n", "") }, "differs:CLAUDE.md"],
+  ["an export with a line added to its core", { "CLAUDE.md": EXPORTED.replace("Flight Deck writes it.\n", "Flight Deck writes it.\n\nNot on Fridays.\n") }, "differs:CLAUDE.md"],
+  ["an export with a comment opened on its first line", { "CLAUDE.md": `${EXPORTED.replace(NOTICE_LINE, `${NOTICE_LINE} <!--`)}\n-->\n` }, "differs:CLAUDE.md"],
+  ["the marker lines around another text", { "CLAUDE.md": MARKED }, "differs:CLAUDE.md"],
+  ["the marker lines around another text, through the import", { "CLAUDE.md": IMPORT, "AGENTS.md": MARKED }, "differs:AGENTS.md"],
+
+  ["an exported AGENTS.md beside a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n", "AGENTS.md": EXPORTED }, "load"],
+  ["an exported AGENTS.md and no CLAUDE.md", { "AGENTS.md": EXPORTED }, "load"],
+  ["CLAUDE.md links to an export outside the project", { "../outside/CLAUDE.md": EXPORTED, "CLAUDE.md": { link: "../outside/CLAUDE.md" } }, "load"],
+  ["the import reaches an export outside the project", { "../outside/AGENTS.md": EXPORTED, "CLAUDE.md": IMPORT, "AGENTS.md": { link: "../outside/AGENTS.md" } }, "load"],
+  ["project settings that leave agent files out", { "CLAUDE.md": EXPORTED, ".claude/settings.json": excludes(["**/CLAUDE.md"]) }, "load"],
+  ["local settings that leave agent files out", { "CLAUDE.md": EXPORTED, ".claude/settings.local.json": excludes(["/x/**"]) }, "load"],
+  ["the person's own settings that leave agent files out", { "CLAUDE.md": EXPORTED, "../claude-config/settings.json": '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}' }, "load"],
+  ["a rule against reading CLAUDE.md", { "CLAUDE.md": EXPORTED, ".claude/settings.json": denies("Read(./CLAUDE.md)") }, "load"],
+  ["the person's own rule against reading any Markdown file", { "CLAUDE.md": EXPORTED, "../claude-config/settings.json": denies("Read(**/*.md)") }, "load"],
+  ["a rule against reading the AGENTS.md it imports", { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED, ".claude/settings.local.json": denies("Read(AGENTS.md)") }, "load"],
+  ["rules against reading other files", { "CLAUDE.md": EXPORTED, ".claude/settings.json": denies("Read(./.env)", "Read(secrets/**)") }, "same:CLAUDE.md"],
+  ["settings that can't be read as JSON", { "CLAUDE.md": EXPORTED, ".claude/settings.json": "{ // ours\n" }, "load"],
+  ["agent files turned off in the environment", { "CLAUDE.md": EXPORTED }, "load", { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }],
+  ["CLAUDE.md is a link out of the project that comes back into it", { "AGENTS.md": EXPORTED, "../outside/back.md": { link: "../project/AGENTS.md" }, "CLAUDE.md": { link: "../outside/back.md" } }, "load"],
+  ["settings that turn agent files off in the environment", { "CLAUDE.md": EXPORTED, ".claude/settings.json": '{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}' }, "load"],
+  ["an export in a file over the size that is read", { "CLAUDE.md": `${EXPORTED}\n${" ".repeat(4 * 1024 * 1024)}` }, "load"],
+  ["the import in a file over the size that is read", { "CLAUDE.md": `${IMPORT}\n${" ".repeat(4 * 1024 * 1024)}`, "AGENTS.md": EXPORTED }, "load"],
+  ["the import of a file over the size that is read", { "CLAUDE.md": IMPORT, "AGENTS.md": `${EXPORTED}\n${" ".repeat(4 * 1024 * 1024)}` }, "load"],
+  ["the import inside an HTML block", { "CLAUDE.md": fence("<details>", "</details>"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a code span over three lines", { "CLAUDE.md": fence("`one", "two`"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import in a CLAUDE.md that links to another folder's file", { "docs/ours.md": IMPORT, "CLAUDE.md": { link: "docs/ours.md" }, "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a ``` fence", { "CLAUDE.md": fence("```"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a ~~~ fence", { "CLAUDE.md": fence("~~~"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a single-line HTML comment", { "CLAUDE.md": "# Ours\n\n<!-- @AGENTS.md -->\n", "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a multi-line HTML comment", { "CLAUDE.md": fence("<!--", "-->"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import in inline code", { "CLAUDE.md": "# Ours\n\n`@AGENTS.md`\n", "AGENTS.md": EXPORTED }, "load"],
+  ["the import mid-sentence", { "CLAUDE.md": "# Ours\n\nSee @AGENTS.md for more.\n", "AGENTS.md": EXPORTED }, "load"],
+  ["an import of docs/AGENTS.md", { "CLAUDE.md": "@docs/AGENTS.md\n", "docs/AGENTS.md": EXPORTED, "AGENTS.md": EXPORTED }, "load"],
+  ["the import past 64 KB", { "CLAUDE.md": `# Ours\n\n${"- a long rule, kept by hand.\n".repeat(3_000)}\n@AGENTS.md\n`, "AGENTS.md": EXPORTED }, "load"],
+  ["another board's export", { "CLAUDE.md": exportedFor("pantry") }, "load"],
+  ["another board's export through the import", { "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exportedFor("pantry") }, "load"],
+  ["a notice with no readable board", { "CLAUDE.md": EXPORTED.replace("Exported from the `logbook` board's", "Exported from a board's") }, "load"],
+  ["the notice at line 20", { "CLAUDE.md": `${"- a rule\n".repeat(19)}${EXPORTED}` }, "load"],
+  ["the notice pasted under a hand-written heading", { "CLAUDE.md": `# Our rules\n\n${EXPORTED}` }, "load"],
+  ["the notice over hand-written rules", { "CLAUDE.md": `${NOTICE_LINE}\n\n# Our rules\n\n- Be careful.\n` }, "load"],
+  ["a pointer as CLAUDE.md", { "CLAUDE.md": POINTER }, "load"],
+  ["CLAUDE.md links to a pointer in .claude/", { ".claude/CLAUDE.md": POINTER, "CLAUDE.md": { link: ".claude/CLAUDE.md" }, "AGENTS.md": EXPORTED }, "load"],
+  ["the import reaches AGENTS.md, a link to a pointer", { "CLAUDE.md": "@AGENTS.md\n", ".claude/CLAUDE.md": POINTER, "AGENTS.md": { link: ".claude/CLAUDE.md" } }, "load"],
+  ["a .claude/CLAUDE.md pointer beside a hand-written CLAUDE.md", { "CLAUDE.md": "# Ours\n", ".claude/CLAUDE.md": POINTER }, "load"],
+  ["CLAUDE.md only in the parent folder", { "../CLAUDE.md": EXPORTED }, "load"],
+  ["a folder named CLAUDE.md", { "CLAUDE.md": { dir: true } }, "load"],
+  ["a broken link named CLAUDE.md", { "CLAUDE.md": { link: "nowhere.md" } }, "load"],
+  ["a link loop", { "CLAUDE.md": { link: "AGENTS.md" }, "AGENTS.md": { link: "CLAUDE.md" } }, "load"],
+  ["an unreadable exported CLAUDE.md", { "CLAUDE.md": { text: EXPORTED, mode: 0o000 } }, "load"],
+  ["a FIFO named CLAUDE.md", { "CLAUDE.md": { fifo: true } }, "load"],
+  ["a FIFO named AGENTS.md behind the import", { "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": { fifo: true } }, "load"],
+  ["a FIFO named .claude/settings.json", { "CLAUDE.md": "# Ours\n", ".claude/settings.json": { fifo: true } }, "load"],
+  ["a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n\n- Be careful.\n" }, "load"],
+];
+
+/** Where Claude Code keeps the transcript of a session that is in `folder` now. */
+const transcriptIn = (sb, folder) => join(sb.config, "projects", projectDirName(realpathSync(folder)), `${SESSION}.jsonl`);
+
+/** A session's start in a sandbox: what it printed, and the gates it left behind. `input` says what else than a start in the project folder the hook was told. */
+async function startIn(sb, env, input = {}) {
+  const t0 = Date.now();
+  const r = await start(sb, { ...starting("startup"), cwd: sb.project, transcript_path: transcriptIn(sb, sb.project), ...input }, env);
+  assert.equal(r.code, 0);
+  assert.ok(Date.now() - t0 < 6_000, "the session was held up");
+  return { text: r.stdout, gates: loadSession(SESSION, sb.home).gates };
+}
+
+/** What a start prints when the core is `core` and there is no copy, split at the card. */
+function split(text) {
+  const at = text.indexOf("# This session\n");
+  assert.ok(at > 0, text);
+  return { before: text.slice(0, at), card: text.slice(at) };
+}
+
+/** `got` against `plain`, the same start with no copy: the same gates and card always, and the core as `want` says. */
+function compare(got, plain, want, { as, which } = {}) {
+  assert.deepEqual(plain.gates, ["log-first", "closing-check"]);
+  assert.deepEqual(got.gates, plain.gates, "the gates");
+  const [is, name] = want.split(":");
+  const { before, card } = split(plain.text);
+  assert.match(card, /\*\*Log first:\*\*/);
+  assert.equal(got.text, { same: () => `${SAME(name, as)}\n${card}`, differs: () => `${DIFFERS(name, which)}\n${before}${card}`, load: () => plain.text }[is]());
+}
+
+describe("the core and the copy an export left in the repo", () => {
+  let plain;
+  const bare = async () => {
+    const sb = sandbox();
+    try {
+      return await startIn(sb, mcpEnv());
+    } finally {
+      sb.cleanup();
+    }
+  };
+
+  for (const [name, files, want, env] of LAYOUTS) {
+    test(`${name}: ${want}`, async (t) => {
+      const sb = sandbox();
+      t.after(sb.cleanup);
+      handler = serve(200, GATED, { ETag: '"c1"' });
+      plain ??= await bare();
+      assert.ok(plain.text.startsWith(`${GATED}\n# This session\n`));
+      layOut(sb, files);
+      requests = [];
+      compare(await startIn(sb, { ...mcpEnv(), ...env }), plain, want);
+      // Fetched and cached like any core, whatever the repo holds.
+      assert.deepEqual(requests.map((r) => r.url), ["/api/harness/logbook/core"]);
+      assert.equal(JSON.parse(readFileSync(sb.cacheFile(), "utf8")).markdown, GATED);
+    });
+  }
+
+  test("with no key, or no board, an exported CLAUDE.md changes nothing: not a word, no request", async (t) => {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    layOut(sb, { "CLAUDE.md": EXPORTED });
+    requests = [];
+    assert.equal((await start(sb, starting("startup"), {})).stdout, "");
+    assert.equal((await start(sb, starting("startup"), { MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY })).stdout, "");
+    assert.deepEqual(requests, []);
+  });
+
+  // A refusal, then an answer of 304: the cached copy stands in for the live core, then is confirmed as it.
+  for (const [name, files, want] of [
+    ["the export", { "CLAUDE.md": EXPORTED }, "same:CLAUDE.md"],
+    ["the export through the import", { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
+    ["an older export", { "CLAUDE.md": exportedFor("logbook", CORE) }, "differs:CLAUDE.md"],
+    ["the marker lines around another text", { "CLAUDE.md": MARKED }, "differs:CLAUDE.md"],
+  ]) {
+    test(`a cached core against ${name}: ${want}`, async (t) => {
+      const [sb, other] = [sandbox(), sandbox()];
+      t.after(sb.cleanup);
+      t.after(other.cleanup);
+      layOut(sb, files);
+      handler = serve(200, GATED, { ETag: '"c1"' });
+      for (const s of [sb, other]) await startIn(s, mcpEnv());
+      // One date for both caches, so the two starts can be compared word for word.
+      for (const s of [sb, other]) writeFileSync(s.cacheFile(), JSON.stringify({ ...JSON.parse(readFileSync(s.cacheFile(), "utf8")), fetched_at: "2026-12-08T09:00:00.000Z" }));
+      handler = serve(401);
+      const [got, plain] = [await startIn(sb, mcpEnv()), await startIn(other, mcpEnv())];
+      const reason = plain.text.match(/\(stale\)\.\*\* (.+), so these rules may be out of date\.\n/)[1];
+      compare(got, plain, want, { as: `the cached copy from 2026-12-08 09:00 UTC has it (stale: ${reason}, so these rules may be out of date)`, which: "cached" });
+      handler = serve(304);
+      const [now, bareNow] = [await startIn(sb, mcpEnv()), await startIn(other, mcpEnv())];
+      compare(now, bareNow, want);
+    });
+  }
+
+  test("nothing served and nothing cached: the file is not taken for the core, whatever it holds", async (t) => {
+    for (const files of [{ "CLAUDE.md": EXPORTED }, { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }, { "CLAUDE.md": MARKED }]) {
+      const sb = sandbox();
+      t.after(sb.cleanup);
+      layOut(sb, files);
+      handler = serve(503);
+      const { text, gates } = await startIn(sb, mcpEnv());
+      assert.match(text, /^> \*\*Harness unavailable\.\*\*[^\n]+\n\n# This session\n/);
+      assert.deepEqual(gates, [], "no gate is read from the file");
+    }
+  });
+
+  test("a board whose core is empty now: the card alone, as with no copy", async (t) => {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    layOut(sb, { "CLAUDE.md": EXPORTED });
+    handler = serve(200, EMPTY_CORE);
+    const { text, gates } = await startIn(sb, mcpEnv());
+    assert.ok(text.startsWith("# This session\n"), text);
+    assert.deepEqual(gates, []);
+  });
+
+  test("through the command line: the same three answers, with the gates and the card", async (t) => {
+    const env = { LOGBOOK_BOARD: "logbook" };
+    for (const [files, want] of [
+      [{ "CLAUDE.md": EXPORTED }, "same:CLAUDE.md"],
+      [{ "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
+      [{ "CLAUDE.md": exportedFor("logbook", CORE) }, "differs:CLAUDE.md"],
+      [{ "CLAUDE.md": MARKED }, "differs:CLAUDE.md"],
+      [{ "CLAUDE.md": "# Ours\n", "AGENTS.md": EXPORTED }, "load"],
+    ])
+      for (const stale of [false, true]) {
+        const [sb, other] = [sandbox(), sandbox()];
+        t.after(sb.cleanup);
+        t.after(other.cleanup);
+        for (const s of [sb, other]) signedIn(s, answer({ markdown: GATED, stale }));
+        layOut(sb, files);
+        const [got, plain] = [await startIn(sb, env), await startIn(other, env)];
+        assert.match(plain.text, /logbook call pull_item/);
+        compare(got, plain, want, stale ? { as: "the cached copy from 2026-12-23 09:00 UTC has it (stale: Logbook could not be reached, so these rules may be out of date)", which: "cached" } : {});
+      }
+  });
+
+  // Which folder's CLAUDE.md the session reads: the hook's `cwd` and `transcript_path` say, and CLAUDE_PROJECT_DIR stays where it started.
+  const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { stdio: ["ignore", "pipe", "ignore"] });
+  /** The sandbox's project as a repo whose main checkout holds the current export, and a worktree of it at `at`. */
+  const withWorktree = (sb, at, files = {}) => {
+    git(sb.project, "init", "-q", "-b", "main");
+    git(sb.project, "commit", "-q", "--allow-empty", "-m", "before the export");
+    git(sb.project, "worktree", "add", "-q", "--detach", at);
+    layOut(sb, { "CLAUDE.md": EXPORTED, ...files });
+    return at;
+  };
+  const both = async (t, prepare, env = mcpEnv()) => {
+    const [sb, other] = [sandbox(), sandbox()];
+    t.after(sb.cleanup);
+    t.after(other.cleanup);
+    handler = serve(200, GATED, { ETag: '"c1"' });
+    // `project`: the folder the session is started in, when that isn't the sandbox's own.
+    const { input, project = sb.project } = prepare(sb) ?? {};
+    const box = { ...sb, project };
+    return { sb, got: await startIn(box, env, input), plain: await startIn(other, env), again: (more) => startIn(box, env, more) };
+  };
+
+  for (const where of ["inside the project, under .claude/worktrees", "beside the project"])
+    test(`a session that went into a worktree ${where}, cut before the export: the core; back in the project: one line`, async (t) => {
+      let at;
+      const { sb, got, plain, again } = await both(t, (box) => {
+        at = withWorktree(box, where.startsWith("inside") ? join(box.project, ".claude", "worktrees", "a") : join(box.root, "a"));
+        return { input: { source: "compact", cwd: at, transcript_path: transcriptIn(box, at) } };
+      });
+      compare(got, plain, "load");
+      // Its shell went back with a `cd`, and the session didn't: it still reads the worktree's CLAUDE.md. And the other way round.
+      compare(await again({ source: "compact", transcript_path: transcriptIn(sb, at) }), plain, "load");
+      compare(await again({ source: "compact", cwd: at }), plain, "load");
+      compare(await again({ source: "compact" }), plain, "same:CLAUDE.md");
+      mkdirSync(join(sb.project, "src"));
+      compare(await again({ source: "compact", cwd: join(sb.project, "src") }), plain, "same:CLAUDE.md");
+    });
+
+  test("a session in another repo inside the project, above it, or in a worktree git doesn't know: the core", async (t) => {
+    for (const at of ["vendor/theirs", ".claude/worktrees/by-a-hook", ".."]) {
+      const { got, plain } = await both(t, (sb) => {
+        layOut(sb, { "CLAUDE.md": EXPORTED });
+        const cwd = join(sb.project, at);
+        mkdirSync(cwd, { recursive: true });
+        if (at.startsWith("vendor")) git(cwd, "init", "-q");
+        return { input: { cwd } };
+      });
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a hook's input with no folder in it, or one that isn't there: the core", async (t) => {
+    for (const cwd of [undefined, null, 7, "", "project", "/no/such/folder"]) {
+      const { got, plain } = await both(t, (sb) => (layOut(sb, { "CLAUDE.md": EXPORTED }), { input: { cwd } }));
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a hook's input with no transcript, or one that isn't where this folder's are kept: the core", async (t) => {
+    const { sb, got, plain, again } = await both(t, (box) => (layOut(box, { "CLAUDE.md": EXPORTED }), {}));
+    compare(got, plain, "same:CLAUDE.md");
+    const own = transcriptIn(sb, sb.project);
+    for (const transcript_path of [undefined, null, 7, "", "projects", own.slice(1), dirname(own), `${own}.txt`, join(sb.config, "elsewhere", `${SESSION}.jsonl`)])
+      compare(await again({ transcript_path }), plain, "load");
+  });
+
+  test("the transcripts' folder is named by hand: its name doesn't say where the session is, so the core", async (t) => {
+    const env = { ...mcpEnv(), CLAUDE_CODE_PROJECT_DIR_NAME: "work" };
+    const { got, plain } = await both(t, (sb) => (layOut(sb, { "CLAUDE.md": EXPORTED }), { input: { transcript_path: join(sb.config, "projects", "work", `${SESSION}.jsonl`) } }), env);
+    compare(got, plain, "load");
+  });
+
+  test("an ordinary start in a folder with dots, spaces or an accent, a long one, or through a link: one line", async (t) => {
+    const deep = join(...Array.from({ length: 5 }, (_, i) => `${"long-folder-name-".repeat(3)}${i}`));
+    for (const name of [".config/app.v2.1", "my app (two)", "my_app", "caf\u00e9", "cafe\u0301-2", deep]) {
+      const { got, plain } = await both(t, (sb) => {
+        const project = join(sb.root, name);
+        mkdirSync(project, { recursive: true });
+        writeFileSync(join(project, "CLAUDE.md"), EXPORTED);
+        return { project };
+      });
+      compare(got, plain, "same:CLAUDE.md");
+    }
+    // Claude Code names the folder a link leads to, and `cwd` may be either.
+    for (const real of [false, true]) {
+      const { got, plain } = await both(t, (sb) => {
+        layOut(sb, { "CLAUDE.md": EXPORTED });
+        const project = join(sb.root, "link");
+        symlinkSync(sb.project, project);
+        return { project, input: real ? { cwd: realpathSync(project) } : {} };
+      });
+      compare(got, plain, "same:CLAUDE.md");
+    }
+  });
+
+  test("a linked CLAUDE.md, or an import, while the session is in a folder below: the core", async (t) => {
+    for (const files of [{ "AGENTS.md": EXPORTED, "CLAUDE.md": { link: "AGENTS.md" } }, { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }]) {
+      const { got, plain } = await both(t, (sb) => (layOut(sb, { ...files, "src/a.js": "" }), { input: { cwd: join(sb.project, "src") } }));
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a session started in a worktree that holds the export: one line, unless the main checkout's local settings may leave it out", async (t) => {
+    for (const [files, want] of [
+      [{ ".claude/settings.local.json": '{"model":"x"}' }, "same:CLAUDE.md"],
+      [{ ".claude/settings.local.json": excludes(["**/CLAUDE.md"]) }, "load"],
+    ]) {
+      const { got, plain } = await both(t, (sb) => {
+        const at = withWorktree(sb, join(sb.root, "a"), files);
+        writeFileSync(join(at, "CLAUDE.md"), EXPORTED);
+        return { project: at };
+      });
+      compare(got, plain, want);
+    }
+  });
+
+  test("a session started in a folder of a checkout: the local settings at the checkout's top count too", async (t) => {
+    for (const [value, want] of [[[], "same:CLAUDE.md"], [["**/CLAUDE.md"], "load"]]) {
+      const { got, plain } = await both(t, (sb) => {
+        git(sb.project, "init", "-q");
+        layOut(sb, { "app/CLAUDE.md": EXPORTED, ".claude/settings.local.json": excludes(value) });
+        const at = join(sb.project, "app");
+        return { project: at };
+      });
+      compare(got, plain, want);
+    }
+  });
+
+  test("a linked checkout whose main one can't be found: where its local settings are isn't known, so the core", async (t) => {
+    const { got, plain } = await both(t, (sb) => layOut(sb, { "CLAUDE.md": EXPORTED, ".git": "gitdir: /no/such/repo/.git/worktrees/a\n" }));
+    compare(got, plain, "load");
+  });
+
+  test("a project in a session's scratchpad, or under .artifact-work: the core", async (t) => {
+    for (const name of ["scratchpad", ".artifact-work"]) {
+      const { got, plain } = await both(t, (sb) => {
+        const at = join(sb.root, name, "repo");
+        mkdirSync(at, { recursive: true });
+        writeFileSync(join(at, "CLAUDE.md"), EXPORTED);
+        return { project: at };
+      });
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a core with an HTML comment in it: Claude Code drops one from a CLAUDE.md, so the core", async (t) => {
+    const noted = GATED.replace("Flight Deck writes it.\n", "Flight Deck writes it.\n\n<!-- And nobody else. -->\n");
+    const { sb } = await both(t, () => {});
+    layOut(sb, { "CLAUDE.md": exportedFor("logbook", noted) });
+    handler = serve(200, noted);
+    const { text, gates } = await startIn(sb, mcpEnv());
+    assert.ok(text.startsWith(`${noted}\n# This session\n`), text);
+    assert.deepEqual(gates, ["log-first", "closing-check"]);
+  });
+
+  test("run by hand it is the core, whatever folder that is in, and a stage still loads from Logbook", async (t) => {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    layOut(sb, { "CLAUDE.md": EXPORTED });
+    handler = serve(200, GATED);
+    assert.equal((await load(sb, "core", mcpEnv())).stdout, GATED);
+    // Another event's input is no start either.
+    assert.equal((await start(sb, { ...starting("startup"), cwd: sb.project, transcript_path: transcriptIn(sb, sb.project), hook_event_name: "PreToolUse" }, mcpEnv())).stdout, GATED);
+    requests = [];
+    handler = serve(200, BUILD, { ETag: '"b1"' });
+    assert.equal((await load(sb, "build", mcpEnv())).stdout, BUILD);
+    assert.equal(requests[0].url, "/api/harness/logbook/stages/build");
+  });
+
+  test("a core at its budget, an older copy and the card fit a session's start", async (t) => {
+    const sb = sandbox();
+    t.after(sb.cleanup);
+    const full = GATED.replace("Flight Deck writes it.", `Flight Deck writes it. ${"w ".repeat((8_000 - GATED.length - 1) / 2)}`);
+    layOut(sb, { "CLAUDE.md": EXPORTED });
+    handler = serve(200, full);
+    const { text } = await startIn(sb, mcpEnv());
+    assert.ok(text.includes(full) && text.startsWith(DIFFERS("CLAUDE.md")));
+    assert.ok(text.length < 10_000, String(text.length));
+  });
 });

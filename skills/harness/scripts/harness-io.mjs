@@ -143,6 +143,20 @@ export function mainCheckout(dir) {
   return null;
 }
 
+/** The top folder of the git checkout that `at` (a real path) is in, a linked worktree and a submodule included, or null when it is in none. */
+export function checkoutOf(at) {
+  for (let i = 0; i < 64; i++) {
+    try {
+      lstatSync(join(at, ".git"));
+      return at;
+    } catch {}
+    const up = dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+  return null;
+}
+
 /**
  * The `logbook` MCP server's URL and key from the person's own Claude Code
  * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
