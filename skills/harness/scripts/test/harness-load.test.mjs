@@ -1316,7 +1316,7 @@ const LAYOUTS = [
   ["an export with one rule taken out", { "CLAUDE.md": EXPORTED.replace(LOG_FIRST, "") }, "differs:CLAUDE.md"],
   ["an export with its Gate line taken out", { "CLAUDE.md": EXPORTED.replace("Gate: log-first, closing-check\n", "") }, "differs:CLAUDE.md"],
   ["an export with a line added to its core", { "CLAUDE.md": EXPORTED.replace("Flight Deck writes it.\n", "Flight Deck writes it.\n\nNot on Fridays.\n") }, "differs:CLAUDE.md"],
-  ["an export with a comment opened on its first line", { "CLAUDE.md": `${EXPORTED.replace("\n", " <!--\n")}\n-->\n` }, "differs:CLAUDE.md"],
+  ["an export with a comment opened on its first line", { "CLAUDE.md": `${EXPORTED.replace(NOTICE_LINE, `${NOTICE_LINE} <!--`)}\n-->\n` }, "differs:CLAUDE.md"],
   ["the marker lines around another text", { "CLAUDE.md": MARKED }, "differs:CLAUDE.md"],
   ["the marker lines around another text, through the import", { "CLAUDE.md": IMPORT, "AGENTS.md": MARKED }, "differs:AGENTS.md"],
 

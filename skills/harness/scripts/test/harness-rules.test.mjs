@@ -452,7 +452,7 @@ test("holdsCore: the whole text counts, from the first line to the heading after
     "a line taken out": text.replace("The always-on rules.\n", ""),
     "a line put in": text.replace("The always-on rules.\n", "The always-on rules.\n- Not here.\n"),
     "a line put in after the core": text.replace("Flight Deck writes it.\n", "Flight Deck writes it.\nMostly.\n"),
-    "a comment opened on the first line": text.replace("\n", " <!--\n"),
+    "a comment opened on the first line": text.replace(text.split("\n")[0], (line) => `${line} <!--`),
     "another ending to the notice": text.replace("It will not update itself", "It updates itself"),
   })) {
     assert.notEqual(edited, text, what);
