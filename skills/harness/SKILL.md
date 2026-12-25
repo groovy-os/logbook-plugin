@@ -341,9 +341,9 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
 
 - **The core, at every session start.** The plugin's `hooks/hooks.json` runs
   `node "${CLAUDE_PLUGIN_ROOT}/skills/harness/scripts/harness-load.mjs" core` on
-  SessionStart (`startup`, `resume`, `clear`, `compact`), so the core is in context from
-  the first message, after `/clear`, and again after compaction. The command string never
-  changes.
+  SessionStart (`startup`, `resume`, `clear`, `compact`, `fork`), so the core is in context
+  from the first message, after `/clear`, again after compaction, and in a forked session.
+  The command string never changes.
 - **A stage, when its work starts.** Four small skills each run the loader for one stage:
   `harness-plan`, `harness-build`, `harness-design` and `harness-review`. The work skills
   load their own stage the same way: `build` loads `build`; `review` loads `review`; `ux`
@@ -351,7 +351,8 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
   holds any custom stage attached to it, so there is no stage list to read.
 
 - **The session's card, after the core.** The same hook ends with the board, the session id,
-  the logs this session has claimed and one next step. A run by hand never prints it. The
+  the logs this session has claimed and one next step. In a forked session it also says that
+  it replaces the first session's card. A run by hand never prints it. The
   card and the core's gates come from the core Logbook gave, whatever a file in the repo says.
 
 ```bash

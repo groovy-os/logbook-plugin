@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -331,4 +331,77 @@ test("with no key, a closed log is found out through the command line, and the r
   await run("noted", { session_id: ID, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: { stdout: "https://github.com/a/b/pull/7\n" } }, env);
   const asked = JSON.parse((await run("stopping", { session_id: ID, hook_event_name: "Stop", stop_hook_active: false }, env)).stdout).reason;
   assert.ok(asked.includes("`logbook call <tool> '<JSON arguments>' --board acme`"), asked);
+});
+
+test("which logs are closed, asked from a subfolder: the command line first, then the entry filed under the repository's top (LOG-715)", async (t) => {
+  const asked = [];
+  const reply = (status) => ({ content: [{ type: "text", text: JSON.stringify({ count: 1, items: [{ ref: "LOG-12", status }] }) }] });
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      asked.push(`${req.headers.authorization}${JSON.parse(body).params.arguments.quiet === true ? ", quietly" : ""}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: reply("done") }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  // [what the command line does, whether the log is then seen closed, what reached the server]
+  for (const [cli, closed, reached] of [
+    [null, true, ["Bearer lgbk_top, quietly"]],
+    ["exit 2", true, ["Bearer lgbk_top, quietly"]],
+    [`cat <<'EOF'\n${JSON.stringify(reply("in_progress"))}\nEOF`, false, []],
+  ]) {
+    asked.length = 0;
+    const HOME = place(t, ON, { kind: "claim", ref: "LOG-12", board: "acme" });
+    const repo = realpathSync(join(HOME, "repo"));
+    const [config, bin] = [join(HOME, "claude-config"), join(HOME, "bin")];
+    for (const d of [config, bin]) mkdirSync(d);
+    writeFileSync(join(config, ".claude.json"), JSON.stringify({ projects: { [repo]: { mcpServers: { logbook: { type: "http", url: `http://127.0.0.1:${server.address().port}/api/mcp`, headers: { Authorization: "Bearer lgbk_top" } } } } } }));
+    if (cli) {
+      writeFileSync(join(bin, "logbook"), `#!/bin/sh\n${cli}\n`);
+      chmodSync(join(bin, "logbook"), 0o755);
+    }
+    const r = await run("closed", "", { HOME, PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: join(repo, "src"), LOGBOOK_BOARD: "acme", LOGBOOK_SESSION_ID: ID });
+    assert.equal(r.code, 0);
+    assert.equal(loadSession(ID, HOME).logs[0].closed, closed, String(cli));
+    assert.deepEqual(asked, reached, String(cli));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A forked session, end to end (LOG-715)
+
+test("a fork starts with nothing of the first session's: its change is refused, with how to claim, until it claims under its own id", async (t) => {
+  const HOME = place(t, ON, { kind: "claim", ref: "LOG-12", board: "acme" }, { kind: "pr", ref: "LOG-12", board: "acme" });
+  const fork = "99999999-2222-4333-8444-555555555555";
+  // What its own start leaves: the board's gate, and nothing else.
+  remember(fork, [{ ...ON, on: ["log-first", "closing-check"] }], { home: HOME });
+  const edit = pre("Edit", { file_path: join(HOME, "repo/a") }, { session_id: fork });
+  const reason = denied(await run("before", edit, { HOME })).permissionDecisionReason;
+  assert.match(reason, /this session has not claimed a log/);
+  assert.ok(reason.includes(`session: "${fork}"`) && reason.includes("If you did claim one before, claim it again") && !reason.includes(ID));
+  // It is not asked about the first session's pull request.
+  assert.equal((await run("stopping", { session_id: fork, hook_event_name: "Stop", stop_hook_active: false }, { HOME })).stdout, "");
+  await run("noted", claim("LOG-12", { session_id: fork }), { HOME });
+  assert.equal((await run("before", edit, { HOME })).stdout, "");
+  // The first session is as it was.
+  assert.equal((await run("before", { ...edit, session_id: ID }, { HOME })).stdout, "");
+});
+
+test("a background copy is its own session, whatever terminal's id and log its environment holds", async (t) => {
+  const HOME = place(t);
+  const fork = "99999999-2222-4333-8444-555555555555";
+  for (const id of ["fd-1", fork]) remember(id, [ON], { home: HOME });
+  remember("fd-1", [{ kind: "claim", ref: "LOG-12", board: "acme" }], { home: HOME });
+  const copied = { HOME, LOGBOOK_SESSION_ID: "fd-1", LOGBOOK_ITEM: "LOG-12", CLAUDE_JOB_DIR: join(HOME, "jobs", "1") };
+  const edit = pre("Edit", { file_path: join(HOME, "repo/a") }, { session_id: fork });
+  const reason = denied(await run("before", edit, copied))?.permissionDecisionReason ?? "";
+  assert.ok(reason.includes(`session: "${fork}"`) && !reason.includes("fd-1"), reason);
+  // What it claims is remembered as its own, not as the terminal's.
+  await run("noted", claim("LOG-13", { session_id: fork }), copied);
+  assert.deepEqual(loadSession(fork, HOME).logs.map((l) => l.ref), ["LOG-13"]);
+  assert.deepEqual(loadSession("fd-1", HOME).logs.map((l) => l.ref), ["LOG-12"]);
+  assert.equal((await run("before", edit, copied)).stdout, "");
 });

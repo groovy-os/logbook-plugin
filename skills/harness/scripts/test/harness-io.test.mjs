@@ -1,5 +1,6 @@
 // Where the harness scripts look for the person's own logbook entry: the
-// folder itself, and from a linked git worktree the repo's main checkout.
+// folder itself, from a linked git worktree the repo's main checkout, and last
+// the top folder of the repository the folder is in.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mainCheckout } from "../harness-io.mjs";
+import { mainCheckout, readMcpConfig, topServer } from "../harness-io.mjs";
 
 let scratch;
 before(() => {
@@ -114,4 +115,55 @@ test("a worktree of a bare repo, and a commondir that is no .git folder, lead no
   assert.equal(mainCheckout(tree), null);
   const root = repoWithWorktree("to-root", { commondir: "/\n" });
   assert.equal(mainCheckout(root.tree), null);
+});
+
+// ---------------------------------------------------------------------------
+// The entry itself (LOG-715): made-up servers and keys, in a settings folder of
+// the test's own.
+
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe", env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
+
+/** Which of `dirs` has its entry read from `dir`, as { local, top, last }: the folders' names here, null for none. */
+function entriesFrom(dir, dirs) {
+  const config = mkdtempSync(join(scratch, "claude-config-"));
+  const projects = Object.fromEntries(Object.entries(dirs).map(([name, d]) => [d, { mcpServers: { logbook: { type: "http", url: `http://127.0.0.1:1/api/mcp/${name}`, headers: { Authorization: `Bearer lgbk_${name}` } } } }]));
+  writeFileSync(join(config, ".claude.json"), JSON.stringify({ projects }));
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = config;
+  try {
+    const mcp = readMcpConfig(dir);
+    const name = (e) => (e ? e.key.replace("lgbk_", "") : null);
+    return { local: name(mcp.local), top: name(mcp.top), last: name(topServer(mcp)) };
+  } finally {
+    if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = was;
+  }
+}
+
+test("readMcpConfig: from a subfolder of a plain checkout the entry under the repository's top is there, the folder's own first", () => {
+  const repo = join(scratch, "entry-plain");
+  const app = join(repo, "packages", "app");
+  mkdirSync(app, { recursive: true });
+  git(repo, "init", "-q");
+  assert.deepEqual(entriesFrom(app, { repo }), { local: null, top: "repo", last: "repo" });
+  assert.deepEqual(entriesFrom(app, { repo, app }), { local: "app", top: null, last: null });
+  assert.deepEqual(entriesFrom(repo, { repo }), { local: "repo", top: null, last: null });
+  // Between the two is neither: Claude Code files nothing there.
+  assert.deepEqual(entriesFrom(app, { packages: join(repo, "packages") }), { local: null, top: null, last: null });
+});
+
+test("readMcpConfig: from a subfolder of a linked worktree the main checkout and the worktree's own top are both tried", () => {
+  const main = join(scratch, "entry-main");
+  const tree = join(scratch, "entry-tree");
+  mkdirSync(main);
+  git(main, "init", "-q");
+  git(main, "commit", "-q", "--allow-empty", "-m", "first");
+  git(main, "worktree", "add", "-q", tree, "-b", "work");
+  const app = join(tree, "packages", "app");
+  mkdirSync(app, { recursive: true });
+  assert.deepEqual(entriesFrom(app, { main }), { local: "main", top: null, last: null });
+  assert.deepEqual(entriesFrom(app, { tree }), { local: null, top: "tree", last: "tree" });
+  assert.deepEqual(entriesFrom(app, { main, tree }), { local: "main", top: null, last: null }, "where Claude Code files it, and where it was found before");
+  assert.deepEqual(entriesFrom(app, { main, tree, app }), { local: "app", top: null, last: null });
 });

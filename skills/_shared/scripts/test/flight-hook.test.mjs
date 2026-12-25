@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -160,6 +160,19 @@ test("at a prompt the waiting messages are put in front of the agent, marked as 
   assert.deepEqual([again.code, again.stdout, again.stderr], [0, "", ""]);
   const kept = readFileSync(sessionFile(ID, env.HOME), "utf8");
   assert.ok(kept.includes(W1) && !kept.includes("rebase") && !kept.includes("Sam"));
+});
+
+test("a session started in a folder of the repository gets its messages with the entry filed under the top (LOG-715)", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ messages: [msg(W1, "warning")] }) });
+  const env = place(t, null, CLAIMED);
+  const repo = realpathSync(join(env.HOME, "repo"));
+  writeFileSync(join(env.HOME, "config", ".claude.json"), JSON.stringify({ projects: { [repo]: { mcpServers: { logbook: { type: "http", url: lb.url, headers: { Authorization: `Bearer ${KEY}` } } } } } }));
+  const r = await run("deliver", prompt(), { ...env, CLAUDE_PROJECT_DIR: join(repo, "src") });
+  assert.ok(context(r)?.includes("Merged #212 into main"), r.stdout);
+  assert.deepEqual(reads(lb).map((s) => [s.path, s.session, s.auth]), [["/api/messages/acme/pending", ID, `Bearer ${KEY}`]]);
+  // A folder that is in no repository still has none.
+  assert.equal((await run("deliver", prompt(), { ...env, CLAUDE_PROJECT_DIR: join(env.HOME, "plain") })).stdout, "");
+  assert.equal(reads(lb).length, 1);
 });
 
 test("after a tool call at most every 30 seconds; a subagent is given nothing", async (t) => {
@@ -928,4 +941,79 @@ test("each log is sent only its own worktree's files, and a lead's worktree is n
   lead.tool_input.role = "lead";
   await run("reported", lead, env);
   assert.ok(!readFileSync(sessionFile(ID, env.HOME), "utf8").includes('"kind":"worktree","ref":"LOG-3"'));
+});
+
+// ---------------------------------------------------------------------------
+// The same from a subfolder, in the background and in a fork (LOG-715)
+
+const FORK = "99999999-2222-4333-8444-555555555555";
+/** A hook's input as another session gets it. */
+const as = (id, input) => ({ ...input, session_id: id, tool_input: input.tool_input && { ...input.tool_input, ...(input.tool_input.session ? { session: id } : {}) } });
+
+test("from a folder of the repository, with the entry filed under its top: what was shown is confirmed, and a shell command's files are sent, with that entry's key", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ confirm: true, messages: [msg(W1, "warning")] }) });
+  const at = place(t, null);
+  const repo = realpathSync(join(at.HOME, "repo"));
+  writeFileSync(join(at.HOME, "config", ".claude.json"), JSON.stringify({ projects: { [repo]: { mcpServers: { logbook: { type: "http", url: lb.url, headers: { Authorization: `Bearer ${KEY}` } } } } } }));
+  const env = { ...at, CLAUDE_PROJECT_DIR: join(repo, "src") };
+  const { wt } = repoWithTree(env, "other");
+  await run("noted", claimed(), env);
+  await run("reported", claimed(), env);
+  await run("reported", reportsTree(wt), env);
+  assert.ok(context(await run("deliver", prompt(), env)));
+  assert.deepEqual(confirms(lb).map((s) => [s.path, s.body]), [["/api/messages/acme/pending/confirm", { session: ID, ids: [W1] }]]);
+  writeFileSync(join(wt, "src/shell.ts"), "x");
+  await run("touched", pre("Write", { file_path: join(repo, "src/edited.ts"), content: "x" }), env);
+  await run("reported", stop(), env);
+  assert.deepEqual([...lastTouches(lb)].sort(), ["src/edited.ts", "src/shell.ts"]);
+  assert.deepEqual([...new Set(lb.seen.map((s) => s.auth))], [`Bearer ${KEY}`]);
+});
+
+test("in the background, messages are read and confirmed, and files sent, under the session's own id: never that of the terminal its environment is from", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ confirm: true, messages: [msg(W1, "warning")] }) });
+  const at = place(t, lb.url);
+  // Another terminal's id and log. That terminal has claimed the log, and reported a worktree of its own.
+  remember("fd-1", [{ kind: "claim", ref: "LOG-7", board: "acme" }], { home: at.HOME });
+  const theirs = repoWithTree(at, "theirs");
+  await run("reported", as("fd-1", reportsTree(theirs.wt, "LOG-7")), at);
+  const before = readFileSync(sessionFile("fd-1", at.HOME), "utf8");
+  lb.seen.length = 0;
+  const env = { ...at, LOGBOOK_SESSION_ID: "fd-1", LOGBOOK_ITEM: "LOG-7", CLAUDE_JOB_DIR: join(at.HOME, "jobs", "1") };
+  const { wt } = repoWithTree(env, "other");
+  for (const what of ["noted", "reported"]) await run(what, as(FORK, claimed()), env);
+  await run("reported", as(FORK, reportsTree(wt)), env);
+  assert.ok(context(await run("deliver", as(FORK, prompt()), env)));
+  assert.deepEqual(reads(lb).map((s) => s.session), [FORK]);
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1] }]);
+  writeFileSync(join(wt, "src/shell.ts"), "x");
+  writeFileSync(join(theirs.wt, "src/theirs.ts"), "x");
+  saveTimers(FORK, { flushAt: 0, sentAt: 0, [scanKey(wt)]: 0 }, at.HOME);
+  await run("touched", as(FORK, bashed()), env);
+  assert.deepEqual(lastTouches(lb), ["src/shell.ts"]);
+  assert.deepEqual([...new Set(lb.seen.filter((s) => s.tool === "report_run").map((s) => `${s.args.ref} ${s.args.session}`))], [`LOG-12 ${FORK}`]);
+  assert.ok(!JSON.stringify(lb.seen).includes("fd-1") && !JSON.stringify(lb.seen).includes("LOG-7"), "nothing went out as that terminal's");
+  assert.equal(readFileSync(sessionFile("fd-1", at.HOME), "utf8"), before, "nothing was remembered as that terminal's");
+});
+
+test("a forked session: the worktree the first session reported is not looked in for it, until it has claimed the log and reported the worktree itself", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ confirm: true, messages: [msg(W1, "warning")] }) });
+  const env = place(t, lb.url);
+  const { wt } = repoWithTree(env, "other");
+  for (const what of ["noted", "reported"]) await run(what, claimed(), env);
+  await run("reported", reportsTree(wt), env);
+  await run("deliver", prompt(), env);
+  writeFileSync(join(wt, "src/first.ts"), "x");
+  lb.seen.length = 0;
+  await run("touched", as(FORK, bashed()), env);
+  await run("reported", as(FORK, stop()), env);
+  assert.deepEqual(sent(lb), [], "no claim of its own, so nothing is sent");
+  for (const what of ["noted", "reported"]) await run(what, as(FORK, claimed()), env);
+  await run("reported", as(FORK, reportsTree(wt)), env);
+  writeFileSync(join(wt, "src/fork.ts"), "x");
+  await run("reported", as(FORK, stop()), env);
+  // What was changed there before it is the first session's to report.
+  assert.deepEqual(sent(lb).map((s) => [s.args.session, s.args.touches]), [[FORK, ["src/fork.ts"]]]);
+  // A message the first session was shown and confirmed is not taken for one the fork was shown.
+  assert.ok(context(await run("deliver", as(FORK, prompt()), env))?.includes("Merged #212"));
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1] }]);
 });
