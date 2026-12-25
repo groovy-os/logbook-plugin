@@ -312,10 +312,14 @@ export async function flush() {
     if (scans.some((d) => d.baseline)) saveTimers(session, { scannedAt: now });
     for (const d of scans.slice(0, 4)) {
       const tree = await gitTree(d.path, FLUSH_TIMEOUT_MS);
-      // A repository's main checkout is where other people's uncommitted work lives: never looked in.
-      if (!tree || !tree.linked) continue;
       const log = { ref: d.ref, ...(d.board ? { board: d.board } : {}) };
       const tag = d.agent ? { agent: d.agent } : {};
+      // A repository's main checkout is where other people's uncommitted work lives: never looked in.
+      // Remembered, so it is asked once, not at every flush (a folder that is no worktree at all too).
+      if (!tree || !tree.linked) {
+        if (!d.baseline) remember(session, [{ kind: "baseline", ...log, wt: d.path, head: null, dirty: [], unlinked: true, ...tag }]);
+        continue;
+      }
       if (!d.baseline) {
         const snap = await gitChanges(tree.top, undefined, FLUSH_TIMEOUT_MS);
         if (!snap) continue;

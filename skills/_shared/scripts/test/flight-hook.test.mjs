@@ -798,8 +798,39 @@ test("a shared checkout: with no worktree reported only the edit tools' files go
   await run("reported", reportsTree(project), shared);
   writeFileSync(join(project, "later.ts"), "x");
   await run("reported", stop(), shared);
-  assert.ok(!readFileSync(sessionFile(ID, env.HOME), "utf8").includes('"kind":"baseline"'));
+  const kept = readFileSync(sessionFile(ID, env.HOME), "utf8");
+  assert.equal(kept.match(/"kind":"baseline"/g)?.length, 1, "asked once");
+  assert.match(kept, /"kind":"baseline"[^\n]*"dirty":\[\][^\n]*"unlinked":true/, "nothing of it kept");
   assert.deepEqual(lastTouches(lb), ["mine.ts"]);
+});
+
+test("after a rebase or a merge onto a base branch that moved, nobody else's commits are sent; the branch's own pushed commits are", async (t) => {
+  const lb = await logbook(t);
+  const env = place(t, lb.url);
+  const { main, wt } = repoWithTree(env, "other");
+  await run("reported", claimed(), env);
+  await run("reported", reportsTree(wt), env);
+  // Someone else's work lands on main; the agent commits, pushes, then rebases onto main.
+  writeFileSync(join(main, "theirs.txt"), "x");
+  gitIn(main, "add", "theirs.txt");
+  gitIn(main, "commit", "-q", "-m", "theirs");
+  writeFileSync(join(wt, "mine.txt"), "x");
+  gitIn(wt, "add", "mine.txt");
+  gitIn(wt, "commit", "-q", "-m", "mine");
+  gitIn(wt, "update-ref", "refs/remotes/origin/work", "HEAD");
+  gitIn(wt, "rebase", "-q", "main");
+  gitIn(wt, "update-ref", "refs/remotes/origin/work", "HEAD");
+  await run("reported", stop(), env);
+  assert.deepEqual(lastTouches(lb), ["mine.txt"]);
+  // More of theirs, merged in this time, and a reset of the branch onto main: still nothing of theirs.
+  writeFileSync(join(main, "theirs-2.txt"), "x");
+  gitIn(main, "add", "theirs-2.txt");
+  gitIn(main, "commit", "-q", "-m", "theirs 2");
+  gitIn(wt, "merge", "-q", "--no-edit", "main");
+  await run("reported", stop(), env);
+  gitIn(wt, "reset", "-q", "--hard", "main");
+  await run("reported", stop(), env);
+  assert.deepEqual(lastTouches(lb), ["mine.txt"]);
 });
 
 test("each log is sent only its own worktree's files, and a lead's worktree is never looked in", async (t) => {

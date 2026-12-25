@@ -349,6 +349,10 @@ test("a worktree is looked in at once the first time, then once a minute or at a
   assert.equal(scansDue({ logs: LOGS, state: readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true })), timers: caps, now: AT, stop: true }).length, 0);
   const merged = readReports(reported + lines({ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 }));
   assert.equal(scansDue({ logs: LOGS, state: merged, timers: caps, now: AT }).length, 0);
+  // Found to be a main checkout: asked once, then never again, and no flush is due for it.
+  const unlinked = readReports(reported + lines({ kind: "baseline", ref: "LOG-12", board: "acme", wt: WT, head: null, dirty: [], unlinked: true }));
+  assert.equal(scansDue({ logs: LOGS, state: unlinked, timers: caps, now: AT, stop: true }).length, 0);
+  assert.equal(flushDue({ logs: LOGS, state: unlinked, timers: { ...caps, sentAt: AT }, now: AT }), false);
 });
 
 test("what changed since the baseline: commits since, and changes not there then or changed again; never .git or .env", () => {

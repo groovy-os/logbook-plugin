@@ -25,7 +25,10 @@
 //     size); later flushes send, as that log's touches, the paths committed
 //     on the branch since (first parent, no merges: a merge of the base
 //     branch brings nobody's work in) and those changed now that were not
-//     changed then, or have changed again since. A folder that is a
+//     changed then, or have changed again since. A commit that another
+//     branch, local or remote, also holds is not the agent's: a rebase or a
+//     reset onto a base branch that moved brings such commits in, and they are
+//     left out (the branch's own copy on a remote still counts). A folder that is a
 //     repository's main checkout rather than a linked worktree is never
 //     looked in: other people's uncommitted work lives there. With no
 //     worktree reported, only the edit tools' paths are sent, as before. An
@@ -166,8 +169,10 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
  *             own attempt, not yet answered or given up
  *   worktrees Map logKey → { path, agent }: the folder last reported as the
  *             log's worktree
- *   baselines Map baselineKey → { head, dirty: Map path → stamp, over }:
- *             what was already changed there when it was first looked in
+ *   baselines Map baselineKey → { head, dirty: Map path → stamp, over,
+ *             unlinked }: what was already changed there when it was first
+ *             looked in; `unlinked` when it was no linked worktree, so it is
+ *             never looked in again
  * A touch found with git names its log (`ref`, `board`) and is that log's,
  * whatever the agent claimed since.
  */
@@ -207,7 +212,7 @@ export function readReports(text) {
       if (baselines.has(key)) continue;
       const dirty = new Map();
       for (const d of e.dirty.slice(0, BASELINE_MAX)) if (Array.isArray(d) && keptPath(d[0]) && typeof d[1] === "string") dirty.set(keptPath(d[0]), d[1]);
-      baselines.set(key, { head: e.head ?? null, dirty, over: e.over === true });
+      baselines.set(key, { head: e.head ?? null, dirty, over: e.over === true, unlinked: e.unlinked === true });
     } else if (e.kind === "touch") {
       const path = keptPath(e.path);
       const agent = agentOf(e);
@@ -489,6 +494,8 @@ export function scansDue({ logs, state, timers = {}, now, stop = false }) {
     const wt = state.worktrees?.get(key);
     if (!wt || mergedLog(state, l.ref, l.board ?? null) || !onRun(state, key)) continue;
     const baseline = state.baselines.get(baselineKey(l.board ?? null, l.ref, wt.path)) ?? null;
+    // Found to be no linked worktree (a main checkout): never looked in again.
+    if (baseline?.unlinked) continue;
     if (!baseline || (timers.capsTouches && waited)) due.push({ ref: l.ref, board: l.board ?? null, path: wt.path, agent: wt.agent, baseline });
   }
   return due;

@@ -180,9 +180,13 @@ function stamp(path) {
 /**
  * What git says changed in the worktree at `top`: { committed, dirty }, or null.
  * `committed`: the paths of the commits after `base` on the branch (first
- * parent, no merges; every commit when `base` is null); `dirty`: [[path,
- * stamp]] of what is changed and not committed, untracked files included,
- * ignored ones not. Paths only: no file is read.
+ * parent, no merges; every commit when `base` is null) that no other branch,
+ * local or remote, holds. A rebase or a reset onto a base branch that moved
+ * puts other people's commits after `base`; they are on that branch, so they
+ * are left out. The branch's own copies on a remote (`origin/<branch>`, once
+ * it is pushed) still count as its own. `dirty`: [[path, stamp]] of what is
+ * changed and not committed, untracked files included, ignored ones not.
+ * Paths only: no file is read.
  */
 export async function gitChanges(top, base, ms) {
   const status = await git(top, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], ms);
@@ -196,7 +200,9 @@ export async function gitChanges(top, base, ms) {
   let committed = [];
   if (base !== undefined) {
     const range = base ? [`${base}..HEAD`] : ["HEAD"];
-    const log = await git(top, ["log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z", ...range, "--"], ms);
+    const branch = ((await git(top, ["symbolic-ref", "-q", "--short", "HEAD"], ms)) ?? "").trim();
+    const own = branch ? [`--exclude=${branch}`, "--branches", `--exclude=*/${branch}`, "--remotes"] : ["--branches", "--remotes"];
+    const log = await git(top, ["log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z", ...range, "--not", ...own, "--"], ms);
     committed = log ? [...new Set(log.split(/[\0\n]/).filter(Boolean))] : [];
   }
   return { committed, dirty };
