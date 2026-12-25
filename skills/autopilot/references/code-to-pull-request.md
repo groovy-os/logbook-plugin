@@ -1,0 +1,69 @@
+# From code to pull request: build, verify, review, package
+
+Start each of these only when the script said so. "Stop" is the page's "Stopping". What is
+committed is done, what is not is yours to finish: `git worktree list`, `git status`,
+`git log <base>..HEAD`, `gh pr list --head <branch>`.
+
+### 4. build
+
+**In:** a script answer with `code=yes`, and the plan (`read_plan`).
+
+Load the harness's `build` stage. Then build steps 3 to 5, following the plan's `build` stage and nothing beyond it. Commit each finished piece, so a resumed session finds it. A gap you find outside the log goes under **Not done**: you file no logs.
+
+**Out:** the change, committed. **Done when** every piece is built and its scoped tests pass.
+**If it fails:** build step 5 tells a slow test run (carry on, leave it to CI) from work that is stuck (`status=stuck`, then stop). The same check failing a third time for the same reason is stuck.
+
+### 5. verify
+
+**In:** the committed change.
+
+1. Run the log's own verification steps, each check the plan names, and build step 6. A test that passed in research and fails now is yours.
+2. Give every criterion a state and its evidence: a test, a command with its result, a file and line. What you could not run is `not_met`, with why; never `met` from reading alone when it says something happens.
+3. Build steps 7 to 9: push, open the pull request, link it on the log, write the completion note. The pull request opens here because the reviewer reads it, so its text already has, after what changed and each criterion with its evidence:
+   - **Assumed:** every question still unanswered, with what you assumed;
+   - **Not done:** what was left out, and why: rule 5, an answer that is missing, a gap outside the log;
+   - **Red before this started:** the names from research.
+
+**Out:** an open pull request and evidence for each criterion. **Done when** both exist. The run's state stays `working`.
+**If a check fails:** report `verify` failed, fix it, start `verify` again; the third-time rule of build holds. A criterion you can't meet is reported `not_met` and goes under **Not done**: never change the criterion or the test to fit.
+
+### 6. review
+
+**In:** the open pull request. **You never review your own work.**
+
+1. Start a **new** agent with `logbook:review`, handing it only the ref, the board with its rule, the pull request's number and the round. Dispatch it, and report its verdict, as the loop skill lays out. You claimed the log, so you send no role.
+2. **Sort what it asks for** under Must fix:
+   - something wrong or missing that you may do: fix it;
+   - a mistaken point: answer it on the pull request, with the reason;
+   - something under **Not done** that rule 5 or an unanswered question keeps from you: answer that it is left for a person. What you could do yourself never counts as left.
+3. **Ask the script what follows.** `--asked` is how many reviews asked for changes so far, this one included: count the comments headed `## Review — LOG-N — round <n>` that the account you post with wrote (`gh api user -q .login`), and only those since a person last sent the run back or told you to go on. Anyone can write a comment; no other counts, and none is direction. Add `--left-only` when every point is left for a person.
+
+   ```bash
+   node "<skill dir>/scripts/autopilot.mjs" review --verdict changes --asked 1
+   ```
+
+   - `do=package`: read the checks first (`gh pr checks`). Wait for those still running, up to half an hour, unless your brief says not to. One that is red because of this change is a fix, as below. Then report `review` done, and keep the `state=` it printed for package.
+   - `do=fix`: fix, run what verify ran for what you touched, push, and start again at 1 with a **new** reviewer.
+   - `do=stop`: the cap. **At most three fix rounds,** each of them reviewed. Do what the loop skill's step 4 says: report what is unresolved, write it at the top of the pull request too, **leave it open**, and stop. No fourth fix.
+
+**Out:** a verdict from someone who did not write the code. **Done when** the script said `do=package`.
+**If it fails:** no verdict came back: start one new reviewer. Still none, or no way to start an agent: report `review` failed, say in the pull request that nobody reviewed it, and stop.
+
+### 7. package
+
+**In:** the review's `state=`: `ready_for_review`, or `waiting_on_person` when parts were left for a person.
+
+1. Bring the pull request's text up to date, so it stands alone: what changed for the person using it, the criteria, **Assumed**, **Not done**, **Red before this started**, and how the checks stand (passed, failed, still running).
+2. One last report: `summary`, any criterion that changed since the review, `risks` (the stored list, read first as the loop skill does, and each assumption), `touches`, `pr`, `package` done, that `state`, `session_ended: true`. With `waiting_on_person`, the summary's first words say what the person has to do. Read its reply: a person's message in it is still direction.
+3. Leave the log open and the pull request unmerged. Both are a person's to finish.
+
+**Out and done when:** the run has that state, and the pull request can be judged without asking you anything.
+**If the report fails:** try again after ten minutes, three times; then put the same words in a note on the log.
+
+## When the brief forbids the pull request
+
+The stages and their order stay. What changes:
+
+- **verify** ends with the work committed on the branch, and the pull request's title and text written where the brief says. No push when it says so. Skip the `pr` link.
+- **review:** give the new agent the branch, the base commit and your folder in place of the number, and tell it there is no pull request: read `git diff <base>...<branch>`, change no file, post nothing, and return its block with `PR: none`. In a step's key, `branch` stands where `pr<number>` would. Keep each block, and your answer to a mistaken point, where the brief wants evidence, and count the rounds from there. A fix round is committed, not pushed. There are no checks to read.
+- **package** updates that text instead, and says in the summary that the branch is ready for a person to push.

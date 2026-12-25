@@ -47,7 +47,7 @@ as [Which board](#which-board) explains.
 | `/logbook:ux` | Runs a front-end log through the UX depth gauntlet and attaches a `ux-spec.md` build contract to it. | A front-end log is endpoint-shaped and would otherwise ship as a thin v0. |
 | `/logbook:plan` | Groups ready logs into collision-aware batches by footprint, size, and risk. | You have a pile of ready work and want a sane build order. |
 | `/logbook:loop` | The orchestrator: pulls a batch and drives build → review → fix → PR for each log. Each build reports into the log's run as it works. | You want work actually done, mostly unattended. |
-| `/logbook:autopilot LOG-N` | Takes one log through research, a stored plan, build, verification, a fresh-eyes review and packaging, with nobody to ask, and reports each stage into the log's run. Waits for your approval of the plan when your settings ask for it. Never merges. | You want one log taken all the way to a reviewed pull request while you are away. |
+| `/logbook:autopilot LOG-N` | Takes one log through research, a stored plan, build, verification, a fresh-eyes review and packaging, with nobody to ask, and reports each stage into the log's run. A run your Autopilot queue started waits for your approval of the plan when your settings ask for it. Never merges. | You want one log taken all the way to a reviewed pull request while you are away. |
 | `/logbook:merge` | Lands finished PRs in dependency order and handles the merge cascade. | Branches are green and stacked up waiting to go in. |
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
@@ -172,14 +172,18 @@ readiness → research → plan → build → verify → review → package
 - **The plan comes before the code.** It is stored on the back of the log. A small log gets a
   short one. A medium or large log's plan is also picked apart by a fresh agent, which may cut
   scope and may not add any.
-- **Whether a plan waits for you is your setting on Logbook.** When it does, the session stops
-  after planning, asks Logbook for your decision every ten minutes, and gives up after 12
-  hours. Start the same command again once you have approved, and it goes on from there.
+- **A plan waits for your approval only in a run your Autopilot queue started,** when your
+  settings on Logbook make plans wait. A run you start by typing the command doesn't wait: it
+  stores the plan and goes on to build it. When a plan waits, the session stops after planning,
+  asks Logbook for the decision every ten minutes, and gives up after 12 hours. Start the same
+  command again once the plan is approved, and it goes on from there.
 - **It asks on the log's run, never in the terminal,** and carries on with everything that
   doesn't depend on the answer. The pull request lists each question nobody answered with what
   it assumed.
 - **At most three fix rounds.** If the review still asks for changes after the third, it says
-  what is unresolved and stops with the pull request open.
+  what is unresolved and stops with the pull request open. What it leaves to you on purpose
+  (publishing, deleting, spending) is listed in the pull request, and the run then says it is
+  waiting for you, not that it is ready.
 - **It never merges and never closes the log.** An extra-large log is refused: plan it as an
   epic with `/logbook:ideate`. A log with no acceptance criteria, or a harness that can't be
   loaded, stops it before it writes code.

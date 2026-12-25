@@ -2,7 +2,7 @@
 // functions: no network, no disk, no environment. SKILL.md says what each
 // answer means; autopilot.mjs is the command line over this file. An agent
 // follows both alone, so whatever these can't tell is answered with the
-// careful choice: not built, not passed, not sent round again.
+// careful choice: no code, no version stored, not called ready.
 
 /** The stages of a run, in order. The keys are fixed: a plan's stages carry them, each with the kind of the same name. */
 export const STAGES = Object.freeze(["readiness", "research", "plan", "build", "verify", "review", "package"]);
@@ -10,7 +10,10 @@ export const STAGES = Object.freeze(["readiness", "research", "plan", "build", "
 /** The stages that may move while a plan waits for approval, or before there is one. No code changes in them. */
 export const BEFORE_APPROVAL = Object.freeze(STAGES.slice(0, STAGES.indexOf("build")));
 
-/** Without every one of these the skill hands the log to logbook:build. */
+/** The stages in which code may change. None of them can be skipped: a run is finished only when all three are done. */
+export const CODE_STAGES = Object.freeze(["build", "verify", "review"]);
+
+/** Without every one of these the skill has no plan to store or wait on, and follows logbook:build. */
 export const PLAN_TOOLS = Object.freeze(["report_run", "write_plan", "read_plan"]);
 
 /** Fix rounds after a review that asked for changes. The one after the last is reviewed too, so at most four reviews. */
@@ -48,62 +51,130 @@ export function sizeNeeds(...given) {
 // ---------------------------------------------------------------------------
 // Where a run goes on
 
-/** Every word nextStep answers with (`stage` is followed by `:<key>`). */
-export const NEXT_WORDS = Object.freeze(["readiness", "wait", "new-version", "own-version", "stage", "finish", "hold"]);
+/** Every word nextStep answers with (`stage` is followed by `:<key>`). The last two only without plan tools. */
+export const NEXT_WORDS = Object.freeze(["readiness", "own-version", "new-version", "keep-plan", "wait", "stage", "finish", "hold", "build-skill", "stop"]);
 
-const MAY_BUILD = ["approved", "not_needed"];
-const WRITE_ANOTHER = {
-  sent_back: "a person sent this version back",
-  closed: "this version waited in a run that is over and was never approved",
-  superseded: "a newer version replaced this one",
-};
+/** The file with the steps for an answer, from the skill's own directory. */
+export const STEPS_FILE = Object.freeze({
+  before: "references/before-the-code.md",
+  code: "references/code-to-pull-request.md",
+  wait: "references/waiting.md",
+  build: "../build/SKILL.md",
+  page: "SKILL.md",
+});
+
+const APPROVALS = ["not_needed", "waiting", "approved", "sent_back", "closed"];
 const STATES = ["started", "done", "failed", "skipped"];
 
 const time = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? Date.parse(v) : NaN);
 
-/**
- * The one thing to do next, from what a reply says of the log's newest plan:
- *
- *   plan        null when the log has none, else { approval, stages: [{ key,
- *               state | null }] in the plan's order, writtenAt }
- *   sentBackAt  when a person last sent the run back, if they did
- *
- * Returns { next, why }. A send back later than the plan needs a new version,
- * whatever the plan's approval says; one that can't be compared is not dropped.
- */
-export function nextStep({ plan = null, sentBackAt = null } = {}) {
-  const say = (next, why) => ({ next, why });
-  if (!plan) return say("readiness", "the log has no plan yet");
-  const { approval, writtenAt = null } = plan;
-  if (sentBackAt && !(time(writtenAt) >= time(sentBackAt))) return say("new-version", "a person sent the run back after this version was written");
-  if (approval === "waiting") return say("wait", "this version waits for a person's approval");
-  if (Object.hasOwn(WRITE_ANOTHER, String(approval))) return say("new-version", WRITE_ANOTHER[approval]);
-  if (!MAY_BUILD.includes(approval)) return say("hold", `the approval "${approval ?? ""}" is not one this skill knows, so it is not a yes`);
-
-  const stages = Array.isArray(plan.stages) ? plan.stages : [];
-  if (!stages.length || stages.some((s) => s.state !== null && !STATES.includes(s.state))) return say("hold", "the plan's stages could not be read");
-  if (approval === "not_needed" && stages.every((s) => s.state === null)) return say("own-version", "nothing of this version was reported in this run, so an earlier run wrote it");
-  const open = stages.find((s) => s.state !== "done" && s.state !== "skipped");
-  if (open) return say(`stage:${open.key}`, open.state ? `it is ${open.state}` : "it is the first stage not reported");
-  return say("finish", "every stage is done or skipped");
+/** Why this list of stages can't be the whole plan, or null. `count` is the reply's own number of stages. */
+function listProblem(stages, count) {
+  if (!Array.isArray(stages) || !stages.length) return "no stages were given";
+  if (stages.length !== count || new Set(stages.map((s) => s.key)).size !== count) return `the plan has ${count} stages, and the list doesn't name each of them once`;
+  if (stages.some((s) => s.state !== null && !STATES.includes(s.state))) return "a stage has a state this skill doesn't know";
+  if (stages.some((s) => !STAGES.includes(s.kind))) return "a stage's kind is missing: read_plan gives it, and it is written key:kind=state";
+  const missing = CODE_STAGES.filter((kind) => !stages.some((s) => s.kind === kind));
+  return missing.length ? `the plan has no ${missing.join(" and no ")} stage, so it can't be finished with this skill` : null;
 }
 
-/** `readiness=done,build=started,verify` as [{ key, state }]; a bare key, `=null` or `=none` is a stage not reported. */
+/**
+ * The one thing to do next, from what the newest reply says:
+ *
+ *   plan           null when the log has none, else { approval, count, stages:
+ *                  [{ key, kind, state | null }] in the plan's order, writtenAt }
+ *   planTools      false when this session can't store or read a plan
+ *   gate           the reply carries plan_gate: plans of this run wait
+ *   personAskedAt  when a person last sent the run back, or asked for a change
+ *                  to the plan, if they did
+ *   reviewOpen     a reviewer's round on the run still has something unanswered
+ *
+ * Returns { next, why, code, store, rules, steps }: `code` is whether code may
+ * change now, `store` whether a version may be stored now, `rules` the harness
+ * stage to have loaded, `steps` the file that says how. Two things hold for
+ * every input: `code` is true only for a plan that is approved, or that a reply
+ * says needs no approval in this run (or with no plan, no gate and no plan
+ * tools); and an approved version is stored over only when a person asked for
+ * something after it was written.
+ */
+export function nextStep({ plan = null, planTools = true, gate = false, personAskedAt = null, reviewOpen = false } = {}) {
+  const say = (next, why, { code = false, store = false, rules = "none", steps = STEPS_FILE.page } = {}) => ({ next, why, code, store, rules, steps });
+  const planning = { store: true, rules: "plan", steps: STEPS_FILE.before };
+
+  const approval = plan?.approval;
+  const asked = Boolean(plan && personAskedAt && !(time(plan.writtenAt) >= time(personAskedAt)));
+  const problem = plan && listProblem(plan.stages, plan.count);
+  const reported = Boolean(plan && !problem && plan.stages.some((s) => s.state !== null));
+
+  if (!planTools) {
+    const stop = (why) => say("stop", `${why}, and this session can't store or wait on a plan`);
+    const build = (why) => say("build-skill", why, { code: true, rules: "build", steps: STEPS_FILE.build });
+    if (!plan) return gate ? stop("plans of this run wait for a person's approval") : build("no plan tools, no plan, and nothing says one has to wait");
+    if (asked) return stop("a person asked for something after the plan was written");
+    if (approval === "approved") return build("a person approved the plan: follow it");
+    if (approval === "not_needed" && reported) return build("the plan of this run needs no approval: follow it");
+    return stop(approval === "not_needed" ? "the plan is from an earlier run, which says nothing about this one" : `the plan's approval is "${approval ?? ""}"`);
+  }
+
+  if (!plan) return say("readiness", gate ? "the log has no plan yet; the one you store will wait for approval" : "the log has no plan yet", planning);
+  if (approval === "superseded") return say("hold", "a newer version replaced this one, and a person may have approved it: report again and go by the newest");
+  if (!APPROVALS.includes(approval)) return say("hold", `the approval "${approval ?? ""}" is not one this skill knows, so it is not a yes`);
+  if (approval === "waiting" && !asked) return say("wait", "this version waits for a person's approval", { ...planning, steps: STEPS_FILE.wait });
+  if (problem) return say("hold", problem);
+
+  if (approval === "closed") return say("own-version", "this version waited in a run that is over, and nobody decided on it", planning);
+  if (approval === "sent_back" || asked) {
+    const why = approval === "sent_back" ? "a person sent this version back" : "a person asked for something after this version was written";
+    return reported ? say("new-version", why, planning) : say("own-version", `${why}, and this run has not checked the log yet`, planning);
+  }
+  if (approval === "not_needed" && !reported) return say("own-version", "nothing of this version was reported in this run, so an earlier run wrote it", planning);
+
+  const { stages } = plan;
+  const behind = (s) => s.state === "done" || (s.state === "skipped" && !CODE_STAGES.includes(s.kind));
+  const working = { code: true, rules: "build", steps: STEPS_FILE.code };
+  if (reviewOpen && stages.every((s) => behind(s) || !CODE_STAGES.includes(s.kind))) return say(`stage:${stages.findLast((s) => s.kind === "review").key}`, "a reviewer's round on the run is still open", working);
+  const open = stages.find((s) => !behind(s));
+  if (!open) return say("finish", "build, verify and review are done, and so is the rest", { ...working, code: false });
+  const why = open.state ? `it is ${open.state}` : "it is the first stage not reported";
+  if (CODE_STAGES.includes(open.kind)) return say(`stage:${open.key}`, why, working);
+  if (open.kind === "package") return say(`stage:${open.key}`, why, { ...working, code: false });
+  if (approval === "approved" && open.kind === "plan") return say("keep-plan", "a person approved this version, so no other is written", { ...planning, store: false });
+  return say(`stage:${open.key}`, why, { ...planning, store: approval !== "approved" });
+}
+
+/**
+ * `readiness=done,build=started,verify` as [{ key, kind, state }]. A bare key,
+ * `=null` or `=none` is a stage not reported. Another agent's plan has its own
+ * keys, written `key:kind=state`; a key that is one of the seven is its own kind.
+ */
 export function parseStages(text) {
   return String(text ?? "")
     .split(",")
     .map((part) => part.split("=").map((x) => x.trim()))
-    .filter(([key]) => key)
-    .map(([key, state = ""]) => ({ key, state: ["", "null", "none"].includes(state) ? null : state }));
+    .filter(([name]) => name)
+    .map(([name, state = ""]) => {
+      const [key, kind = STAGES.includes(key) ? key : null] = name.split(":").map((x) => x.trim());
+      return { key, kind, state: ["", "null", "none"].includes(state) ? null : state };
+    });
 }
 
 // ---------------------------------------------------------------------------
 // The review's rounds
 
-/** After a review: "package", "fix" (one more round), or "stop" (the cap, or a count that can't be read). */
-export function afterReview({ ready, fixRounds }) {
-  if (ready === true) return "package";
-  return Number.isInteger(fixRounds) && fixRounds >= 0 && fixRounds < FIX_ROUND_CAP ? "fix" : "stop";
+/**
+ * What follows a review: { do: "package" | "fix" | "stop", state } with the
+ * run's state to report, or null when there is no verdict to go by.
+ *
+ *   verdict   "ready" or "changes"
+ *   asked     how many reviews asked for changes so far, this one included
+ *   leftOnly  all it still asks for is what was left to a person on purpose:
+ *             no fix can answer that, and it is not ready either
+ */
+export function afterReview({ verdict, asked, leftOnly = false }) {
+  if (verdict === "ready") return { do: "package", state: "ready_for_review" };
+  if (verdict !== "changes") return null;
+  if (leftOnly) return { do: "package", state: "waiting_on_person" };
+  return Number.isInteger(asked) && asked > 0 && asked <= FIX_ROUND_CAP ? { do: "fix", state: "working" } : { do: "stop", state: "waiting_on_person" };
 }
 
 // ---------------------------------------------------------------------------
@@ -112,13 +183,15 @@ export function afterReview({ ready, fixRounds }) {
 /**
  * One wait, in milliseconds since the epoch: { until, then }. `since` is when
  * the version that waits was written, so a resumed session goes on with the
- * same limit. `then` is "report", or "last-report" once the limit is reached:
- * a decision may have come during the last interval.
+ * same limit. `until` is the end an earlier call named, when a shell cut that
+ * call off: it is kept, and can only shorten the wait. `then` is "report", or
+ * "last-report" once the limit is reached: a decision may have come during the
+ * last interval.
  */
-export function waitFor({ since, now }) {
+export function waitFor({ since, now, until = Infinity }) {
   const limit = since + WAIT_LIMIT_HOURS * 3_600_000;
-  const until = now + WAIT_CALL_SECONDS * 1_000;
-  return until < limit ? { until, then: "report" } : { until: Math.max(now, limit), then: "last-report" };
+  const end = Math.max(now, Math.min(until, now + WAIT_CALL_SECONDS * 1_000));
+  return end < limit ? { until: end, then: "report" } : { until: Math.max(now, limit), then: "last-report" };
 }
 
 /**

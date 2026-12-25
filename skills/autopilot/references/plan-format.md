@@ -29,7 +29,8 @@ A small log needs one line for each, and no **Choices** when there was none to m
 
 ## `stages`
 
-Exactly these seven, in this order, `key` and `kind` the same word. `does` is what happens in
+Exactly these seven, in this order, `key` and `kind` the same word. Each also has a `title`:
+its outcome in this log, in one line. `does` is what happens in
 this log, not what the stage is for. `check` is something a person could run or look at.
 
 | key | `does` | `check` |
