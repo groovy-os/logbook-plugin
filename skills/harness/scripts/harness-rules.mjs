@@ -192,8 +192,7 @@ function serverEntry(entry) {
  *   user   the top-level mcpServers
  *
  * A repo's .mcp.json (project scope) is never read: a file in the repo never
- * supplies a key or a server. `projectDirs` is in order of preference: the
- * first folder with a `logbook` entry is the local scope. Each scope is { url, key } (either may be null:
+ * supplies a key or a server. Each scope is { url, key } (either may be null:
  * a stdio server, no header, a `${…}` value), or null when it has no
  * `logbook` entry.
  */

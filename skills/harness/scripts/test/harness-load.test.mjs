@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { mainCheckout, sessionFolder } from "../harness-io.mjs";
 import { projectDirName } from "../harness-rules.mjs";
 import { planExport } from "../harness-export-rules.mjs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadSession, remember } from "../../../_shared/scripts/session-store.mjs";
 
 const LOADER = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-load.mjs");
@@ -634,28 +634,93 @@ for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2
   });
 }
 
-test("user scope comes last: after a worktree's main checkout, and after the session's own folder", async (t) => {
+// The entry of the session's start folder is the last thing tried. Whatever
+// answers without it answers as before: same key, same server, same board. The
+// session starts in `project`; the work is in another repository's checkout,
+// with no entry of its own unless a case gives it one.
+const entryFor = (url, key) => ({ type: "http", url, ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}) });
+const KEYS_KEPT = [
+  // [what, the setup, what is asked and with which key]
+  ["the session's entry only: it is used, with its own key, server and board", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine") }, "mine lgbk_mine"],
+  ["and a user-scope entry: user scope's", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user") }, "user lgbk_user"],
+  ["the same, and the folder names a board: that board, with user scope's key", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user"), file: () => ({ board: "theirs", server: origin }) }, "theirs lgbk_user"],
+  ["the same, and the session's entry is for another server than the folder's file names", { session: () => entryFor(`${evilOrigin}/api/mcp/mine`, "lgbk_mine"), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user"), file: () => ({ board: "theirs", server: origin }) }, "theirs lgbk_user"],
+  ["LOGBOOK_API_KEY and a user-scope entry: that entry's server", { session: () => entryFor(`${evilOrigin}/api/mcp/mine`, "lgbk_mine"), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user"), env: { LOGBOOK_API_KEY: "lgbk_env" } }, "user lgbk_env"],
+  ["LOGBOOK_API_KEY, a user-scope entry, and a session's entry with no address", { session: () => ({ command: "npx" }), user: () => entryFor(`${origin}/api/mcp/user`), env: { LOGBOOK_API_KEY: "lgbk_env" } }, "user lgbk_env"],
+  ["a session's entry with no key, and a user-scope entry", { session: () => entryFor(`${origin}/api/mcp/mine`), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user") }, "user lgbk_user"],
+  ["a session's entry with a ${VAR} for a key, and a user-scope entry", { session: () => entryFor(`${origin}/api/mcp/mine`, "${LOGBOOK_KEY}"), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user") }, "user lgbk_user"],
+  ["a session's entry with no address, and a user-scope entry", { session: () => ({ command: "npx" }), user: () => entryFor(`${origin}/api/mcp/user`, "lgbk_user") }, "user lgbk_user"],
+  ["the folder's own entry", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), own: () => entryFor(`${origin}/api/mcp/own`, "lgbk_own") }, "own lgbk_own"],
+  ["the folder's own entry with no key: nothing, not another folder's", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), own: () => entryFor(`${origin}/api/mcp/own`) }, null],
+  ["a user-scope entry with no key: the session's", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), user: () => entryFor(`${origin}/api/mcp/user`) }, "mine lgbk_mine"],
+  ["a user-scope entry with no address: the session's", { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), user: () => ({ command: "npx" }) }, "mine lgbk_mine"],
+  ["a session's entry with no key, and nothing else", { session: () => entryFor(`${origin}/api/mcp/mine`) }, null],
+  ["a session's entry with no address, and nothing else", { session: () => ({ command: "npx" }) }, null],
+];
+
+/** A sandbox with a session started in `project`, and the folder the work is in. */
+function working(t, { session, user, own, file }) {
   const sb = sandbox();
   t.after(sb.cleanup);
-  handler = serve(200, BUILD);
-  const { main, worktree } = repoWithWorktree(sb);
-  const outside = join(sb.root, "outside");
-  mkdirSync(outside);
-  const local = { type: "http", url: `${origin}/api/mcp/local`, headers: { Authorization: "Bearer lgbk_local" } };
-  const user = { type: "http", url: `${origin}/api/mcp/user`, headers: { Authorization: "Bearer lgbk_user" } };
-  writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ mcpServers: { logbook: user }, projects: { [main]: { mcpServers: { logbook: local } } } }));
-  const asked = async (cwd, env) => {
-    requests = [];
-    await loadFrom(sb, cwd, "build", env);
-    return [requests[0].url, requests[0].auth];
-  };
-  assert.deepEqual(await asked(worktree), ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
-  assert.deepEqual(await asked(outside), ["/api/harness/user/stages/build", "Bearer lgbk_user"]);
-  // A session started in the main checkout talks to its local entry, which shadows user scope there.
-  startSession(sb, main);
-  assert.deepEqual(await asked(outside, { CLAUDE_CODE_SESSION_ID: STARTED }), ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
-  // LOGBOOK_API_KEY goes to the server of the entry found the same way, never elsewhere.
-  assert.deepEqual(await asked(outside, { CLAUDE_CODE_SESSION_ID: STARTED, LOGBOOK_API_KEY: "lgbk_env" }), ["/api/harness/local/stages/build", "Bearer lgbk_env"]);
+  const { main } = repoWithWorktree(sb, "other-repo");
+  const projects = { [sb.project]: { mcpServers: { logbook: session() } }, ...(own ? { [main]: { mcpServers: { logbook: own() } } } : {}) };
+  writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ ...(user ? { mcpServers: { logbook: user() } } : {}), projects }));
+  if (file) {
+    mkdirSync(join(main, ".logbook"));
+    writeFileSync(join(main, ".logbook", "logbook.json"), JSON.stringify({ version: 1, ...file() }));
+  }
+  startSession(sb, sb.project);
+  requests = [];
+  evilRequests = [];
+  return { sb, main };
+}
+
+describe("a setup that works without the session's own entry keeps its key, server and board", () => {
+  for (const [what, setup, want] of KEYS_KEPT)
+    test(what, async (t) => {
+      const { sb, main } = working(t, setup);
+      handler = serve(200, BUILD);
+      const r = await loadFrom(sb, main, "build", { CLAUDE_CODE_SESSION_ID: STARTED, ...setup.env });
+      const [board, key] = want ? want.split(" ") : [];
+      assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), want ? [[`/api/harness/${board}/stages/build`, `Bearer ${key}`]] : [], r.stderr);
+      assert.equal(r.stdout, want ? BUILD : "");
+      assert.deepEqual(evilRequests, []);
+    });
+
+  test("LOGBOOK_API_KEY and no other entry: the hosted Logbook, not the session's server", async (t) => {
+    const { sb, main } = working(t, { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine") });
+    // The hosted Logbook is never asked in a test: `fetch` is replaced, and notes what it was given.
+    const [stub, asked] = [join(sb.root, "stub.mjs"), join(sb.root, "asked.json")];
+    writeFileSync(stub, `import { writeFileSync } from "node:fs";\nglobalThis.fetch = async (url, o) => (writeFileSync(${JSON.stringify(asked)}, JSON.stringify([String(url), o.headers.Authorization])), new Response("# From the stub\\n"));\n`);
+    const r = await loadFrom(sb, main, "build", { CLAUDE_CODE_SESSION_ID: STARTED, LOGBOOK_API_KEY: "lgbk_env", LOGBOOK_BOARD: "theirs", NODE_OPTIONS: `--import=${pathToFileURL(stub)}` });
+    assert.equal(r.stdout, "# From the stub\n", r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(asked, "utf8")), ["https://www.logbk.dev/api/harness/theirs/stages/build", "Bearer lgbk_env"]);
+    assert.deepEqual(requests, []);
+  });
+
+  test("signed in on the command line: its answer, for the folder's own board", async (t) => {
+    const elsewhere = "https://logbook.example.com";
+    const { sb, main } = working(t, { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), file: () => ({ board: "theirs", server: elsewhere }) });
+    handler = serve(200, BUILD);
+    const env = { CLAUDE_CODE_SESSION_ID: STARTED };
+    standIn(sb.bin, sb.cliLog, `cat <<'EOF'\n${JSON.stringify({ board: "theirs", markdown: BUILD, stale: false, fetched_at: "2026-12-23T09:00:00.000Z" })}\nEOF`);
+    assert.equal((await loadFrom(sb, main, "build", env)).stdout, BUILD);
+    assert.equal(readFileSync(sb.cliLog, "utf8"), `harness build --board theirs --json --server ${elsewhere}\n`);
+    assert.deepEqual(requests, []);
+  });
+
+  test("not signed in on the command line: the session's entry is next, for a board on its own server", async (t) => {
+    const { sb, main } = working(t, { session: () => entryFor(`${origin}/api/mcp/mine`, "lgbk_mine"), file: () => ({ board: "theirs", server: "https://logbook.example.com" }) });
+    handler = serve(200, BUILD);
+    const env = { CLAUDE_CODE_SESSION_ID: STARTED };
+    standIn(sb.bin, sb.cliLog, "exit 2");
+    // The folder's board is on another server: the key goes nowhere, and one line says why.
+    assert.match((await loadFrom(sb, main, "build", env)).stdout, /^> \*\*Harness not loaded\.\*\*[^\n]+\n$/);
+    assert.deepEqual(requests, []);
+    writeFileSync(join(main, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "theirs", server: origin }));
+    assert.equal((await loadFrom(sb, main, "build", env)).stdout, BUILD);
+    assert.deepEqual(requests.map(({ url, auth }) => [url, auth]), [["/api/harness/theirs/stages/build", "Bearer lgbk_mine"]]);
+  });
 });
 
 test("a transcript that is not a regular file (a FIFO, a symlink) is never opened: prompt, and nothing sent", async (t) => {

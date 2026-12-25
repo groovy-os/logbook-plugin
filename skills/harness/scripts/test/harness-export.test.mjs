@@ -828,6 +828,25 @@ describe("harness-export.mjs over HTTP", () => {
     assert.deepEqual(requests, []);
   });
 
+  test("no key nearer: the entry of the folder the session was started in, for the board named; a user-scope key comes first", async () => {
+    const repo = newRepo();
+    files = FIXTURE;
+    const config = mkdtempSync(join(scratch, "config-"));
+    const [started, session] = ["/work/mine", "0a1b2c3d-1111-4222-8333-444455556666"];
+    const entry = (key) => ({ mcpServers: { logbook: { type: "http", url: `${origin}/api/mcp`, headers: { Authorization: `Bearer ${key}` } } } });
+    mkdirSync(join(config, "projects", "-work-mine"), { recursive: true });
+    writeFileSync(join(config, "projects", "-work-mine", `${session}.jsonl`), `${JSON.stringify({ type: "user", cwd: started })}\n`);
+    const { LOGBOOK_API_KEY, CLAUDE_PROJECT_DIR, ...rest } = GIT_ENV;
+    for (const [user, key] of [[{}, "lgbk_mine"], [entry("lgbk_user"), "lgbk_user"]]) {
+      writeFileSync(join(config, ".claude.json"), JSON.stringify({ ...user, projects: { [started]: entry("lgbk_mine") } }));
+      requests = [];
+      const env = { ...rest, HOME: config, CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: session, LOGBOOK_BOARD: "pantry" };
+      const code = await new Promise((resolve) => execFile(process.execPath, [SCRIPT, repo, "--dry-run"], { env }, (err) => resolve(err ? err.code : 0)));
+      assert.equal(code, 0);
+      assert.ok(requests.length > 0 && requests.every((r) => r.auth === `Bearer ${key}`), key);
+    }
+  });
+
   test("the key never goes to a server a repo file names", async () => {
     // .logbook/logbook.json names another server: its board is not used, and nothing is sent anywhere.
     const repo = newRepo({ ".logbook/logbook.json": '{ "version": 1, "board": "pantry", "server": "https://evil.example" }\n' });

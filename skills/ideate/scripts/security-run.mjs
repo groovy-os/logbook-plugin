@@ -46,7 +46,7 @@ import { fileURLToPath } from "node:url";
 import { KEPT_FILE, RUN_ID_RE, SEVERITIES, TRIAGE_FILE, checkCoverage, checkKept, checkNotes, checkRun, checkRunFindings, checkTriage, parseFingerprint, placeRun } from "../../_shared/scripts/security-rules.mjs";
 import { takeLock, writeWhole } from "../../_shared/scripts/security-store.mjs";
 import { DEFAULT_ORIGIN, originOf, validKey } from "../../harness/scripts/harness-rules.mjs";
-import { readMcpConfig } from "../../harness/scripts/harness-io.mjs";
+import { readMcpConfig, sessionServer } from "../../harness/scripts/harness-io.mjs";
 import { scopeFromMap } from "./security-scope.mjs";
 import {
   Refusal,
@@ -701,7 +701,11 @@ export function serverFor({ envKey = "", mcp = {} }) {
 
 function server() {
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  const s = serverFor({ envKey: process.env.LOGBOOK_API_KEY || "", mcp: readMcpConfig(dir) });
+  const mcp = readMcpConfig(dir);
+  let s = serverFor({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
+  // Rather than assume the hosted one: the entry of the folder this session was started in.
+  const started = s.from === "default" ? sessionServer(mcp) : null;
+  if (started) s = { origin: started.origin, from: "config" };
   process.stdout.write(`server=${s.origin}\nfrom=${s.from}\n${s.note ? `note=${s.note}\n` : ""}`);
   return 0;
 }

@@ -107,8 +107,9 @@ whoever wrote it.
    (`www.logbk.dev`). Never pass `connected_server` to `new-run`. Run `server` from the
    repo being audited (or with `CLAUDE_PROJECT_DIR` set to it): an entry added for one
    repo is kept under that repo's folder, and is found from a linked git worktree of the
-   same repo as well; with `CLAUDE_PROJECT_DIR` not set, so is the one kept under the folder
-   this session was started in. `from=default` in a session whose Logbook tools work means the
+   same repo as well. When neither that nor your user scope has an address, and
+   `CLAUDE_PROJECT_DIR` is not set, the entry with a key kept under the folder this session
+   was started in gives it. `from=default` in a session whose Logbook tools work means the
    entry is kept somewhere this command does not read (another repo's folder, a
    connector): ask the person for the address once and do not assume the hosted one.
 2. **The run folder**, made by the findings store, outside every repo:

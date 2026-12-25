@@ -8,13 +8,11 @@
 //   - the key and the server come only from the person: LOGBOOK_API_KEY, or
 //     the `logbook` MCP server in their own Claude Code config (local scope,
 //     then user scope; from a linked git worktree, the local scope of the
-//     repo's main checkout too). A repo's .mcp.json is never read and nothing is
+//     repo's main checkout too; and, for a command an agent runs that finds
+//     none there, the one filed under the folder its session was started in,
+//     sessionServer). A repo's .mcp.json is never read and nothing is
 //     ${VAR}-expanded (see mcpFromConfig and resolveServer in
 //     harness-rules.mjs);
-//   - a command an agent runs somewhere else (a worktree of another repo, say)
-//     still finds the local-scope entry of the folder its session was started
-//     in, when the session's own transcript says that is where it started
-//     (sessionFolder). That only chooses among the person's own entries;
 //   - a repo file supplies only a board, through the shared board resolver;
 //   - a request carrying the key follows a redirect only to the same host,
 //     and no error text that could quote a header is ever passed on.
@@ -40,6 +38,7 @@ import {
   ownServer,
   parseBoardSh,
   projectDirName,
+  resolveServer,
   sameLogbookHost,
   serverProjects,
   transcriptCwd,
@@ -73,14 +72,6 @@ export const readText = (file) => {
 const plainText = (file) => {
   try {
     return lstatSync(file).isFile() ? readText(file) : null;
-  } catch {
-    return null;
-  }
-};
-
-const real = (path) => {
-  try {
-    return realpathSync(path);
   } catch {
     return null;
   }
@@ -152,6 +143,32 @@ export function mainCheckout(dir) {
   return null;
 }
 
+/**
+ * The `logbook` MCP server's URL and key from the person's own Claude Code
+ * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
+ * does for Claude Code. A local-scope entry is kept under the folder it was
+ * added in, so from a linked git worktree the repo's main checkout is tried
+ * after the folder itself: the same repo, the same person's entry.
+ */
+export function readMcpConfig(dir) {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
+  const dirs = [dir];
+  const add = (d) => {
+    if (d && !dirs.includes(d)) dirs.push(d);
+  };
+  try {
+    add(realpathSync(dir));
+  } catch {}
+  const main = mainCheckout(dir);
+  if (main) {
+    add(main);
+    try {
+      add(realpathSync(main));
+    } catch {}
+  }
+  return mcpFromConfig({ claudeJson: readText(join(configDir, ".claude.json")), projectDirs: dirs });
+}
+
 /** How much of a transcript is read to find where its session started. */
 const TRANSCRIPT_HEAD_BYTES = 256 * 1024;
 
@@ -207,41 +224,41 @@ export function sessionFolder(candidates, claudeDir, id = process.env.CLAUDE_COD
 }
 
 /**
- * The `logbook` MCP server's URL and key from the person's own Claude Code
- * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
- * does for Claude Code. The entry is, in this order:
+ * What to use where nothing nearer gave a key: the entry filed under the folder
+ * this Claude Code session was started in (sessionFolder), as resolveServer
+ * answers for it ({ key, origin, boardUrl }), or null. For an agent working in
+ * another repo's worktree, or in no repo.
  *
- *   1. local scope, filed under `dir` itself;
- *   2. local scope, filed under the repo's main checkout, when `dir` is in a
- *      linked git worktree (mainCheckout): the same repo, the same person's
- *      entry;
- *   3. local scope, filed under the folder this Claude Code session was
- *      started in (sessionFolder): for an agent working in another repo's
- *      worktree, or in no repo;
- *   4. user scope.
+ * `mcp` is readMcpConfig's answer for the folder the work is in. Ask only when
+ * resolveServer had none for it, nor the command line where a script asks that:
+ * a setup that has an answer without this keeps it. So a session started in a
+ * folder with its own entry still sends its scripts' requests with a working
+ * user-scope key, though its own `logbook` tools use that folder's entry.
  *
- * 3 comes before 4 as in Claude Code, where the start folder's local entry
- * shadows the user-scope one: it is the server the session's own `logbook`
- * tools talk to. It is looked for only when CLAUDE_PROJECT_DIR is not set.
- * Claude Code sets that for a hook, to the folder the session was started in,
- * so `dir` is that folder already; an id that disagrees with it is another
- * session's (one that started this one from its shell), and is not followed.
+ * Null as well:
+ *   - when the folder, or its main checkout, has an entry of its own that can't
+ *     be used: it says which Logbook that folder is on, and this one may be
+ *     another;
+ *   - when the session's entry has no address or no key. (LOGBOOK_API_KEY always
+ *     has a server, so with one set this is never asked);
+ *   - when CLAUDE_PROJECT_DIR is set. Claude Code sets it for a hook, to the
+ *     folder the session was started in, so that folder was looked under
+ *     already; an id that disagrees with it is another session's (one that
+ *     started this one from its shell).
  *
- * Every one of them is an entry the person made: no file in a repo names a
- * server or a key, and whichever entry is chosen, its key goes to its own
- * server. LOGBOOK_API_KEY, when set, goes to the server of the entry found
- * this way (resolveServer). `via` is "session" when 3 answered.
+ * It is an entry the person made, and its key goes to its own server: no file in
+ * a repo names either.
  */
-export function readMcpConfig(dir) {
+export function sessionServer(mcp = {}) {
   const { CLAUDE_CONFIG_DIR, CLAUDE_PROJECT_DIR } = process.env;
+  if (mcp.local || CLAUDE_PROJECT_DIR) return null;
   const claudeJson = readText(join(CLAUDE_CONFIG_DIR || homedir(), ".claude.json"));
-  const main = mainCheckout(dir);
-  const projectDirs = [...new Set([dir, real(dir), main, main && real(main)].filter(Boolean))];
-  const found = mcpFromConfig({ claudeJson, projectDirs });
-  if (found.local || CLAUDE_PROJECT_DIR) return found;
   // The transcripts are in ~/.claude, though the config file is beside it.
   const started = sessionFolder(serverProjects({ claudeJson }), CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
-  return started ? { ...mcpFromConfig({ claudeJson, projectDirs: [started] }), via: "session" } : found;
+  if (!started) return null;
+  const { local } = mcpFromConfig({ claudeJson, projectDirs: [started] });
+  const server = resolveServer({ mcp: { local } });
+  return server.skip ? null : server;
 }
 
 /** The shared board resolver's answer for `dir`, checked against `serverUrl`. */
@@ -250,6 +267,14 @@ export async function readBoard(dir, serverUrl) {
   if (serverUrl) args.push("--server", serverUrl);
   return parseBoardSh((await run("sh", args, 2_000)) || "");
 }
+
+const real = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * The person's `logbook` command line, as an absolute path, or null. Looked for

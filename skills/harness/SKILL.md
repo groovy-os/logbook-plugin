@@ -376,10 +376,10 @@ exits `0`:
     MCP server in your own Claude Code config (local scope, then user scope), which the
     script reads itself. In a linked git worktree it also reads the local scope of the
     repo's main checkout, and only when that repo's own `.git` folder lists the worktree.
-    Run from anywhere else by an agent, it reads the local scope of the folder the session
-    was started in, before user scope, and only when the session's own transcript in your
-    Claude folder says it started there. Only ever one of your own entries, with its own
-    server. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
+    When an agent runs it, and neither these nor the command line gives an answer, it uses
+    the entry filed under the folder the session was started in, if that has an address and
+    a key, and only when the session's own transcript in your Claude folder says it started
+    there. Whatever answers without that keeps its answer. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
     is ever expanded, so no environment variable can become a key or a server.
   - A request goes only to that `logbook` server's origin, or to `https://www.logbk.dev`
     when there is only `LOGBOOK_API_KEY`. A redirect is followed only to the same host.
