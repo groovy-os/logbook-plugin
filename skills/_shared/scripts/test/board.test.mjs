@@ -352,6 +352,15 @@ describe("amendment 4 probes, every reader", () => {
     ["a NUL inside the board", file(LOGBK, "log\u0000book"), { reason: "bad-board" }],
     ["a NUL at the end of the server", file(LOGBK + "\u0000"), { reason: "bad-server" }],
     ["a NUL inside the server", file(LOGBK + "/a\u0000b"), { reason: "bad-server" }],
+    // an escaped NUL nobody reads changes nothing, with every reader (plutil
+    // on newer macOS refuses a file for one: board.sh rewrites it first)
+    ["an escaped NUL in an unrelated string", JSON.stringify({ version: 1, board: "logbook", server: LOGBK, note: "a\u0000b" }), ok],
+    ["an escaped NUL in an unrelated key", JSON.stringify({ version: 1, board: "logbook", server: LOGBK, "a\u0000b": 1 }), ok],
+    ["an escaped NUL in a nested string", JSON.stringify({ version: 1, board: "logbook", server: LOGBK, more: { list: ["\u0000"] } }), ok],
+    // an escaped backslash before u0000 is text, not a NUL: left as written
+    ["the text \\u0000 in an unrelated string, beside an escaped NUL", JSON.stringify({ version: 1, board: "logbook", server: LOGBK, note: "a\\u0000b\u0000" }), ok],
+    ["the text \\u0000 in the board, beside an escaped NUL elsewhere", JSON.stringify({ version: 1, board: "log\\u0000", server: LOGBK, note: "\u0000" }), { reason: "bad-board" }],
+    ["an escaped NUL in the version's key", JSON.stringify({ "versio\u0000n": 1, board: "logbook", server: LOGBK }), { reason: "unsupported-version" }],
     // the server is printable ASCII, 0x21-0x7e
     ["a C1 control in the server", file(LOGBK + "/a\u0085b"), { reason: "bad-server" }],
     ["a right-to-left override in the server", file(LOGBK + "/a‮b"), { reason: "bad-server" }],

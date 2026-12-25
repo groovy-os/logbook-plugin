@@ -12,32 +12,40 @@
 // never takes longer than TOTAL_BUDGET_MS: a session must start whatever
 // happens here.
 //
+// As the SessionStart hook (its input on stdin says so) it prints one thing
+// more, after the core: a short card with the board, the session's id, the logs
+// it has claimed and what to do first (skills/_shared/scripts/session-rules.mjs).
+// The card comes whenever a board and a key were found, with or without a
+// harness, and never in a run by hand. Nothing in it can stop the core.
+//
 // Inputs:
 //   LOGBOOK_API_KEY      the key to send, to the server of the person's own
 //                        `logbook` MCP entry, else the hosted Logbook;
 //                        otherwise that entry's bearer header. The entry is
 //                        read by this script from the person's own Claude
 //                        Code config ($CLAUDE_CONFIG_DIR/.claude.json or
-//                        ~/.claude.json: local scope, then user scope). A
+//                        ~/.claude.json: local scope, then user scope; in
+//                        a linked git worktree, the local scope of the
+//                        repo's main checkout as well; and in a command an
+//                        agent runs, the local scope of the folder its
+//                        session was started in, before user scope). See
+//                        readMcpConfig in harness-io.mjs. A
 //                        repo's .mcp.json is never read, and nothing is
-//                        ${VAR}-expanded. The local-scope entry is the one
-//                        filed under the project folder, else under the
-//                        folder this session was started in; then user
-//                        scope; then the local-scope entry under the main
-//                        checkout of the git worktree the project folder is
-//                        in. So it is found from a worktree somewhere else
-//                        (readMcpConfig in harness-io.mjs), and
-//                        LOGBOOK_API_KEY goes to that same entry's server.
+//                        ${VAR}-expanded.
+//   the `logbook` command line, only when there is no key and a board is named:
+//                        `logbook harness …`, with the sign-in the person made
+//                        with it (cliFor in harness-io.mjs). When it isn't
+//                        there, isn't signed in, fails or is slow, nothing is
+//                        printed, as with no key at all.
 //   LOGBOOK_BOARD        and .logbook/logbook.json (its board only; its server
 //                        is only compared with the key's), through the shared
 //                        board resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
-//   CLAUDE_PROJECT_DIR   the repo (default: the current directory)
-//   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands it runs; it
-//                        names the session's transcript in the person's
-//                        config folder, whose first record says where the
-//                        session was started. A config entry is taken as the
-//                        session's only when it is filed under that folder.
+//   CLAUDE_PROJECT_DIR   the repo (default: the current directory). Claude Code
+//                        sets it for a hook, not for the commands an agent runs
+//   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands an agent runs:
+//                        it names the session's transcript, whose first record
+//                        says where the session was started
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -52,8 +60,10 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  CLI_TIMEOUT_MS,
   TOTAL_BUDGET_MS,
   cachePath,
+  cliHarness,
   conditionalHeader,
   decide,
   harnessUrl,
@@ -63,7 +73,9 @@ import {
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { askCli, cliFor, fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
+import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
 const debug = process.env.LOGBOOK_HARNESS_DEBUG === "1";
 const say = (msg) => {
@@ -89,12 +101,97 @@ function writeCache(file, text) {
   }
 }
 
+/** How long to wait for a hook's input once everything else is done. */
+const STDIN_GRACE_MS = 300;
+
+/**
+ * The SessionStart hook's input, or null: read by hand, or from a skill, there
+ * is none, and what stdin is then (a terminal, a pipe nobody closes) must not
+ * hold the load up. So it is read beside the rest, and waited for only a
+ * moment at the end.
+ */
+function hookInput() {
+  if (process.stdin.isTTY) return () => Promise.resolve(null);
+  let text = "";
+  const whole = new Promise((resolve) => {
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => {
+      if (text.length < 1 << 20) text += d;
+    });
+    process.stdin.on("end", () => resolve(text));
+    process.stdin.on("error", () => resolve(""));
+  });
+  return async () => {
+    const got = await Promise.race([whole, new Promise((r) => setTimeout(() => r(text), STDIN_GRACE_MS))]);
+    const input = parseHookInput(got);
+    return input && input.hook_event_name === "SessionStart" ? input : null;
+  };
+}
+
+/** The core as Logbook has it, before anything is cut off it; "" when the board has none, null when it couldn't be read. */
+function coreText(response, cache) {
+  if (response.status === 200) return response.body;
+  if (cache) return cache.markdown;
+  return response.status === 304 ? "" : null;
+}
+
+/**
+ * The card for this session, or "": not a session's start, or it failed. The
+ * gates the core asks for (session-rules.mjs) are remembered here, where the
+ * core is at hand: `core` is its text, "" for a board with none, and null when
+ * it couldn't be read, which changes nothing. `cli`: it came through the
+ * command line, so the session may have no Logbook tools of its own.
+ */
+async function card(waitForInput, board, core, cli) {
+  try {
+    const input = await waitForInput();
+    if (!input) return "";
+    const session = sessionId({ env: process.env, input });
+    forgetOld();
+    let state = loadSession(session);
+    const on = core === null ? state.gates : gatesIn(core);
+    if (session && core !== null && (on.join() !== state.gates.join() || (on.length && state.board !== board))) {
+      if (remember(session, [{ kind: "gate", board, on }])) state = loadSession(session);
+    }
+    if (session && state.cli !== cli) remember(session, [{ kind: "cli", on: cli }]);
+    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted, cli });
+  } catch (err) {
+    say(`no card (${(err && err.name) || "error"})`);
+    return "";
+  }
+}
+
+/** Print the file `out` decided on, then the card. */
+async function print(out, waitForInput, board, core, cli) {
+  // The core first and at once: the card can fail, or wait, without it.
+  if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
+  else say("no harness to print");
+  const more = waitForInput ? await card(waitForInput, board, core, cli) : "";
+  if (more) process.stdout.write(out.print ? `\n${more}` : more);
+}
+
+/** No key: the same file through the person's command line, which keeps the cache itself. False when it had no answer. */
+async function throughCli(target, dir, mcp, waitForInput) {
+  const cli = await cliFor(dir, mcp);
+  if (!cli) return false;
+  const what = target.kind === "core" ? "core" : target.key;
+  const file = cliHarness(await askCli(cli, ["harness", what, "--board", cli.board, "--json"], CLI_TIMEOUT_MS), cli.board);
+  if (!file) return false;
+  const now = new Date().toISOString();
+  const out = file.stale
+    ? decide({ target, cache: { etag: null, fetched_at: file.fetchedAt, markdown: file.markdown }, response: { failure: { kind: "network" } }, now })
+    : decide({ target, cache: null, response: { status: 200, etag: null, body: file.markdown }, now });
+  await print(out, waitForInput, cli.board, file.markdown, true);
+  return true;
+}
+
 async function main(argv) {
   const target = parseTarget(argv[0]);
   if (!target) {
     process.stderr.write("usage: node harness-load.mjs core | <stage key>   (plan, build, design, review)\n");
     return;
   }
+  const waitForInput = target.kind === "core" ? hookInput() : null;
   const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const envKey = process.env.LOGBOOK_API_KEY || "";
 
@@ -102,8 +199,9 @@ async function main(argv) {
   // runs, so nothing can print the key.
   const mcp = readMcpConfig(dir);
   const server = resolveServer({ envKey, mcp });
-  if (mcp.via && mcp.via !== "folder") say(`the logbook entry is the one filed under ${mcp.via === "session" ? "the folder this session was started in" : "the worktree's main checkout"}`);
+  if (mcp.via === "session") say("the logbook entry is the one filed under the folder this session was started in");
   if (server.skip) {
+    if (server.skip === "no-key" && (await throughCli(target, dir, mcp, waitForInput))) return;
     say(`nothing to load (${server.skip})`);
     return;
   }
@@ -127,8 +225,7 @@ async function main(argv) {
   const out = decide({ target, cache, response, now: new Date().toISOString() });
   if (out.remove) rmSync(file, { force: true });
   if (out.write) writeCache(file, out.write);
-  if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
-  else say("no harness to print");
+  await print(out, waitForInput, where.board, coreText(response, cache), false);
 }
 
 // Whatever happens, stop in time and exit 0.

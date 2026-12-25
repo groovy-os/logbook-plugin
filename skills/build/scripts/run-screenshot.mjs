@@ -33,9 +33,9 @@
 // (harness-io.mjs and resolveServer in harness-rules.mjs): LOGBOOK_API_KEY,
 // else the bearer header of the `logbook` MCP server in their own Claude Code
 // config ($CLAUDE_CONFIG_DIR/.claude.json or ~/.claude.json: the local-scope
-// entry filed under the folder, else under the folder the session was started
-// in; then user scope; then the local-scope entry under the main checkout of
-// the git worktree the folder is in). It goes only to that entry's server (the hosted Logbook when
+// entry filed under the folder, else under the main checkout of the git
+// worktree it is in, else under the folder the session was started in; then
+// user scope). It goes only to that entry's server (the hosted Logbook when
 // there is only LOGBOOK_API_KEY). No file in a repo is read for a key or a
 // server: not .mcp.json, not .logbook/logbook.json. The key is never written
 // to stdout, stderr or a file; no message here carries it, a server's message

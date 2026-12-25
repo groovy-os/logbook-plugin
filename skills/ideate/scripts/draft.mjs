@@ -9,11 +9,16 @@
 //                                       write it atomically (refused if invalid);
 //                                       <path> must be ~/.logbook/ideate/<repo>/<slug>/draft.json
 //   node draft.mjs list [--json]        this repo's saved drafts, newest first
+//   node draft.mjs next <path> [--json] where a resumed session goes on: the step
+//                                       (next=; for an audit still running, next=audit:
+//                                       security-run.mjs status <run> names the step),
+//                                       and closer_runs= for triage --also
 //
 // With LOGBOOK_DRAFT set, `path` behaves as if given `--draft $LOGBOOK_DRAFT`
 // (an explicit --draft wins). --json prints { "path", "slug", "given" }.
 //
-// Exit codes: 0 done, 1 the draft is invalid (nothing written), 3 could not run
+// Exit codes: 0 done, 1 the draft is invalid (nothing written; for next,
+// nothing printed but the errors), 3 could not run
 // (including a save path outside the drafts root, or not shaped as above).
 // Rules (validation, paths, listing order) live in draft-rules.mjs.
 
@@ -21,13 +26,14 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { checkDraft, draftPath, draftsRoot, givenDraft, listDrafts, report } from "./draft-rules.mjs";
+import { checkDraft, draftPath, draftsRoot, givenDraft, listDrafts, report, resumePoint } from "./draft-rules.mjs";
 
 const USAGE = `usage:
   node draft.mjs path <slug> [--json]
   node draft.mjs path --draft <path> [--json]
   node draft.mjs save <path>      (draft JSON on stdin)
-  node draft.mjs list [--json]`;
+  node draft.mjs list [--json]
+  node draft.mjs next <path> [--json]`;
 
 class CannotRun extends Error {}
 
@@ -141,12 +147,40 @@ function path(args) {
   return 0;
 }
 
+function next(args) {
+  const json = args.includes("--json");
+  const rest = args.filter((a) => a !== "--json");
+  if (rest.length !== 1) throw new CannotRun(`next needs one draft path\n${USAGE}`);
+  const { path, slug } = givenDraft(rest[0], home());
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new CannotRun(`cannot read ${path}: ${e.code ?? e.message}`);
+  }
+  const result = checkDraft(text, { folder: slug });
+  if (result.errors.length > 0) {
+    process.stderr.write(report(result));
+    return 1;
+  }
+  const r = resumePoint(JSON.parse(text));
+  if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+  else {
+    const lines = [`next=${r.next}`, `status=${r.status}`, `mode=${r.mode ?? ""}`];
+    if (r.run) lines.push(`run=${r.run}`);
+    if (r.closer_runs?.length) lines.push(`closer_runs=${r.closer_runs.join(",")}`);
+    process.stdout.write(lines.join("\n") + "\n");
+  }
+  return 0;
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   try {
     if (cmd === "path") return path(rest);
     if (cmd === "save" && rest.length === 1) return save(rest[0]);
     if (cmd === "list" && rest.every((a) => a === "--json")) return list(rest.includes("--json"));
+    if (cmd === "next") return next(rest);
     throw new CannotRun(`unknown command\n${USAGE}`);
   } catch (e) {
     process.stderr.write(`draft: ${e.message}\n`);

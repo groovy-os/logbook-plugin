@@ -10,6 +10,7 @@ import {
   STAGE_SKILLS,
   boardFromMcpUrl,
   cachePath,
+  claudeSessionId,
   clamp,
   conditionalHeader,
   decide,
@@ -21,10 +22,8 @@ import {
   parseBoardSh,
   parseCache,
   mcpFromConfig,
-  parseGitFile,
   projectDirName,
   serverProjects,
-  sessionId,
   transcriptCwd,
   validKey,
   parseTarget,
@@ -184,15 +183,9 @@ test("transcriptCwd: the first record's own folder, and nothing a record merely 
   assert.equal(transcriptCwd("garbage\n" + first), "/work/app_v2");
 });
 
-test("sessionId: a UUID or nothing, since it becomes a file name", () => {
-  assert.equal(sessionId("D27DCA54-b68f-4a45-9e34-99f326feca1a"), "d27dca54-b68f-4a45-9e34-99f326feca1a");
-  for (const bad of [undefined, "", "abc", "../../etc/passwd", "d27dca54-b68f-4a45-9e34-99f326feca1a/..", "d27dca54-b68f-4a45-9e34-99f326feca1a\n"]) assert.equal(sessionId(bad), null);
-});
-
-test("parseGitFile: a linked worktree's one-line .git file", () => {
-  assert.equal(parseGitFile("gitdir: /work/app/.git/worktrees/wt\n"), "/work/app/.git/worktrees/wt");
-  assert.equal(parseGitFile("gitdir: ../app/.git/worktrees/wt"), "../app/.git/worktrees/wt");
-  for (const bad of [null, "", "gitdir: \n", "gitdir:/x\n", "x\ngitdir: /x\n", "gitdir: /x\ngitdir: /y\n", "ref: refs/heads/main\n"]) assert.equal(parseGitFile(bad), null);
+test("claudeSessionId: a UUID or nothing, since it becomes a file name", () => {
+  assert.equal(claudeSessionId("0A1B2C3D-1111-4222-8333-444455556666"), "0a1b2c3d-1111-4222-8333-444455556666");
+  for (const bad of [undefined, "", "abc", "../../etc/passwd", "0a1b2c3d-1111-4222-8333-444455556666/..", "0a1b2c3d-1111-4222-8333-444455556666\n"]) assert.equal(claudeSessionId(bad), null);
 });
 
 test("MCP config: ${VAR} is never expanded, in any value", () => {

@@ -4,6 +4,8 @@
 //
 // The format is defined in ../references/draft-format.md.
 
+import { BOARD_RE, RUN_ID_RE, isTime, parseFingerprint } from "../../_shared/scripts/security-rules.mjs";
+
 export const VERSION = 1;
 export const STATUSES = ["understanding", "reading", "asking", "drafting", "ready", "filed"];
 export const DEPTHS = ["quick", "standard", "deep"];
@@ -33,8 +35,34 @@ export const SAID_TOTAL_MAX = 20000; // everything in `said` together
 // Mode ids a draft may carry: the built ones have a file in references/modes/;
 // the planned ones are named so a viewer can label them. Unknown ids are a
 // warning, not an error, so a new mode does not break an older viewer.
-export const MODES_BUILT = ["feature"];
-export const MODES_PLANNED = ["security", "cleanup", "e2e", "frontend", "backend"];
+export const MODES_BUILT = ["feature", "security"];
+export const MODES_PLANNED = ["cleanup", "e2e", "frontend", "backend"];
+// Built modes whose file says `Shape: audit-led`: they run their own steps 3
+// and 4 (findings, then triage) and keep an `audit` record in the draft.
+export const MODES_AUDIT = ["security"];
+// How far an audit's run has got: running (the run's own ledger, read with
+// security-run.mjs status, says where it stands), then stored (merged into the
+// findings store; triage reads it from there). A resumed session goes on from
+// here.
+export const AUDIT_STAGES = ["running", "stored"];
+// Keys that would put a finding's text into the draft. The draft points at the
+// run folder; the findings stay there.
+const FINDING_KEYS = ["findings", "verdicts", "merged"];
+// The audit record's keys: a closed set, so nothing else can be put in the
+// draft (no title, no note, no finding text). Everything else about the run,
+// its lanes, batches and coverage, is in the run's ledger.
+export const AUDIT_KEYS = ["run", "server", "board", "stage", "closer_runs"];
+
+/** A server origin: http(s), a host, maybe a port; no path, query or credentials. */
+function isOrigin(x) {
+  if (!isString(x)) return false;
+  try {
+    const u = new URL(x);
+    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password && u.origin === x;
+  } catch {
+    return false;
+  }
+}
 
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -184,6 +212,7 @@ export function checkDraft(text, { folder } = {}) {
   if (v.has(d, "version") && d.version !== VERSION) err("unsupported-version", "version", `version ${JSON.stringify(d.version)} is not supported (expected ${VERSION})`);
   const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
   const opening = status === "understanding";
+  const auditLed = MODES_AUDIT.includes(d.mode);
   // mode: null only while the session opens (status understanding), before the
   // person has said what kind of session it is.
   if (v.has(d, "mode")) {
@@ -250,6 +279,17 @@ export function checkDraft(text, { folder } = {}) {
   // marks UI work (it makes logbook:loop require a UX spec), or null for none.
   const uiLabel = "ui_label" in d ? d.ui_label : undefined;
   if (uiLabel !== undefined && uiLabel !== null) v.nonEmpty(uiLabel, "ui_label");
+
+  // ---- audit: an audit-led mode's run, by reference only
+  for (const k of FINDING_KEYS) if (k in d) err("findings-in-draft", k, `the draft holds no findings; they stay in the run folder (audit.run)`);
+  if ("audit" in d && d.audit !== null) {
+    if (!auditLed) v.bad("audit", `only an audit-led mode (${MODES_AUDIT.join(", ")}) keeps an audit record`);
+    else if (v.object(d.audit, "audit")) checkAudit(d.audit, v, err);
+  }
+  if (auditLed && status !== null && at(status, "asking")) {
+    if (!isObject(d.audit)) err("incomplete", "audit", `at ${status} an audit's draft records its run (audit)`);
+    else if (d.audit.stage !== "stored") err("incomplete", "audit.stage", `at ${status} the run is in the findings store (stage stored); triage reads it from there`);
+  }
 
   // ---- touches
   const touched = new Set(); // "repo\nnode" and "repo\nnode\nnew"
@@ -493,6 +533,41 @@ export function checkDraft(text, { folder } = {}) {
             }
           }
         });
+        // closes: an audit's fix log names the findings it closes, by
+        // fingerprint, so filing records each decision in triage.json.
+        // not_a_problem: a log that writes down why findings decided "Not a
+        // problem" are safe names them here instead; filing records nothing
+        // for them (their decision was recorded at triage). Every audit log
+        // names at least one finding, and a finding is named by one log only.
+        const named = new Map();
+        let docLog = null;
+        const fingerprints = (l, key, k) => {
+          if (!(key in l)) return [];
+          if (!auditLed) {
+            v.bad(`${k}.${key}`, "only an audit-led mode's logs name findings");
+            return [];
+          }
+          if (!v.array(l[key], `${k}.${key}`)) return [];
+          l[key].forEach((fp, j) => {
+            if (!parseFingerprint(fp)) return v.bad(`${k}.${key}[${j}]`, "a finding's fingerprint, <kind>:<path>#<symbol>");
+            if (named.has(fp)) err("duplicate-id", `${k}.${key}[${j}]`, `${fp} is already named by ${named.get(fp)}; one log per finding`);
+            else named.set(fp, k);
+          });
+          return l[key];
+        };
+        p.logs.forEach((l, i) => {
+          if (!isObject(l)) return;
+          const k = `plan.logs[${i}]`;
+          const closes = fingerprints(l, "closes", k);
+          const safe = fingerprints(l, "not_a_problem", k);
+          if (auditLed && Array.isArray(l.not_a_problem) && l.not_a_problem.length > 0) {
+            if (docLog !== null) err("duplicate-id", `${k}.not_a_problem`, `${docLog} is already the documentation log; one log holds every not-a-problem line`);
+            else docLog = k;
+          }
+          if (auditLed && status !== null && at(status, "ready") && closes.length === 0 && safe.length === 0 && !(Array.isArray(l.not_a_problem) && l.not_a_problem.length > 0)) {
+            err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint (a log writing down why findings are not a problem names them in not_a_problem)");
+          }
+        });
         const cycle = findCycle(p.logs);
         if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.join(" → ")}`);
       }
@@ -577,6 +652,79 @@ export function checkDraft(text, { folder } = {}) {
   }
 
   return { errors: sort(errors), warnings: sort(warnings) };
+}
+
+/** An audit's run folder: <home>/.logbook/security/<host>/<board>/runs/<run id>, absolute. */
+function isRunFolder(path) {
+  if (!isString(path) || !path.startsWith("/")) return false;
+  const parts = path.split("/").slice(1);
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
+  const tail = parts.slice(-6);
+  return (
+    tail.length === 6 &&
+    tail[0] === ".logbook" &&
+    tail[1] === "security" &&
+    /^[a-z0-9._-]+$/.test(tail[2]) &&
+    BOARD_RE.test(tail[3]) &&
+    tail[4] === "runs" &&
+    RUN_ID_RE.test(tail[5])
+  );
+}
+
+function checkAudit(a, v, err) {
+  const closed = (obj, allowed, at) => {
+    for (const k of Object.keys(obj)) if (!allowed.includes(k)) err("findings-in-draft", `${at}.${k}`, `${at} holds only ${allowed.join(", ")}; findings and their text stay in the run folder (audit.run)`);
+  };
+  closed(a, AUDIT_KEYS, "audit");
+  if (v.has(a, "run", "audit") && !isRunFolder(a.run)) v.bad("audit.run", "the run folder security-store.mjs new-run made: ~/.logbook/security/<server host>/<board>/runs/<run id>, as an absolute path");
+  if (v.has(a, "server", "audit") && !isOrigin(a.server)) v.bad("audit.server", "the server's origin, https://host[:port], no path");
+  if (v.has(a, "board", "audit") && !(isString(a.board) && BOARD_RE.test(a.board))) v.bad("audit.board", "the board's slug");
+  if (v.has(a, "stage", "audit")) v.oneOf(a.stage, AUDIT_STAGES, "audit.stage");
+  // closer_runs: the Look closer runs made in this session, by run id, so a
+  // resumed triage selects their findings too (security-run.mjs triage --also).
+  if ("closer_runs" in a && v.array(a.closer_runs, "audit.closer_runs")) {
+    const seen = new Set();
+    a.closer_runs.forEach((id, i) => {
+      if (!(isString(id) && RUN_ID_RE.test(id))) return v.bad(`audit.closer_runs[${i}]`, "a run id, as security-store.mjs new-run made it");
+      if (seen.has(id)) err("duplicate-id", `audit.closer_runs[${i}]`, `${id} is listed twice`);
+      seen.add(id);
+    });
+  }
+}
+
+/**
+ * Where a saved session goes on. Interview-led drafts follow their status (the
+ * resume table in SKILL.md); an audit-led draft at `reading` goes on with its
+ * run (next `audit`: security-run.mjs status names the step) until the run is
+ * stored. Returns { status, mode, next, run?, closer_runs? }: `next` is one of
+ * understanding, reading, audit, findings, questions, triage, plan, filing,
+ * done.
+ */
+export function resumePoint(d) {
+  const out = { status: d.status, mode: d.mode ?? null };
+  const auditLed = MODES_AUDIT.includes(d.mode);
+  const a = auditLed && isObject(d.audit) ? d.audit : null;
+  if (a) {
+    out.run = a.run;
+    out.closer_runs = Array.isArray(a.closer_runs) ? a.closer_runs.filter((id) => isString(id)) : [];
+  }
+  switch (d.status) {
+    case "understanding":
+      return { ...out, next: "understanding" };
+    case "reading":
+      if (!a) return { ...out, next: "reading" };
+      return { ...out, next: a.stage === "stored" ? "findings" : "audit" };
+    case "asking":
+      return { ...out, next: auditLed ? "triage" : "questions" };
+    case "drafting":
+      return { ...out, next: "plan" };
+    case "ready":
+      return { ...out, next: "filing" };
+    case "filed":
+      return { ...out, next: "done" };
+    default:
+      return { ...out, next: "understanding" };
+  }
 }
 
 function checkExternal(d, key, k, v) {

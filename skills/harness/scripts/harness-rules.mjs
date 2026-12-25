@@ -28,6 +28,8 @@ export const CORE_BUDGET = 8_000;
 export const FETCH_TIMEOUT_MS = 2_000;
 /** The loader stops, silently, after this long whatever it is doing. */
 export const TOTAL_BUDGET_MS = 8_000;
+/** How long the `logbook` command line may take for one answer, when there is no key. */
+export const CLI_TIMEOUT_MS = 5_000;
 /** Redirects followed, and only to the same host (give or take a leading `www.`). */
 export const MAX_REDIRECTS = 2;
 /** Where a key from LOGBOOK_API_KEY goes when nothing names a server. */
@@ -208,10 +210,9 @@ export function mcpFromConfig({ claudeJson = null, projectDirs = [], name = MCP_
 
 /**
  * The folders in the person's own Claude Code config that have a `name`
- * server filed under them (local scope): the keys of `projects`. The two
- * lookups below (the session's folder, a worktree's main checkout) only ever
- * choose among these, so the most a folder on disk can do is pick one of the
- * person's own entries: a key always travels with the server the person filed
+ * server filed under them (local scope): the keys of `projects`. The lookup
+ * by the session's start folder (sessionFolder in harness-io.mjs) only ever
+ * chooses among these: a key always travels with the server the person filed
  * it with.
  */
 export function serverProjects({ claudeJson = null, name = MCP_NAME }) {
@@ -256,14 +257,7 @@ export function transcriptCwd(head) {
 }
 
 /** A session id as Claude Code writes it (a UUID), or null: it becomes a file name. */
-export const sessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
-
-/** The path in a linked worktree's `.git` file (`gitdir: <path>`), or null. */
-export function parseGitFile(text) {
-  if (typeof text !== "string") return null;
-  const m = text.match(/^gitdir: ([^\r\n\0]+)\r?\n?$/);
-  return m && m[1].trim() ? m[1].trim() : null;
-}
+export const claudeSessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
 
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */
 export function parseBoardSh(text) {
@@ -318,6 +312,53 @@ export function resolveBoard({ bs = {}, boardUrl = null }) {
   if (bs.source === "default" && (bs.reason === "server-mismatch" || bs.reason === "bad-server") && bs.file_board)
     return { mismatch: bs.file_server || "an invalid server" };
   return { board: boardUrl ? boardFromMcpUrl(boardUrl) : null };
+}
+
+// ---------------------------------------------------------------------------
+// No key: the `logbook` command line
+//
+// A person signed in with `logbook login` reaches every board of theirs from
+// any folder, so where no key is found the command line is asked instead. The
+// plugin never opens its store and never sees its token.
+
+/** The server the person's own `logbook` MCP entry names, or null. */
+export function ownServer(mcp = {}) {
+  const own = mcp.local || mcp.user || null;
+  return own ? originOf(own.url) : null;
+}
+
+/** The hosted Logbook as the command line records it: board.sh drops the `www.`, a sign-in keeps it. */
+const asSignedIn = (origin) => (sameLogbookHost(DEFAULT_ORIGIN, origin) ? DEFAULT_ORIGIN : origin);
+
+/**
+ * What to ask the command line for: { board, server }, or null when no board is
+ * named (it is never guessed). `bs` is board.sh's answer, given ownServer's
+ * when there is one. `server` is the one the sign-in must be for:
+ *   the person's own MCP entry's, when they have one that holds no key;
+ *   else, for a board out of the repo's file, the file's. The command line only
+ *   uses a sign-in made for that very server, and asks nothing of any other;
+ *   else null, the one they signed in to.
+ */
+export function cliRoute({ mcp = {}, bs = {} }) {
+  const own = ownServer(mcp);
+  const { board } = resolveBoard({ bs, boardUrl: own ? (mcp.local || mcp.user).url : null });
+  if (!board) return null;
+  if (own) return { board, server: asSignedIn(own) };
+  if (bs.source !== "file") return { board, server: null };
+  const server = originOf(bs.file_server);
+  return server ? { board, server: asSignedIn(server) } : null;
+}
+
+/** `logbook harness … --json`'s answer as { markdown, stale, fetchedAt }, or null when it isn't one for this board. */
+export function cliHarness(text, board) {
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || v.board !== board || typeof v.markdown !== "string") return null;
+  return { markdown: v.markdown, stale: v.stale === true, fetchedAt: typeof v.fetched_at === "string" ? v.fetched_at : "an unknown date" };
 }
 
 /** The one line printed when the repo file's server isn't the key's. */
@@ -487,4 +528,187 @@ export function decide({ target, cache, response, now }) {
   const failure = response && response.failure ? response.failure : { status };
   if (!cache || isEmptyHarness(cache.markdown)) return out(unavailableNote(failure));
   return out(staleNote(cache.fetched_at, failure) + "\n" + cache.markdown);
+}
+
+// ---------------------------------------------------------------------------
+// What the harness should learn (logbook LOG-223)
+//
+// The arguments for `propose_harness_change`, as far as they can be worked out
+// without judgement: which kind of failure review sent back twice, with the
+// evidence, and what to say about a rule that contradicts something. The words
+// of a new or edited rule are the agent's. With no harness, all of it is empty.
+
+/** What the tool takes (logbook lib/harness/rules.ts). */
+const EVIDENCE_MIN = 2;
+const EVIDENCE_MAX = 10;
+const QUOTE_MAX = 1_000;
+const SESSION_QUOTE_MAX = 300;
+
+const oneLine = (s, max) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + "…";
+};
+
+/** The entries a harness file holds, as number → version, from their cite lines. */
+export function entryVersions(markdown) {
+  const out = new Map();
+  if (typeof markdown !== "string") return out;
+  for (const m of markdown.matchAll(/^\*[a-z]+ #(\d+) · v(\d+)/gm)) out.set(Number(m[1]), Number(m[2]));
+  return out;
+}
+
+// Who may write to the repo, as GitHub labels a comment's author. Anyone can
+// comment on a public pull request; only these can send work back.
+const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+// The heading logbook:review posts; an older or hand-written one ("## Review: …") is not read.
+const REVIEW_RE = /^## Review — (.*) — round (\d+)\s*$/;
+const REF_RE = /[A-Z][A-Z0-9]*-\d+/;
+// A tag ends a line of the finding, in backticks or not, with a full stop or
+// not. Of two rules it names, the first is the one.
+const TAG_RE = /`?\[kind:\s*([a-z0-9][a-z0-9-]*)(?:\s*[·,;|]\s*rules?\s*#(\d+)(?:\s*(?:,|and)\s*#\d+)*)?\s*\]`?[.,;]?[ \t]*$/gim;
+
+/** A review's log and round, from its heading; null when the comment isn't one. */
+function reviewHeading(body) {
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("## Review — ")) continue;
+    const m = line.slice(0, 300).match(REVIEW_RE);
+    const ref = m && m[1].match(REF_RE);
+    if (ref) return { ref: ref[0], round: Number(m[2]) };
+  }
+  return null;
+}
+
+/** The findings under Must fix: each top-level bullet or number, with every line that belongs to it. */
+function mustFix(body) {
+  const section = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
+  const out = [];
+  for (const line of section.split("\n").slice(1)) {
+    if (/^(?:[-*]|\d{1,3}[.)]) /.test(line)) out.push(line.slice(line.indexOf(" ") + 1));
+    else if (out.length) out[out.length - 1] += `\n${line}`;
+  }
+  return out;
+}
+
+/**
+ * The Must fix findings of every review that sent work back, from pull requests
+ * as `gh pr … --json number,comments` gives them: [{ ref, pr, round, failure,
+ * rule, quote }], in the order given. `failure` is null with no readable tag.
+ */
+function sentBack(prs) {
+  const out = [];
+  for (const pr of prs || []) {
+    for (const c of pr.comments || []) {
+      // The author first: nothing an outsider wrote is read at all.
+      if (!REVIEWERS.includes(c.authorAssociation) || typeof c.body !== "string") continue;
+      const body = c.body.replace(/\r\n/g, "\n");
+      const head = reviewHeading(body);
+      if (!head || !body.includes("**Verdict: CHANGES REQUESTED**")) continue;
+      for (const finding of mustFix(body)) {
+        const tag = [...finding.matchAll(TAG_RE)].at(-1);
+        out.push({
+          ref: head.ref,
+          pr: pr.number,
+          round: head.round,
+          failure: tag ? tag[1].toLowerCase() : null,
+          rule: tag && tag[2] ? Number(tag[2]) : null,
+          quote: oneLine(finding.replace(TAG_RE, ""), QUOTE_MAX),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** The tagged findings. One with no `[kind: …]` tag has no kind, so it is no repeat of anything. */
+export function reviewFindings(prs) {
+  return sentBack(prs).filter((f) => f.failure);
+}
+
+/**
+ * How many findings of a pull request's latest send-back have no tag that can be
+ * read, as { round, untagged, of }; null when every one has, or there is none.
+ */
+export function untaggedFindings(pr) {
+  const all = sentBack([pr]);
+  const round = Math.max(...all.map((f) => f.round));
+  const latest = all.filter((f) => f.round === round);
+  const untagged = latest.filter((f) => !f.failure).length;
+  return untagged ? { round, untagged, of: latest.length } : null;
+}
+
+/** The kinds in use, the most used first, so a reviewer reuses one instead of making up another. */
+export function kindsInUse(findings) {
+  const n = new Map();
+  for (const f of findings) n.set(f.failure, (n.get(f.failure) || 0) + 1);
+  return [...n].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([k]) => k);
+}
+
+/** The rule most of these findings name, the last named on a tie; null when none names one. */
+function ruleOf(findings) {
+  const n = new Map();
+  let best = null;
+  for (const { rule } of findings) {
+    if (!rule) continue;
+    n.set(rule, (n.get(rule) || 0) + 1);
+    if (best === null || n.get(rule) >= n.get(best)) best = rule;
+  }
+  return best;
+}
+
+/**
+ * The kinds of failure sent back at least twice, each as one candidate citing
+ * every send-back: an edit of the rule its findings name (it was not enough),
+ * else an add. Two findings of one kind in one round are one send-back, and
+ * two kinds that name one broad rule are two kinds. `pr`, when given, keeps
+ * only repeats that pull request is part of.
+ */
+export function repeatedFailures({ findings, harness, pr = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return [];
+  const out = [];
+  for (const failure of new Set(findings.map((f) => f.failure))) {
+    const all = findings.filter((f) => f.failure === failure);
+    const sent = all.filter((f, i) => i === all.findIndex((g) => g.pr === f.pr && g.round === f.round));
+    if (sent.length < EVIDENCE_MIN || (pr !== null && !sent.some((f) => f.pr === pr))) continue;
+    const rule = ruleOf(all);
+    out.push({
+      ...(rule ? { action: "edit", number: rule } : { action: "add" }),
+      ...(versions.has(rule) ? { expected_version: versions.get(rule) } : {}),
+      failure,
+      evidence: sent.slice(-EVIDENCE_MAX).map((f) => ({
+        kind: "review",
+        ref: f.ref,
+        quote: oneLine(`Round ${f.round} of PR #${f.pr}: ${f.quote}`, QUOTE_MAX),
+      })),
+    });
+  }
+  return out;
+}
+
+/**
+ * The proposal for a rule that contradicts another rule, or the code: an edit
+ * when `body` gives its new words, else a retirement. `rule` is { number,
+ * quote }, the one to change; `against` is { where, quote }, where being
+ * "rule #14" or "path/to/file:42". Null when no harness is loaded; throws when
+ * a side is missing, so a contradiction is never dropped in silence.
+ */
+export function conflictProposal({ harness, rule, against, body = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return null;
+  const has = (s) => typeof s === "string" && s.trim() !== "";
+  if (!rule || !Number.isSafeInteger(rule.number) || rule.number < 1 || !has(rule.quote))
+    throw new Error('a conflict needs "rule": {"number", "quote"}');
+  if (!against || !has(against.where) || !has(against.quote)) throw new Error('a conflict needs "against": {"where", "quote"}');
+  const where = oneLine(against.where, 200);
+  return {
+    action: has(body) ? "edit" : "retire",
+    number: rule.number,
+    ...(versions.has(rule.number) ? { expected_version: versions.get(rule.number) } : {}),
+    ...(has(body) ? { body } : {}),
+    reason: `Rule #${rule.number} contradicts ${where}.`,
+    evidence: [
+      { kind: "session", quote: oneLine(`Rule #${rule.number}: ${rule.quote}`, SESSION_QUOTE_MAX) },
+      { kind: "session", quote: oneLine(`${where}: ${against.quote}`, SESSION_QUOTE_MAX) },
+    ],
+  };
 }

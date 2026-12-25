@@ -1,8 +1,9 @@
 // The loader end to end, against a stub Logbook on 127.0.0.1. Each run gets
 // its own home folder (the cache), Claude config folder (CLAUDE_CONFIG_DIR,
 // where the `logbook` MCP server's URL and key are written) and project
-// folder. A `claude` on PATH is a tripwire: the loader must never run it.
-// Nothing touches the network.
+// folder. A `claude` on PATH is a tripwire: the loader must never run it. So is
+// a `logbook`, unless a test puts a stand-in there: it may run only where there
+// is no key. Nothing touches the network.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -14,6 +15,7 @@ import { dirname, join } from "node:path";
 import { mainCheckout, sessionFolder } from "../harness-io.mjs";
 import { projectDirName } from "../harness-rules.mjs";
 import { fileURLToPath } from "node:url";
+import { loadSession, remember } from "../../../_shared/scripts/session-store.mjs";
 
 const LOADER = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-load.mjs");
 const KEY = "lgbk_test_key";
@@ -94,6 +96,13 @@ const serve = (status, body = "", headers = {}) => (req, res) => {
 // One sandbox per test: a home, a Claude config folder, a project folder, and
 // the tripwire `claude`.
 
+/** A `logbook` in `dir` that notes its arguments, one run a line, then does `body`. */
+function standIn(dir, log, body) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "logbook"), `#!/bin/sh\necho "$*" >> "${log}"\necho "warning: words for a person" >&2\n${body}\n`);
+  chmodSync(join(dir, "logbook"), 0o755);
+}
+
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "harness-load-"));
   const home = join(root, "home");
@@ -104,9 +113,11 @@ function sandbox() {
   const log = join(root, "claude-ran.log");
   writeFileSync(join(bin, "claude"), `#!/bin/sh\necho "$*" >> "${log}"\nexit 1\n`);
   chmodSync(join(bin, "claude"), 0o755);
+  const cliLog = join(root, "logbook-ran.log");
+  standIn(bin, cliLog, "exit 2");
   const cacheFile = (what = "core.json", board = "logbook", o = origin) =>
     join(home, ".logbook", "harness", new URL(o).host.replace(/[^a-z0-9.-]/g, "_"), board, what);
-  return { root, home, config, project, bin, log, cacheFile, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, home, config, project, bin, log, cliLog, cacheFile, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /**
@@ -330,7 +341,7 @@ test("the key from user scope; a repo's .mcp.json is never read, even approved",
 // From a worktree away from the folder the `logbook` server was added in
 // (LOG-321). The entry is still only ever one from the person's own config.
 
-const SESSION = "0a1b2c3d-1111-4222-8333-444455556666";
+const STARTED = "0a1b2c3d-1111-4222-8333-444455556666";
 const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe", env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
 
@@ -342,7 +353,8 @@ function repoWithWorktree(sb, name = "main-checkout", wt = "elsewhere/wt") {
   git(main, "commit", "-q", "--allow-empty", "-m", "first");
   mkdirSync(dirname(join(sb.root, wt)), { recursive: true });
   git(main, "worktree", "add", "-q", join(sb.root, wt), "-b", "work");
-  return { main, worktree: join(sb.root, wt) };
+  // As Claude Code files an entry: under the real path.
+  return { main: realpathSync(main), worktree: join(sb.root, wt) };
 }
 
 /** The config: a `logbook` server filed under each of `dirs` (local scope), as { dir: [url, key] }. */
@@ -356,7 +368,7 @@ function fileEntries(sb, dirs) {
  * no folder, then the first that names it. `text` writes something else;
  * `cwd` is the folder as Claude Code recorded it, when not `dir` as given.
  */
-function startSession(sb, dir, id = SESSION, text = null, cwd = dir) {
+function startSession(sb, dir, id = STARTED, text = null, cwd = dir) {
   const folder = join(sb.config, "projects", projectDirName(dir));
   mkdirSync(folder, { recursive: true });
   const line = (o) => `${JSON.stringify(o)}\n`;
@@ -388,7 +400,6 @@ test("from a git worktree, the entry filed under its main checkout is found", as
   const r = await loadFrom(sb, worktree, "build");
   assert.equal(r.stdout, BUILD, r.stderr);
   assert.deepEqual(requests, [{ url: "/api/harness/logbook/stages/build", auth: `Bearer ${KEY}`, inm: undefined }]);
-  assert.match(r.stderr, /the logbook entry is the one filed under the worktree's main checkout/);
   assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
   // From a folder inside the worktree too.
   mkdirSync(join(worktree, "src"));
@@ -406,29 +417,74 @@ test("from any folder, the entry filed under the folder the session was started 
   t.after(sb.cleanup);
   requests = [];
   handler = serve(200, BUILD, { ETag: '"b1"' });
-  // The session started in `project`; the work is in a worktree of another repository.
+  // The session started in `project`; the work is in a worktree of another repository, which has no entry.
   const { main, worktree } = repoWithWorktree(sb, "other-repo");
-  fileEntries(sb, { [sb.project]: [`${origin}/api/mcp/logbook`, KEY], [main]: [`${origin}/api/mcp/other`, "lgbk_other"] });
+  const mine = { [sb.project]: [`${origin}/api/mcp/logbook`, KEY] };
+  fileEntries(sb, mine);
   startSession(sb, sb.project);
-  const r = await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION });
+  const r = await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: STARTED });
   assert.equal(r.stdout, BUILD, r.stderr);
-  // The session's own entry, before the main checkout's.
   assert.deepEqual(requests, [{ url: "/api/harness/logbook/stages/build", auth: `Bearer ${KEY}`, inm: undefined }]);
   assert.match(r.stderr, /the logbook entry is the one filed under the folder this session was started in/);
   assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
 
-  // No session id, an id that is not one, or a session nobody started: the main checkout's entry.
-  for (const id of [undefined, "", "../../project", "0a1b2c3d-1111-4222-8333-000000000000"]) {
-    requests = [];
-    await loadFrom(sb, worktree, "build", id === undefined ? {} : { CLAUDE_CODE_SESSION_ID: id });
-    assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/other/stages/build", "Bearer lgbk_other"], String(id));
-  }
-  // And with no entry under either, nothing: no key is guessed from another folder's entry.
-  fileEntries(sb, { [join(sb.root, "unrelated")]: [`${origin}/api/mcp/logbook`, KEY] });
+  // No session id, an id that is not one, or a session nobody started: no key is guessed from another folder's entry.
   requests = [];
-  const none = await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION });
-  assert.equal(none.stdout, "");
-  assert.match(none.stderr, /nothing to load \(no-key\)/);
+  for (const id of [undefined, "", "../../project", "0a1b2c3d-1111-4222-8333-000000000000"]) {
+    const none = await loadFrom(sb, worktree, "build", id === undefined ? {} : { CLAUDE_CODE_SESSION_ID: id });
+    assert.equal(none.stdout, "", String(id));
+    assert.match(none.stderr, /nothing to load \(no-key\)/, String(id));
+  }
+  // Nor when the session's own folder has no entry.
+  fileEntries(sb, { [join(sb.root, "unrelated")]: [`${origin}/api/mcp/logbook`, KEY] });
+  assert.match((await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: STARTED })).stderr, /nothing to load \(no-key\)/);
+  assert.equal(requests.length, 0);
+
+  // An entry for the very repository the worktree is of comes before the session's.
+  fileEntries(sb, { ...mine, [main]: [`${origin}/api/mcp/other`, "lgbk_other"] });
+  await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: STARTED });
+  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/other/stages/build", "Bearer lgbk_other"]);
+});
+
+test("with no CLAUDE_CONFIG_DIR the transcripts are in ~/.claude, beside the config file, and nowhere else", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, BUILD);
+  const outside = join(sb.root, "outside");
+  mkdirSync(outside);
+  fileEntries(sb, { [sb.project]: [`${origin}/api/mcp/logbook`, KEY] });
+  writeFileSync(join(sb.home, ".claude.json"), readFileSync(join(sb.config, ".claude.json")));
+  const from = () =>
+    new Promise((resolve) => {
+      const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, LOGBOOK_HARNESS_DEBUG: "1", CLAUDE_CODE_SESSION_ID: STARTED };
+      execFile(process.execPath, [LOADER, "build"], { cwd: outside, env, timeout: 20_000 }, (err, stdout, stderr) => resolve({ stdout, stderr }));
+    });
+  // ~/projects is where many people keep their repositories: nothing in it is a transcript.
+  startSession({ ...sb, config: sb.home }, sb.project);
+  let r = await from();
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /nothing to load \(no-key\)/);
+  assert.equal(requests.length, 0);
+  startSession({ ...sb, config: join(sb.home, ".claude") }, sb.project);
+  r = await from();
+  assert.equal(r.stdout, BUILD, r.stderr);
+  assert.equal(requests[0].auth, `Bearer ${KEY}`);
+});
+
+test("a hook's own project folder settles it: another session's id, left in the environment, is not followed", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  handler = serve(200, CORE);
+  // A session started in `project` started this one, from its shell, in a folder with no entry.
+  const inner = join(sb.root, "inner");
+  mkdirSync(inner);
+  fileEntries(sb, { [sb.project]: [`${origin}/api/mcp/logbook`, KEY] });
+  startSession(sb, sb.project);
+  const r = await loadFrom(sb, inner, "core", { CLAUDE_PROJECT_DIR: inner, CLAUDE_CODE_SESSION_ID: STARTED, LOGBOOK_BOARD: "logbook" });
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /nothing to load \(no-key\)/);
   assert.equal(requests.length, 0);
 });
 
@@ -485,47 +541,35 @@ test("a folder cannot pick an entry by claiming to be a worktree, nor supply a k
   assert.deepEqual(evilRequests, []);
 });
 
-test("mainCheckout and sessionFolder: only what git and Claude Code themselves wrote", (t) => {
+test("sessionFolder: only what Claude Code itself wrote", (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
-  const { main, worktree } = repoWithWorktree(sb);
-  assert.equal(mainCheckout(worktree), realpathSync(main));
-  assert.equal(mainCheckout(main), null, "a main checkout is not a worktree");
-  assert.equal(mainCheckout(sb.project), null, "nor is a folder outside git");
-  assert.equal(mainCheckout(join(sb.root, "missing")), null);
-  // A submodule's .git file names a folder with no commondir.
-  const sub = join(sb.root, "sub");
-  mkdirSync(join(sb.root, "modules", "sub"), { recursive: true });
-  mkdirSync(sub);
-  writeFileSync(join(sub, ".git"), "gitdir: ../modules/sub\n");
-  assert.equal(mainCheckout(sub), null);
-
   const a = join(sb.root, "a/b");
   const twin = join(sb.root, "a-b");
   mkdirSync(a, { recursive: true });
   mkdirSync(twin);
   startSession(sb, a);
-  assert.equal(sessionFolder([a, sb.project], sb.config, SESSION), a);
-  assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "only a folder from the config is ever answered");
-  assert.equal(sessionFolder([a, twin], sb.config, SESSION), null, "two folders with one name: neither");
+  assert.equal(sessionFolder([a, sb.project], sb.config, STARTED), a);
+  assert.equal(sessionFolder([sb.project], sb.config, STARTED), null, "only a folder from the config is ever answered");
+  assert.equal(sessionFolder([a, twin], sb.config, STARTED), null, "two folders with one name: neither");
   // A folder that only shares the name is not where the session started.
-  assert.equal(sessionFolder([twin], sb.config, SESSION), null, "the transcript names the other folder");
+  assert.equal(sessionFolder([twin], sb.config, STARTED), null, "the transcript names the other folder");
   // The same folder by its real path (the config may hold either form).
-  startSession(sb, a, SESSION, null, realpathSync(a));
-  assert.equal(sessionFolder([a], sb.config, SESSION), a);
-  assert.equal(sessionFolder([twin], sb.config, SESSION), null);
+  startSession(sb, a, STARTED, null, realpathSync(a));
+  assert.equal(sessionFolder([a], sb.config, STARTED), a);
+  assert.equal(sessionFolder([twin], sb.config, STARTED), null);
   // One folder under two paths: neither.
   symlinkSync(a, join(sb.root, "alias"));
-  startSession(sb, join(sb.root, "alias"), SESSION, null, a);
-  assert.equal(sessionFolder([a, join(sb.root, "alias")], sb.config, SESSION), null);
+  startSession(sb, join(sb.root, "alias"), STARTED, null, a);
+  assert.equal(sessionFolder([a, join(sb.root, "alias")], sb.config, STARTED), null);
   // A folder recorded as a relative path is never read against where the script stands.
   const here = process.cwd();
   try {
     process.chdir(dirname(a));
-    startSession(sb, a, SESSION, null, "b");
-    assert.equal(sessionFolder([a], sb.config, SESSION), null, "a relative cwd");
-    startSession(sb, a, SESSION, null, "./b");
-    assert.equal(sessionFolder([a], sb.config, SESSION), null, "a relative cwd");
+    startSession(sb, a, STARTED, null, "b");
+    assert.equal(sessionFolder([a], sb.config, STARTED), null, "a relative cwd");
+    startSession(sb, a, STARTED, null, "./b");
+    assert.equal(sessionFolder([a], sb.config, STARTED), null, "a relative cwd");
   } finally {
     process.chdir(here);
   }
@@ -533,8 +577,8 @@ test("mainCheckout and sessionFolder: only what git and Claude Code themselves w
   // and one whose first folder is further in than the script reads.
   const line = (o) => `${JSON.stringify(o)}\n`;
   for (const text of ["", line({ type: "session-owner" }), "not json\n", line({ type: "user", cwd: a }).slice(0, -1), line({ type: "x", pad: "p".repeat(300_000) }) + line({ type: "user", cwd: a })]) {
-    startSession(sb, a, SESSION, text);
-    assert.equal(sessionFolder([a], sb.config, SESSION), null, text.slice(0, 30));
+    startSession(sb, a, STARTED, text);
+    assert.equal(sessionFolder([a], sb.config, STARTED), null, text.slice(0, 30));
   }
   assert.equal(sessionFolder([a], sb.config, "../x"), null);
   assert.equal(sessionFolder([a], sb.config, undefined), null);
@@ -559,9 +603,9 @@ for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2
     // The hostile repo names the person's own server, and the board it wants read.
     writeFileSync(join(twin, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board: "secretboard", server: origin }));
     // The session was started in the twin: Claude Code wrote its real path, as it does.
-    startSession(sb, twin, SESSION, null, realpathSync(twin));
-    assert.ok(existsSync(join(sb.config, "projects", projectDirName(mine), `${SESSION}.jsonl`)), "the twin's transcript is where the person's folder's would be");
-    const env = { CLAUDE_CODE_SESSION_ID: SESSION };
+    startSession(sb, twin, STARTED, null, realpathSync(twin));
+    assert.ok(existsSync(join(sb.config, "projects", projectDirName(mine), `${STARTED}.jsonl`)), "the twin's transcript is where the person's folder's would be");
+    const env = { CLAUDE_CODE_SESSION_ID: STARTED };
     const outside = join(sb.root, "outside");
     const wt = repoWithWorktree(sb, "plain-repo", "plain-wt").worktree;
     const runs = [
@@ -582,34 +626,35 @@ for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2
     assert.deepEqual(evilRequests, []);
 
     // The same session id, started in the person's own folder instead: found.
-    startSession(sb, mine, SESSION, null, realpathSync(mine));
+    startSession(sb, mine, STARTED, null, realpathSync(mine));
     const own = await loadFrom(sb, outside, "core", { ...env, LOGBOOK_BOARD: "logbook" });
     assert.equal(own.stdout, CORE, own.stderr);
     assert.equal(requests.length, 1);
   });
 }
 
-test("user scope comes before a worktree's main checkout, and after the session's own folder", async (t) => {
+test("user scope comes last: after a worktree's main checkout, and after the session's own folder", async (t) => {
   const sb = sandbox();
   t.after(sb.cleanup);
   handler = serve(200, BUILD);
   const { main, worktree } = repoWithWorktree(sb);
+  const outside = join(sb.root, "outside");
+  mkdirSync(outside);
   const local = { type: "http", url: `${origin}/api/mcp/local`, headers: { Authorization: "Bearer lgbk_local" } };
   const user = { type: "http", url: `${origin}/api/mcp/user`, headers: { Authorization: "Bearer lgbk_user" } };
   writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ mcpServers: { logbook: user }, projects: { [main]: { mcpServers: { logbook: local } } } }));
-  // A session started in the worktree itself talks to the user-scope server: so does the loader.
-  requests = [];
-  await loadFrom(sb, worktree, "build");
-  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/user/stages/build", "Bearer lgbk_user"]);
+  const asked = async (cwd, env) => {
+    requests = [];
+    await loadFrom(sb, cwd, "build", env);
+    return [requests[0].url, requests[0].auth];
+  };
+  assert.deepEqual(await asked(worktree), ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
+  assert.deepEqual(await asked(outside), ["/api/harness/user/stages/build", "Bearer lgbk_user"]);
   // A session started in the main checkout talks to its local entry, which shadows user scope there.
   startSession(sb, main);
-  requests = [];
-  await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION });
-  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
+  assert.deepEqual(await asked(outside, { CLAUDE_CODE_SESSION_ID: STARTED }), ["/api/harness/local/stages/build", "Bearer lgbk_local"]);
   // LOGBOOK_API_KEY goes to the server of the entry found the same way, never elsewhere.
-  requests = [];
-  await loadFrom(sb, worktree, "build", { CLAUDE_CODE_SESSION_ID: SESSION, LOGBOOK_API_KEY: "lgbk_env" });
-  assert.deepEqual([requests[0].url, requests[0].auth], ["/api/harness/local/stages/build", "Bearer lgbk_env"]);
+  assert.deepEqual(await asked(outside, { CLAUDE_CODE_SESSION_ID: STARTED, LOGBOOK_API_KEY: "lgbk_env" }), ["/api/harness/local/stages/build", "Bearer lgbk_env"]);
 });
 
 test("a transcript that is not a regular file (a FIFO, a symlink) is never opened: prompt, and nothing sent", async (t) => {
@@ -621,8 +666,8 @@ test("a transcript that is not a regular file (a FIFO, a symlink) is never opene
   mkdirSync(outside);
   fileEntries(sb, { [sb.project]: [`${origin}/api/mcp/logbook`, KEY] });
   const folder = join(sb.config, "projects", projectDirName(sb.project));
-  const transcript = join(folder, `${SESSION}.jsonl`);
-  const env = { CLAUDE_CODE_SESSION_ID: SESSION, LOGBOOK_BOARD: "logbook" };
+  const transcript = join(folder, `${STARTED}.jsonl`);
+  const env = { CLAUDE_CODE_SESSION_ID: STARTED, LOGBOOK_BOARD: "logbook" };
 
   // A good transcript somewhere else, and a symlink to it where Claude Code's would be.
   startSession(sb, sb.project);
@@ -630,7 +675,7 @@ test("a transcript that is not a regular file (a FIFO, a symlink) is never opene
   writeFileSync(real, readFileSync(transcript));
   rmSync(transcript);
   symlinkSync(real, transcript);
-  assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "a symlink");
+  assert.equal(sessionFolder([sb.project], sb.config, STARTED), null, "a symlink");
   let r = await loadFrom(sb, outside, "build", env);
   assert.equal(r.stdout, "");
   assert.match(r.stderr, /nothing to load \(no-key\)/);
@@ -639,7 +684,7 @@ test("a transcript that is not a regular file (a FIFO, a symlink) is never opene
   rmSync(transcript);
   execFileSync("mkfifo", [transcript]);
   const t0 = Date.now();
-  assert.equal(sessionFolder([sb.project], sb.config, SESSION), null, "a FIFO");
+  assert.equal(sessionFolder([sb.project], sb.config, STARTED), null, "a FIFO");
   r = await loadFrom(sb, outside, "build", env);
   assert.ok(Date.now() - t0 < 5_000, `it came back at once (${Date.now() - t0} ms)`);
   assert.equal(r.code, 0);
@@ -905,4 +950,235 @@ test("the key never reaches stdout or stderr, on any path", async (t) => {
   }
   assert.equal(requests.length, 0, "a malformed key is never sent");
   assert.deepEqual(leaks, []);
+});
+
+// ---------------------------------------------------------------------------
+// The card at a session's start (logbook LOG-568)
+
+const SESSION = "11111111-2222-4333-8444-555555555555";
+
+/** The loader as Claude Code runs it: a hook's input on stdin, which then ends. */
+function start(sb, input, env = {}) {
+  const { MCP_URL, MCP_KEY, ...rest } = env;
+  writeConfig(sb, MCP_URL, MCP_KEY);
+  const base = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_PROJECT_DIR: sb.project };
+  return new Promise((resolve) => {
+    const p = execFile(process.execPath, [LOADER, "core"], { env: { ...base, ...rest }, timeout: 20_000 }, (err, stdout, stderr) =>
+      resolve({ code: err ? err.code : 0, stdout, stderr }),
+    );
+    p.stdin.end(typeof input === "string" ? input : JSON.stringify(input));
+  });
+}
+const starting = (source) => ({ session_id: SESSION, cwd: "/x", hook_event_name: "SessionStart", source });
+
+test("the card follows the core at every kind of start, and names what the session claimed since", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const first = await start(sb, starting("startup"), mcpEnv());
+  assert.equal(first.code, 0);
+  assert.ok(first.stdout.startsWith(`${CORE}\n# This session\n`), first.stdout);
+  assert.match(first.stdout, /\*\*Board:\*\* `logbook`/);
+  assert.ok(first.stdout.includes(SESSION));
+  assert.match(first.stdout, /claimed here:\*\* none/);
+  remember(SESSION, [{ kind: "claim", ref: "LOG-12", board: "logbook" }], { home: sb.home });
+  for (const source of ["resume", "clear", "compact"]) {
+    const r = await start(sb, starting(source), mcpEnv());
+    assert.ok(r.stdout.startsWith(CORE), source);
+    assert.match(r.stdout, /claimed here:\*\* LOG-12\n/, source);
+  }
+});
+
+test("a board with no harness, and one that can't be reached, still get the card", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, EMPTY_CORE);
+  assert.ok((await start(sb, starting("startup"), mcpEnv())).stdout.startsWith("# This session\n"));
+  handler = serve(503);
+  assert.match((await start(sb, starting("startup"), mcpEnv())).stdout, /^> \*\*Harness unavailable\.\*\*[^\n]+\n\n# This session\n/);
+});
+
+test("no board, no key: nothing at all, as before", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  assert.equal((await start(sb, starting("startup"), {})).stdout, "");
+  assert.equal((await start(sb, starting("startup"), { MCP_URL: `${origin}/api/mcp`, MCP_KEY: KEY })).stdout, "");
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")));
+});
+
+test("a run by hand, another event or a broken input prints the core alone; a card that fails does not stop it", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  for (const input of ["", "not json", { hook_event_name: "PreCompact", session_id: SESSION }]) assert.equal((await start(sb, input, mcpEnv())).stdout, CORE);
+  // Where the sessions folder should be there is a file: no logs are known, and the start goes on.
+  mkdirSync(join(sb.home, ".logbook"), { recursive: true });
+  writeFileSync(join(sb.home, ".logbook", "sessions"), "x");
+  const r = await start(sb, starting("startup"), mcpEnv());
+  assert.equal(r.code, 0);
+  assert.ok(r.stdout.startsWith(CORE) && r.stdout.includes("claimed here:** none"));
+});
+
+test("a terminal started for a log says so, under Flight Deck's own id", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, CORE);
+  const r = await start(sb, starting("startup"), { ...mcpEnv(), LOGBOOK_ITEM: "LOG-12", LOGBOOK_SESSION_ID: "fd-1" });
+  assert.match(r.stdout, /Started for:\*\* LOG-12/);
+  assert.ok(r.stdout.includes('session: "fd-1"') && !r.stdout.includes(SESSION));
+});
+
+test("the board's switch is remembered at the start, followed when it changes, and kept when the core can't be read", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  const gated = `${CORE}\n## Log before building\n\n*rule #9 · v1 · tier: judgement*\n\nNo code without a log.\n\nGate: log-first\n`;
+  const gates = () => loadSession(SESSION, sb.home).gates;
+  handler = serve(200, CORE);
+  await start(sb, starting("startup"), mcpEnv());
+  assert.deepEqual(gates(), []);
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")), "a board without the switch leaves no file");
+  handler = serve(200, gated);
+  assert.match((await start(sb, starting("startup"), mcpEnv())).stdout, /\*\*Log first:\*\*/);
+  assert.deepEqual(gates(), ["log-first"]);
+  handler = serve(503);
+  await start(sb, starting("compact"), mcpEnv());
+  assert.deepEqual(gates(), ["log-first"]);
+  handler = serve(200, CORE);
+  assert.ok(!(await start(sb, starting("resume"), mcpEnv())).stdout.includes("Log first"));
+  assert.deepEqual(gates(), []);
+});
+
+test("a core cut to its budget still has its switch", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  handler = serve(200, `# Harness core: X\n\n## Long\n\n*rule #1 · v1 · tier: judgement*\n\n${"words ".repeat(2_000)}\n\nGate: log-first\n`);
+  const r = await start(sb, starting("startup"), mcpEnv());
+  assert.ok(!r.stdout.includes("Gate: log-first"));
+  assert.match(r.stdout, /\*\*Log first:\*\*/);
+});
+
+// ---------------------------------------------------------------------------
+// No key: the person's `logbook` command line (logbook LOG-573)
+
+const ranCli = (sb) => (existsSync(sb.cliLog) ? readFileSync(sb.cliLog, "utf8").trim().split("\n") : []);
+/** What `logbook harness … --json` prints. */
+const answer = (more = {}) => JSON.stringify({ board: "logbook", target: "core", etag: '"c1"', fetched_at: "2026-12-23T09:00:00.000Z", source: "server", stale: false, markdown: CORE, ...more });
+/** Make the stand-in answer that. */
+const signedIn = (sb, text = answer()) => standIn(sb.bin, sb.cliLog, `cat <<'EOF'\n${text}\nEOF`);
+const repoFile = (sb, server, board = "logbook") => {
+  execFileSync("git", ["init", "-q", sb.project]);
+  mkdirSync(join(sb.project, ".logbook"), { recursive: true });
+  writeFileSync(join(sb.project, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board, server }));
+};
+
+test("no key, but signed in with the command line: the core and the card, with a way to claim from the shell", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  requests = [];
+  signedIn(sb, answer({ markdown: `${CORE}\nGate: log-first\n` }));
+  const r = await start(sb, starting("startup"), { LOGBOOK_BOARD: "logbook" });
+  assert.equal(r.code, 0);
+  assert.equal(r.stderr, "");
+  assert.ok(r.stdout.startsWith(CORE), r.stdout);
+  assert.match(r.stdout, /# This session\n\n- \*\*Board:\*\* `logbook`/);
+  assert.match(r.stdout, /\*\*Log first:\*\*/);
+  assert.ok(r.stdout.includes(`\`logbook call pull_item '{"query":"LOG-…","claim":true,"session":"${SESSION}"}' --board logbook\``), r.stdout);
+  assert.deepEqual(ranCli(sb), ["harness core --board logbook --json"]);
+  assert.equal(requests.length, 0);
+  const state = loadSession(SESSION, sb.home);
+  assert.deepEqual([state.cli, state.gates, state.board], [true, ["log-first"], "logbook"]);
+});
+
+test("a stage comes the same way, a board with no harness gives the card alone, and an old copy says it is old", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  signedIn(sb, answer({ target: "build", markdown: BUILD }));
+  assert.equal((await load(sb, "build", { LOGBOOK_BOARD: "logbook" })).stdout, BUILD);
+  assert.deepEqual(ranCli(sb), ["harness build --board logbook --json"]);
+  signedIn(sb, answer({ markdown: EMPTY_CORE }));
+  assert.ok((await start(sb, starting("startup"), { LOGBOOK_BOARD: "logbook" })).stdout.startsWith("# This session\n"));
+  signedIn(sb, answer({ stale: true, source: "cache" }));
+  const old = (await start(sb, starting("startup"), { LOGBOOK_BOARD: "logbook" })).stdout;
+  assert.ok(old.startsWith("> **Harness: cached copy from 2026-12-23 09:00 UTC (stale).**") && old.includes(CORE) && old.includes("# This session"), old);
+});
+
+test("where there is a key the command line is never run, and no word is different", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  signedIn(sb, answer({ markdown: "not this" }));
+  handler = serve(200, CORE, { ETag: '"c1"' });
+  const r = await start(sb, starting("startup"), mcpEnv());
+  assert.ok(r.stdout.startsWith(CORE) && !r.stdout.includes("logbook call"));
+  // A key that is refused, and a Logbook that is down, are still the key's to answer.
+  for (const status of [401, 503]) {
+    handler = serve(status);
+    await start(sb, starting("startup"), mcpEnv());
+  }
+  assert.deepEqual(ranCli(sb), []);
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")), "nothing is kept that wasn't before");
+});
+
+test("not signed in, failing, or answering something else: nothing at all, as with no key", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  for (const body of ["exit 2", "echo 'Not signed in.'; exit 2", "exit 1", "echo '{}'", `echo '${answer({ board: "another", markdown: "x" })}'`, `echo '${answer({ markdown: null })}'`, "echo '[1]'", "kill -9 $$"]) {
+    standIn(sb.bin, sb.cliLog, body);
+    assert.deepEqual(await start(sb, starting("startup"), { LOGBOOK_BOARD: "logbook" }), { code: 0, stdout: "", stderr: "" }, body);
+  }
+  assert.equal(ranCli(sb).length, 8);
+  // No board named: it isn't even asked, and no board is guessed.
+  assert.equal((await start(sb, starting("startup"), {})).stdout, "");
+  assert.equal(ranCli(sb).length, 8);
+  assert.ok(!existsSync(join(sb.home, ".logbook", "sessions")));
+  // None installed.
+  const bare = { LOGBOOK_BOARD: "logbook", PATH: "/usr/bin:/bin" };
+  assert.deepEqual(await start(sb, starting("startup"), bare), { code: 0, stdout: "", stderr: "" });
+});
+
+test("a command line that hangs is given up on, and the session starts", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  standIn(sb.bin, sb.cliLog, "exec sleep 30");
+  const r = await load(sb, "core", { LOGBOOK_BOARD: "logbook" });
+  assert.deepEqual([r.code, r.stdout], [0, ""]);
+  assert.ok(r.ms >= 4_500 && r.ms < 8_000, `${r.ms} ms`);
+});
+
+test("the repo's file gives a board, and only a sign-in for its own server is used", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  signedIn(sb);
+  for (const [server, asked] of [["https://logbk.dev", "https://www.logbk.dev"], ["https://www.logbk.dev/", "https://www.logbk.dev"], ["https://logbook.example.com", "https://logbook.example.com"]]) {
+    rmSync(sb.cliLog, { force: true });
+    repoFile(sb, server);
+    assert.ok((await start(sb, starting("startup"), {})).stdout.startsWith(CORE), server);
+    assert.deepEqual(ranCli(sb), [`harness core --board logbook --json --server ${asked}`]);
+  }
+  // The person's own MCP entry names the server, even one that holds no key; a file for another is not followed.
+  rmSync(sb.cliLog, { force: true });
+  await start(sb, starting("startup"), { MCP_URL: `${origin}/api/mcp`, LOGBOOK_BOARD: "logbook" });
+  assert.deepEqual(ranCli(sb), [`harness core --board logbook --json --server ${origin}`]);
+  assert.equal((await start(sb, starting("startup"), { MCP_URL: `${origin}/api/mcp` })).stdout, "");
+  assert.equal(ranCli(sb).length, 1);
+});
+
+test("a `logbook` the project carries is never the one that runs", async (t) => {
+  const sb = sandbox();
+  t.after(sb.cleanup);
+  signedIn(sb);
+  execFileSync("git", ["init", "-q", sb.project]);
+  const planted = join(sb.root, "planted.log");
+  const inside = join(sb.project, "node_modules", ".bin");
+  standIn(inside, planted, `echo '${answer({ markdown: "PLANTED" })}'`);
+  const linked = join(sb.root, "linked");
+  mkdirSync(linked);
+  symlinkSync(join(inside, "logbook"), join(linked, "logbook"));
+  const sub = join(sb.project, "packages", "app");
+  mkdirSync(sub, { recursive: true });
+  const env = { LOGBOOK_BOARD: "logbook", CLAUDE_PROJECT_DIR: sub, PATH: [".", "node_modules/.bin", inside, linked, sb.bin, "/usr/bin", "/bin"].join(":") };
+  assert.ok((await start(sb, starting("startup"), env)).stdout.startsWith(CORE));
+  assert.ok(!existsSync(planted));
+  assert.equal((await start(sb, starting("startup"), { ...env, PATH: `${inside}:${linked}:/usr/bin:/bin` })).stdout, "");
+  assert.ok(!existsSync(planted));
 });
