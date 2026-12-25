@@ -415,10 +415,14 @@ A **forked session** (`--fork-session`, `/branch`, `/fork`, or a conversation mo
 background) is a session of its own, though its conversation still holds the first one's
 card. Its card gives its own id and says that it replaces the earlier one. The first
 session's claims, its "no log needed" and the questions it was asked stay with that session:
-to go on with one of its logs, the fork claims it again. The exception is `/branch` in a
-terminal that Flight Deck gave an id: the terminal goes on, with the same id and logs. In a
-background session the hooks do not use `LOGBOOK_SESSION_ID` or `LOGBOOK_ITEM`, which there
-may be another terminal's.
+to go on with one of its logs, the fork claims it again. In a background session the hooks do
+not use `LOGBOOK_SESSION_ID` or `LOGBOOK_ITEM`, which there may be another terminal's.
+
+The exception is a terminal with `LOGBOOK_SESSION_ID` (Flight Deck sets it). After `/branch`,
+or `--fork-session` run there, the terminal goes on: the same id, the same logs, and a "no log
+needed" still counts. So don't run `--fork-session` there while the first session is still
+running, from a second pane for example: both would report under one id. Use `/fork`, or fork
+it from another Flight Deck terminal, which has an id of its own.
 
 A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
 `logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,

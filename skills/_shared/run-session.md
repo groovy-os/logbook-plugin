@@ -52,9 +52,12 @@ The first that applies:
 5. **None.** Leave `session` out. Never make an id up.
 
 **A forked session is a session of its own.** Its conversation still holds the first
-session's card, and calls made with that session's id. Take your id again from the list
-above, or from the newest session card, which says it is a fork's. Claim a log from before
-the fork again before you report on it, and never send the first session's id.
+session's card, and calls made with that session's id. Take your id from the newest session
+card, which says it is a fork's. With no such card, take it again from the list above, and
+not from a skill's line that was filled in before the fork. Claim a log from before the fork
+again before you report on it, and never send the first session's id. The one exception is a
+terminal where 2 applies: its id goes on after `/branch` or `--fork-session`, so keep it, and
+don't claim the logs again that the newest card lists.
 
 **An id longer than 200 characters is none.** The tools refuse it. Leave `session` out, and
 hand no builder an id made from it.
