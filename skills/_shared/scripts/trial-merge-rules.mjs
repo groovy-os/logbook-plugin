@@ -24,7 +24,10 @@ export const LIST_MAX = 10;
 export const MESSAGE_MAX = 200;
 
 export const USAGE =
-  "usage: node trial-merge.mjs (--pr <number or URL> [--expect-branch <name>] | --branch <name>) [--base <branch>] [--remote <name>] [--json]";
+  "usage: node trial-merge.mjs (--pr <URL> | --pr <number> --expect-file <path>... | --branch <name>) [--expect-branch <name>] [--base <branch>] [--remote <name>] [--json]";
+/** At most this many --expect-file paths, each at most this long (a warning names ten). */
+export const EXPECT_FILES_MAX = 50;
+export const EXPECT_FILE_LEN = 300;
 
 const OPTIONS = { "--pr": "pr", "--branch": "branch", "--base": "base", "--remote": "remote", "--expect-branch": "expectBranch" };
 
@@ -32,15 +35,20 @@ const OPTIONS = { "--pr": "pr", "--branch": "branch", "--base": "base", "--remot
 // The arguments
 
 /**
- * The options, each once. Returns { pr, branch, base, remote, expectBranch,
- * json } (pr and branch: exactly one of them; base and expectBranch null when
- * not given; remote "origin" unless named), or { usage: <what is wrong> }.
- * expectBranch, with --pr only, is the head branch the warning names for the
- * pull request (its `other_branch`): a pull request gh finds on another
- * branch is refused, since a warning can name another repository's.
+ * The options, each once but --expect-file. Returns { pr, branch, base,
+ * remote, expectBranch, expectFiles, json } (pr and branch: exactly one of
+ * them; base and expectBranch null when not given; remote "origin" unless
+ * named; expectFiles [] when none), or { usage: <what is wrong> }.
+ *
+ * With --pr only: expectBranch is the head branch the warning names for the
+ * pull request, and expectFiles the files the warning says that run changed.
+ * A warning can name another repository's pull request by number, and a
+ * number is looked up in this one, so a number needs the files: a pull
+ * request that changed none of them is refused (trial-merge.mjs). A URL
+ * names its pull request exactly and needs neither.
  */
 export function parseArgs(argv) {
-  const out = { pr: null, branch: null, base: null, remote: null, expectBranch: null, json: false };
+  const out = { pr: null, branch: null, base: null, remote: null, expectBranch: null, expectFiles: [], json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") {
@@ -49,6 +57,14 @@ export function parseArgs(argv) {
     }
     const eq = a.startsWith("--") ? a.indexOf("=") : -1;
     const flag = eq > 0 ? a.slice(0, eq) : a;
+    if (flag === "--expect-file") {
+      const value = eq > 0 ? a.slice(eq + 1) : argv[++i];
+      if (value === undefined || value.trim() === "") return { usage: "--expect-file needs a value" };
+      if (value.length > EXPECT_FILE_LEN || /[\0\n]/.test(value)) return { usage: "--expect-file takes one path of at most 300 characters" };
+      if (out.expectFiles.length >= EXPECT_FILES_MAX) return { usage: `at most ${EXPECT_FILES_MAX} --expect-file paths` };
+      out.expectFiles.push(value.trim());
+      continue;
+    }
     if (!Object.hasOwn(OPTIONS, flag)) return { usage: `unknown argument: ${a.slice(0, 40)}` };
     const value = eq > 0 ? a.slice(eq + 1) : argv[++i];
     if (value === undefined || value === "") return { usage: `${flag} needs a value` };
@@ -59,6 +75,10 @@ export function parseArgs(argv) {
   if ((out.pr === null) === (out.branch === null)) return { usage: "give one of --pr or --branch" };
   if (out.pr !== null && !parsePr(out.pr)) return { usage: "--pr takes a number or a GitHub pull request URL" };
   if (out.expectBranch !== null && out.pr === null) return { usage: "--expect-branch goes with --pr" };
+  if (out.expectFiles.length && out.pr === null) return { usage: "--expect-file goes with --pr" };
+  if (out.pr !== null && parsePr(out.pr)?.repo === null && out.expectFiles.length === 0) {
+    return { usage: "a pull request named by number needs --expect-file (the files the warning names), to tell it from another repository's of that number; or give its URL" };
+  }
   for (const [k, flag] of [["branch", "--branch"], ["base", "--base"], ["remote", "--remote"], ["expectBranch", "--expect-branch"]]) {
     // Never a value git could take for an option of its own.
     if (out[k] !== null && (out[k].startsWith("-") || /[\s\0]/.test(out[k]))) return { usage: `${flag} is not a name git takes` };
@@ -127,6 +147,24 @@ export function parseSymref(stdout) {
   return m ? m[1] : null;
 }
 
+/**
+ * Whether a pull request's changed files include any path a warning names: the
+ * same path, a path inside a folder it names (`lib/x/`, or `lib/x`), or, for a
+ * path the warning cut short with "…", a path that starts with what is left.
+ */
+export function namesAny(expected, changed) {
+  return expected.some((raw) => {
+    const e = String(raw).trim();
+    if (!e) return false;
+    if (e.endsWith("…")) {
+      const head = e.slice(0, -1);
+      return head !== "" && changed.some((c) => c.startsWith(head));
+    }
+    const dir = e.endsWith("/") ? e : `${e}/`;
+    return changed.some((c) => c === e || c.startsWith(dir));
+  });
+}
+
 /** NUL-separated paths (`-z`), sorted, each once. */
 export const pathsZ = (stdout) => [...new Set(String(stdout ?? "").split("\0").filter(Boolean))].sort();
 
@@ -152,7 +190,7 @@ export function classify({ conflicts, baseConflicts, changed }) {
   return { result, work, base };
 }
 
-const files = (list) => {
+export const fileList = (list) => {
   const shown = list.slice(0, LIST_MAX).join(", ");
   return list.length > LIST_MAX ? `${shown} and ${list.length - LIST_MAX} more` : shown;
 };
@@ -170,27 +208,30 @@ export const CAVEAT = "A clean merge does not prove the two work together: nothi
  * The lines for the person, first the answer, then what it leaves out. `other`
  * is { pr, branch }; `baseName` the base branch's name; `dirty` whether this
  * folder has changes not committed (a trial merge takes commits only);
- * `assumedRepo` the repository a pull request named by number only was looked
- * up in (null when it was named by URL, or is a branch).
+ * `localBranch` the remote's name when it has no such branch and this clone's
+ * own was tried (null otherwise); `assumedRepo` the repository a pull request
+ * named by number only was looked up in (null when it was named by URL, or is
+ * a branch).
  *
  * "already conflicts with <baseName>" is measured against the merge base this
  * branch carries (where it last took in <baseName>), not <baseName>'s tip: a
  * conflict the base brought in later is not seen, and when the other pull
  * request targets another base the line still names this branch's.
  */
-export function describe({ result, work, base }, other, { baseName, dirty, assumedRepo = null }) {
+export function describe({ result, work, base }, other, { baseName, dirty, localBranch = null, assumedRepo = null }) {
   const who = otherLabel(other);
   const lines = [];
-  const already = (lead) => `${lead} already conflicts with ${baseName} in ${count(base.length)}, not because of this work: ${files(base)}.`;
+  const already = (lead) => `${lead} already conflicts with ${baseName} in ${count(base.length)}, not because of this work: ${fileList(base)}.`;
   if (result === "clean") {
     lines.push(`Trial merge with ${who}: merges cleanly.`, CAVEAT);
   } else if (result === "conflicts") {
-    lines.push(`Trial merge with ${who}: conflicts in ${count(work.length)} because of this work: ${files(work)}.`);
+    lines.push(`Trial merge with ${who}: conflicts in ${count(work.length)} because of this work: ${fileList(work)}.`);
     if (base.length) lines.push(already("Apart from these, it"));
   } else {
     lines.push(`Trial merge with ${who}: no conflict because of this work.`, already("It"), CAVEAT);
   }
   if (dirty) lines.push("Only committed work was tried: the changes not yet committed here are not in it.");
+  if (localBranch && other.branch && !other.pr) lines.push(`${localBranch} has no branch ${other.branch}: this clone's own branch of that name was tried.`);
   if (assumedRepo && other.pr) lines.push(`This assumes pull request #${other.pr} is in ${assumedRepo}: it was named by number only.`);
   return lines;
 }

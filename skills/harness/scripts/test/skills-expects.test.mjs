@@ -65,43 +65,51 @@ test("overlaps: told to the person before any code, then the build carries on; a
   assert.match(text, /\*\*Before you change any code, tell your person\*\*, one line per log: the log and its title, who works on it, its pull request or branch, and the files, those it has changed apart from those it only expects\./);
   assert.match(text, /`common_only: true`/);
   assert.match(text, /\*\*Then carry on\*\*, unless your person tells you otherwise: an overlap is information, never a reason to stop\./);
+  // The run's side still goes to the board channel: the line is how the person hears of it from the agent, not the only way.
+  assert.match(text, /Logbook hands no agent on your run a warning for these: your run's side goes only to the board's channel, where your person may not be looking, so your line is how they hear of them from you\./);
+  assert.doesNotMatch(text, /the only way your person hears/);
   assert.match(text, /A dispatched builder tells its person through its orchestrator: the lines go in its report back\./);
   assert.match(text, /→ report_run: one step `note` \(key `<ref>:note:overlaps`\)/);
   // Step 1 points there, under the same gate.
   assert.match(flat(build), /1\. \*\*Pull & claim\.\*\*.*\*\*Expected files\.\*\* Only when the claim tool's schema has `expects`: name on the claim the files you expect to change, checked against the repository, and tell your person of any `overlaps` its reply lists before you change code \("Expected files at the claim"\)\./);
 });
 
-test("a shared-file warning naming a pull request or a branch is trial-merged before it is passed on", () => {
+test("a shared-file warning whose other log has a pull request or a branch is trial-merged before it is passed on", () => {
   const text = section(TRIAL);
-  assert.match(text, /\*\*Only for a warning that names a pull request or a branch\.\*\*/);
-  assert.match(text, /When it names the other run's pull request \(`LOG-15's pull request is #318`, or `other_pr` in its payload\) or its branch \(`other_branch`\), find out before you pass it on\./);
-  // The script it names is the one beside the skill, from the skill's directory.
-  const cmds = [...build.matchAll(/node "<skill dir>\/(\.\.\/_shared\/scripts\/trial-merge\.mjs)" (--pr|--branch) /g)];
-  assert.deepEqual(cmds.map((m) => m[2]), ["--pr", "--branch"]);
-  assert.match(build, /trial-merge\.mjs" --pr <the pull request's URL> --expect-branch <its branch>\n/);
-  // A warning can name another repository's pull request: the URL first, a bare number only with its assumption said.
-  assert.match(text, /Pass the pull request's URL \(`other_pr`\) whenever the payload has it, and its branch \(`other_branch`\) as `--expect-branch` whenever the warning gives one: a warning can name a pull request in another repository on the board, and a number alone is looked up in this one\./);
-  assert.match(text, /Use a bare number only when the warning gives nothing else\. The answer then ends with the repository it assumed \("This assumes pull request #318 is in acme\/app"\): pass that line on with it\./);
+  assert.match(text, /\*\*Only for a warning whose other log has a pull request or a branch you can name\.\*\*/);
+  // What an agent actually sees: the text, never a payload; a number, never the branch.
+  assert.match(text, /What you see is its text, and a reply's copy may be cut short\./);
+  assert.match(text, /when that run reported one, its pull request by number \(`LOG-15's pull request is #318`\)\. It never names the branch\./);
+  assert.match(text, /That number is the other log's pull request, which may be in another repository on the board, while a number alone is looked up in this one\./);
+  assert.doesNotMatch(text, /other_pr|other_branch|payload/);
+  // The script it names is the one beside the skill, from the skill's directory, in the order to try them.
+  const cmds = [...build.matchAll(/node "<skill dir>\/(\.\.\/_shared\/scripts\/trial-merge\.mjs)" (--pr <the pull request's URL>|--pr <the number> --expect-file <path>|--branch <the branch>)/g)];
+  assert.deepEqual(cmds.map((m) => m[2]), ["--pr <the pull request's URL>", "--pr <the number> --expect-file <path>", "--branch <the branch>"]);
   assert.ok(existsSync(resolve(SKILLS, "build", cmds[0][1])));
+  assert.match(text, /\*\*By its URL\.\*\* The other log usually lists its pull request's URL, and its branch, under its links: read them with `pull_item\(<that log's ref>, board, notes_limit: 1\)`, without `claim`, when the text names a number or was cut before one\./);
+  assert.match(text, /\*\*By its number, with the warning's files\.\*\* When you have no URL, pass the number with one `--expect-file` for each file the warning names that is not marked `\(only expected\)`\. A pull request of that number here that changed none of them is refused, since it is not the warning's\./);
+  assert.match(text, /The answer then ends with the repository it assumed \("This assumes pull request #318 is in acme\/app"\): pass that line on with it\./);
+  assert.match(text, /Add `--expect-branch <the branch>` to a `--pr` call when its log links both: a pull request found on another branch is refused\./);
   assert.match(text, /changes nothing: no file, no index, no branch/);
   assert.match(text, /\*\*merges cleanly\*\*; - \*\*conflicts in these files because of this work\*\*; - \*\*no conflict because of this work\*\*, with the files the other side already conflicts in with its base\. Those are listed apart/);
   assert.match(text, /\*\*Tell your person the warning and the answer together, in a line or two\*\*/);
   // The caveat in the skill is the one the script prints.
   assert.match(text, /With a clean merge, add that a clean merge does not prove the two work together: nothing has built or tested them as one\./);
   assert.equal(CAVEAT, "A clean merge does not prove the two work together: nothing has built or tested them as one.");
-  assert.match(flat(build), /A warning about shared files that names a pull request or a branch is tested before you pass it on \("Testing a shared-file warning"\)\./);
+  assert.match(flat(build), /A warning about shared files whose other log has a pull request or a branch is tested before you pass it on \("Testing a shared-file warning"\)\./);
 });
 
 test("when the trial merge can't run, one line and the warning as it came", () => {
   const text = section(TRIAL);
-  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository or on another branch than the warning names, a branch it cannot find, a shallow clone\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
+  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository, or one that changed none of the warning's files or is on another branch than its log links, a branch it cannot find, a shallow clone\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
   assert.ok(cannotRun("x").startsWith("trial-merge: can't run: "), "the line the skill names is the script's");
   assert.match(text, /resolving a conflict it finds, or updating anyone's branch for it, is not yours to do here/);
 });
 
 test("loop and dispatch hand a builder the files it expects to change, and relay its overlaps", () => {
   const loop = flat(read("loop", "SKILL.md"));
-  assert.match(loop, /\*\*The files it expects to change\.\*\* Put the unit's footprint from Step 1\.6 \(the files checked against the tree\) in the builder's dispatch/);
+  assert.match(loop, /\*\*The files it expects to change\.\*\* Put in the builder's dispatch, as the files the unit expects to change, only the part of its Step 1\.6 footprint that its briefs name \(the files and folders the specs cite, checked against the tree\), never the module directories guessed from a label\./);
+  assert.match(loop, /Each overlap a claim's reply names stands in for that run's own warning, so a guessed folder would raise overlaps with work the unit never touches\./);
   assert.match(loop, /When the claim tool's schema has `expects`, the builder names them on its claim without reading the log twice, and tells you of any `overlaps` its reply lists/);
   assert.match(loop, /When the schema has no `expects`, the footprint is still a fair start for the builder, and nobody mentions overlaps\./);
   const dispatch = flat(read("dispatch", "SKILL.md"));
