@@ -292,6 +292,24 @@ describe("times are instants", () => {
     assert.deepEqual(kept.runs.map((r) => r.id), [earlier.id, later.id]);
   });
 
+  test("two runs in one second: the milliseconds say which is newer, never the ids, in either merge order", () => {
+    // Ids carry the second the run was made and a random suffix: here the newer run's id sorts first.
+    const audit = { ...run({ id: "20261201T100000Z-logbook-audit-ffff", at: "2026-12-01T10:00:00.020Z" }), started_at: "2026-12-01T10:00:00.005Z" };
+    const closer = { ...run({ id: "20261201T100000Z-logbook-audit-0001", full: false, at: "2026-12-01T10:00:00.040Z" }), started_at: "2026-12-01T10:00:00.030Z" };
+    const steps = [
+      [audit, [finding(undefined, { state: "confirmed", severity: "low" })]],
+      [closer, [finding(undefined, { state: "refuted", severity: null })]],
+    ];
+    for (const order of [steps, [steps[1], steps[0]]]) {
+      const kept = mergeAll(order);
+      const e = entry(kept, A);
+      assert.equal(e.state, "refuted", "the closer look ended last");
+      assert.equal(e.finding_run, closer.id);
+      assert.equal(e.last_run, closer.id);
+      assert.deepEqual(kept.runs.map((r) => r.id), [audit.id, closer.id]);
+    }
+  });
+
   test("a run that starts on the whole second and ends .5 later is valid", () => {
     const r = { ...run({ id: "r1" }), started_at: "2026-12-01T10:00:00Z", ended_at: "2026-12-01T10:00:00.500Z" };
     assert.deepEqual(checkRun(text(r), { folder: "r1" }).errors, []);
