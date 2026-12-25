@@ -291,6 +291,23 @@ describe("server: the folder's server, by the harness loader's rule", () => {
     assert.equal(at({ projects }, { LOGBOOK_API_KEY: "lb_test_env_key_0000" }), "server=https://www.logbk.dev\nfrom=config\n");
   });
 
+  test("from a folder inside a repository: the entry filed under its top folder, before the hosted one is assumed; never before an answer", () => {
+    const home = freshHome();
+    const repo = join(realpathSync(home), "reports-app");
+    const dir = join(repo, "packages", "app");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(dir, { recursive: true });
+    const entry = (url) => ({ mcpServers: { logbook: { type: "http", url, headers: { Authorization: "Bearer lb_test_not_a_real_key" } } } });
+    const projects = { [repo]: entry("http://localhost:3000/api/mcp/reports") };
+    const at = (config, env = {}) => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify(config));
+      return run(["server"], { home, env: { CLAUDE_PROJECT_DIR: dir, ...env } }).stdout;
+    };
+    assert.equal(at({ projects }), "server=http://localhost:3000\nfrom=config\n");
+    assert.equal(at({ projects, ...entry("https://logbook.example.test/api/mcp") }), "server=https://logbook.example.test\nfrom=config\n");
+    assert.equal(at({ projects }, { LOGBOOK_API_KEY: "lb_test_env_key_0000" }), "server=https://www.logbk.dev\nfrom=config\n");
+  });
+
   test("an entry whose key cannot be read still gives its server's address", () => {
     const home = freshHome();
     writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url: "https://logbook.example.test/api/mcp", headers: { Authorization: "Bearer ${LOGBOOK_KEY}" } } } }));

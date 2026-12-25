@@ -343,9 +343,9 @@ script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`
 
 **Sessions load it over HTTP, not MCP.** The plugin ships a SessionStart hook
 (`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
-on resume, after `/clear` and after compaction, so the board's always-on core (at most
-8,000 characters) is in context from the first message. A short card about the session
-itself follows it (**What a session is told about itself**, below).
+on resume, after `/clear`, after compaction and in a forked session, so the board's
+always-on core (at most 8,000 characters) is in context from the first message. A short
+card about the session itself follows it (**What a session is told about itself**, below).
 
 After an export the repo's CLAUDE.md holds a copy of that core, and the hook does not print
 it twice. It still fetches the core, keeps its gates and prints the card, and it compares
@@ -433,7 +433,7 @@ switch and the closing check all work there.
 
 An agent that never claims a log leaves no record of its work: the claim is what opens the
 log's run. So the same SessionStart hook ends with a card, at startup, on resume, after
-`/clear` and after compaction:
+`/clear`, after compaction and in a forked session:
 
 - the **board** and the **session id** to send on each claim and report (`LOGBOOK_SESSION_ID`
   when it is set, else Claude Code's own);
@@ -441,6 +441,20 @@ log's run. So the same SessionStart hook ends with a card, at startup, on resume
   (`LOGBOOK_ITEM`, `LOGBOOK_ITEMS`);
 - **one next step**. With no log: draft one, get the person's yes, file it, then claim it.
   With one: carry on, and give other work its own log.
+
+A **forked session** (`--fork-session`, `/branch`, `/fork`, or a conversation moved to the
+background) is a session of its own, though its conversation still holds the first one's
+card. Its card gives its own id and says that it replaces the earlier one. The first
+session's claims, its "no log needed", the questions it was asked and the worktree it reported
+stay with that session: to go on with one of its logs, the fork claims it again and reports
+its worktree again. In a background session the hooks do not use `LOGBOOK_SESSION_ID` or
+`LOGBOOK_ITEM`, which there may be another terminal's.
+
+The exception is a terminal with `LOGBOOK_SESSION_ID` (Flight Deck sets it). After `/branch`,
+or `--fork-session` run there, the terminal goes on: the same id, the same logs, and a "no log
+needed" still counts. So don't run `--fork-session` there while the first session is still
+running, from a second pane for example: both would report under one id. Use `/fork`, or fork
+it from another Flight Deck terminal, which has an id of its own.
 
 A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
 `logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,

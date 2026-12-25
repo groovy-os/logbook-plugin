@@ -13,7 +13,7 @@
 
 import { splitSections, CORE_MAX, BODY_MAX, TITLE_MAX, DEFAULT_STAGE_KEYS, coreCost, coreUsed } from "./harness-import-rules.mjs";
 
-// The server's DEFAULT_STAGES (logbook lib/harness/rules.ts): key and name.
+// The server's default stages: key and name.
 export const DEFAULT_STAGES = [
   { key: "plan", name: "Plan" },
   { key: "build", name: "Build" },

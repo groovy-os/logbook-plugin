@@ -48,7 +48,7 @@ import {
 } from "../harness-rules.mjs";
 import { planExport } from "../harness-export-rules.mjs";
 
-// What the server serves (logbook lib/harness/delivery.ts).
+// What the server serves.
 const CORE = `# Harness core: Logbook
 
 The always-on rules and docs for every agent session on the Logbook board \`logbook\`. Cite a rule by its number when you follow it. Each stage's own rules are in its stage file.

@@ -25,7 +25,9 @@
 // more, after the core: a short card with the board, the session's id, the logs
 // it has claimed and what to do first (skills/_shared/scripts/session-rules.mjs).
 // The card comes whenever a board and a key were found, with or without a
-// harness, and never in a run by hand. Nothing in it can stop the core.
+// harness, and never in a run by hand. Nothing in it can stop the core. A forked
+// session gets both as a resumed one does, and a line in its card says that the
+// card replaces the first session's, which its conversation still holds.
 //
 // Inputs:
 //   LOGBOOK_API_KEY      the key to send, to the server of the person's own
@@ -39,8 +41,10 @@
 //                        runs, where none of these gives a key and nor does the
 //                        command line below: the entry filed under the folder
 //                        its session was started in (sessionServer in
-//                        harness-io.mjs). A repo's .mcp.json is never read, and
-//                        nothing is ${VAR}-expanded.
+//                        harness-io.mjs). Last, in a session's start too: the
+//                        entry filed under the top folder of the repo this
+//                        folder is in (topServer). A repo's .mcp.json is never
+//                        read, and nothing is ${VAR}-expanded.
 //   the `logbook` command line, only when there is no key and a board is named:
 //                        `logbook harness …`, with the sign-in the person made
 //                        with it (cliFor in harness-io.mjs). When it isn't
@@ -96,7 +100,7 @@ import {
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { askCli, checkoutOf, cliFor, fetchFile, mainCheckout, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
+import { askCli, checkoutOf, cliFor, fetchFile, mainCheckout, readBoard, readMcpConfig, sessionServer, topServer } from "./harness-io.mjs";
 import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
 import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
@@ -261,7 +265,7 @@ async function card(waitForInput, board, core, cli) {
       if (remember(session, [{ kind: "gate", board, on }])) state = loadSession(session);
     }
     if (session && state.cli !== cli) remember(session, [{ kind: "cli", on: cli }]);
-    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted, cli });
+    return startCard({ board, session, logs: state.logs, started: startedFor(process.env), gated: state.gates.includes("log-first"), lifted: state.lifted, cli, forked: input.source === "fork" });
   } catch (err) {
     say(`no card (${(err && err.name) || "error"})`);
     return "";
@@ -318,12 +322,13 @@ async function main(argv) {
     if (server.skip === "no-key" && (await throughCli(target, dir, mcp, waitForInput))) return;
     // Last: whatever answers without it keeps its answer.
     const started = sessionServer(mcp);
-    if (!started) {
+    const last = started || topServer(mcp);
+    if (!last) {
       say(`nothing to load (${server.skip})`);
       return;
     }
-    say("the logbook entry is the one filed under the folder this session was started in");
-    server = started;
+    say(`the logbook entry is the one filed under the ${started ? "folder this session was started in" : "top folder of this repository"}`);
+    server = last;
   }
   // board.sh checks a repo file's server against the one the key goes to.
   const found = resolveBoard({ bs: await readBoard(dir, server.origin), boardUrl: server.boardUrl });
