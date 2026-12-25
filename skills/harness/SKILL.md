@@ -246,8 +246,15 @@ there would leave sessions with no core.
 
 The snapshot notice is what marks a file as the export's. If you turn an exported file
 back into your own (CLAUDE.md, AGENTS.md, the pointer, a skill), delete its notice line:
-a later export may rewrite a file that carries it, and while an exported CLAUDE.md keeps
-its notice and the exported core, the session loader doesn't load the core again.
+a later export may rewrite a file that carries it, and while a CLAUDE.md carries it over a
+core that isn't the live one, every session is told that the copy differs.
+
+**What a session does with the copy.** The session loader fetches the live core as always,
+keeps its gates and prints the session's card, and compares the exported copy with the live
+one. While they are the same, it says so in one line and doesn't print the core a second
+time. Once the harness changes, or someone edits the copy, it says in one line that the
+copy differs and prints the live core. So an old export never holds back a changed rule; a
+new export makes the two the same again.
 
 | File | Holds |
 |---|---|
@@ -339,6 +346,10 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
   loads `design`; `ideate`, `add` and `plan` load `plan`. A default stage's file already
   holds any custom stage attached to it, so there is no stage list to read.
 
+- **The session's card, after the core.** The same hook ends with the board, the session id,
+  the logs this session has claimed and one next step. A run by hand never prints it. The
+  card and the core's gates come from the core Logbook gave, whatever a file in the repo says.
+
 ```bash
 LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-load.mjs core | plan | build | design | review | <custom stage key>
 ```
@@ -352,31 +363,39 @@ exits `0`:
 | 200 with `*No core entries yet.*` / `*No entries in this stage yet.*` | nothing (no harness); the cached copy is dropped |
 | 304 to `If-None-Match` | the cached copy |
 | 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
-| no board, or no key | nothing, without a request |
+| no board | nothing, without a request |
+| no key, and a `logbook` command line signed in | what it answers: the file, or its cached copy marked stale |
+| no key, and that isn't installed, isn't signed in, fails or takes 5 seconds | nothing |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
-| `core`, with a key and a board, and proof that the session already has this board's core: the repo's CLAUDE.md (a link followed) holds the export, with this board's notice on line 1, the core's `# Harness core:` heading after it and the export's `# The rest of this harness` heading; or CLAUDE.md really imports AGENTS.md (an `@AGENTS.md` line outside code fences and HTML comments) and AGENTS.md holds it | one line, "Harness core not loaded. This repo's CLAUDE.md is the `<board>` board's harness as exported on <date> …", without a request; a stage still loads. Anything short of that proof (an exported AGENTS.md alone, another board's export, a pointer, a notice over other text, a fenced or commented import) loads the core as usual: twice is the safe side |
+| `core`, and the project's CLAUDE.md (a link inside the project followed) holds an exported copy of it: this board's notice on line 1, then the core, then the export's `# The rest of this harness` heading. Or CLAUDE.md really imports AGENTS.md (an `@AGENTS.md` line outside code fences and HTML comments) and AGENTS.md holds it | fetched or cached as above, then compared. The same text, line endings and blanks at a line's end aside: one line, "Harness core not loaded twice. …", with the export's date, in place of the core. Another text: one line, "Exported copy differs. …", then the core as above |
+| `core`, and a copy that doesn't count: an exported AGENTS.md alone, another board's export, a pointer, a notice over other text, a fenced or commented import, a link out of the project, settings that may keep Claude Code from reading CLAUDE.md (`claudeMdExcludes`, `managed-only`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`), nothing served and nothing cached | what it prints with no copy there: a core printed twice is the safe side |
 
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.
   - The key is `LOGBOOK_API_KEY`, or the `Authorization: Bearer` header of the `logbook`
     MCP server in your own Claude Code config (local scope, then user scope), which the
-    script reads itself. The local-scope entry is the one filed under the current folder,
-    else under the folder the session was started in (which the session's own transcript
-    in your config folder must confirm); then user scope; then the local-scope entry under
-    the main checkout of the git worktree you are in. Only ever one of your own entries,
-    with its own server, so the loader works from a worktree somewhere else. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
+    script reads itself. In a linked git worktree it also reads the local scope of the
+    repo's main checkout, and only when that repo's own `.git` folder lists the worktree.
+    Run from anywhere else by an agent, it reads the local scope of the folder the session
+    was started in, before user scope, and only when the session's own transcript in your
+    Claude folder says it started there. Only ever one of your own entries, with its own
+    server. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
     is ever expanded, so no environment variable can become a key or a server.
   - A request goes only to that `logbook` server's origin, or to `https://www.logbk.dev`
     when there is only `LOGBOOK_API_KEY`. A redirect is followed only to the same host.
-  - It runs no command and never writes the key to stdout, stderr, the cache or an error
-    message; you never read those config files yourself. A claude.ai connector has no key
-    there, so it loads nothing.
+  - With a key it asks nothing else. It never writes the key to stdout, stderr, the cache or
+    an error message, and you never read those config files yourself.
+- **No key** (a project never connected, or a claude.ai connector): the person's `logbook`
+  command line is asked, with the sign-in they made with `logbook login`, which this script
+  never reads. It is found on `PATH`, never inside the project or through a link into it. A
+  board from the repo's file is asked for only on the server that file names, and the command
+  line uses only a sign-in made for that server.
 - **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json`, through
   `../_shared/scripts/board.sh`, then the board in a board-bound MCP URL
   (`/api/mcp/<slug>`). The repo file supplies only a board: its `server` is only compared
   with the one the key goes to. When the board would come from the file and its server is
-  another one, nothing loads and one line says so ("Harness not loaded. …"); nothing is
-  ever sent to the file's server. With no board, nothing loads; it never guesses
+  another one, nothing loads and one line says so ("Harness not loaded. …"); the key is
+  never sent to the file's server. With no board, nothing loads; it never guesses
   `personal`.
 - **The cache**: `~/.logbook/harness/<server host>/<board>/`, so a local server and
   production never share one. It holds the files and their ETags, never the key. There is
@@ -389,6 +408,29 @@ exits `0`:
 The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
 `scripts/harness-load.mjs`, with the key, the board and the fetch in
 `scripts/harness-io.mjs` (shared with the export).
+
+## Log first, and the closing check: a rule that is also a switch
+
+A board can have its sessions refuse code changes until they have claimed a log. The switch
+is one line of its own in an **always-on rule** (`core: true`, kind `rule`):
+
+```
+Gate: log-first
+```
+
+A doc or a stage's rule with that line switches nothing on, and neither does a sentence that
+mentions it. The rule's other words are what every agent reads, so they must also say when an
+agent may file a log itself; otherwise it is told to get one and not how. The README's **Log
+first** section says what is refused, what never is, and how a person waves a session through.
+
+A second switch works the same way, alone or beside the first
+(`Gate: log-first, closing-check`): once a log's pull request is open, the session is asked
+once which rules it used, whether one should change, whether the map moved and whether it
+found a weakness (the README's **The closing check**).
+
+Whether to switch it on is the team's decision: propose the rule with
+`propose_harness_change` and let a person approve it. Never add the line to a rule on your
+own, and never take it out to get past a refusal.
 
 ## What this skill never does
 

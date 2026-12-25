@@ -28,6 +28,8 @@ export const CORE_BUDGET = 8_000;
 export const FETCH_TIMEOUT_MS = 2_000;
 /** The loader stops, silently, after this long whatever it is doing. */
 export const TOTAL_BUDGET_MS = 8_000;
+/** How long the `logbook` command line may take for one answer, when there is no key. */
+export const CLI_TIMEOUT_MS = 5_000;
 /** Redirects followed, and only to the same host (give or take a leading `www.`). */
 export const MAX_REDIRECTS = 2;
 /** Where a key from LOGBOOK_API_KEY goes when nothing names a server. */
@@ -208,10 +210,9 @@ export function mcpFromConfig({ claudeJson = null, projectDirs = [], name = MCP_
 
 /**
  * The folders in the person's own Claude Code config that have a `name`
- * server filed under them (local scope): the keys of `projects`. The two
- * lookups below (the session's folder, a worktree's main checkout) only ever
- * choose among these, so the most a folder on disk can do is pick one of the
- * person's own entries: a key always travels with the server the person filed
+ * server filed under them (local scope): the keys of `projects`. The lookup
+ * by the session's start folder (sessionFolder in harness-io.mjs) only ever
+ * chooses among these: a key always travels with the server the person filed
  * it with.
  */
 export function serverProjects({ claudeJson = null, name = MCP_NAME }) {
@@ -256,14 +257,7 @@ export function transcriptCwd(head) {
 }
 
 /** A session id as Claude Code writes it (a UUID), or null: it becomes a file name. */
-export const sessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
-
-/** The path in a linked worktree's `.git` file (`gitdir: <path>`), or null. */
-export function parseGitFile(text) {
-  if (typeof text !== "string") return null;
-  const m = text.match(/^gitdir: ([^\r\n\0]+)\r?\n?$/);
-  return m && m[1].trim() ? m[1].trim() : null;
-}
+export const claudeSessionId = (v) => (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null);
 
 /** board.sh's `key=value` lines as an object (the first of each key; warnings dropped). */
 export function parseBoardSh(text) {
@@ -320,6 +314,53 @@ export function resolveBoard({ bs = {}, boardUrl = null }) {
   return { board: boardUrl ? boardFromMcpUrl(boardUrl) : null };
 }
 
+// ---------------------------------------------------------------------------
+// No key: the `logbook` command line
+//
+// A person signed in with `logbook login` reaches every board of theirs from
+// any folder, so where no key is found the command line is asked instead. The
+// plugin never opens its store and never sees its token.
+
+/** The server the person's own `logbook` MCP entry names, or null. */
+export function ownServer(mcp = {}) {
+  const own = mcp.local || mcp.user || null;
+  return own ? originOf(own.url) : null;
+}
+
+/** The hosted Logbook as the command line records it: board.sh drops the `www.`, a sign-in keeps it. */
+const asSignedIn = (origin) => (sameLogbookHost(DEFAULT_ORIGIN, origin) ? DEFAULT_ORIGIN : origin);
+
+/**
+ * What to ask the command line for: { board, server }, or null when no board is
+ * named (it is never guessed). `bs` is board.sh's answer, given ownServer's
+ * when there is one. `server` is the one the sign-in must be for:
+ *   the person's own MCP entry's, when they have one that holds no key;
+ *   else, for a board out of the repo's file, the file's. The command line only
+ *   uses a sign-in made for that very server, and asks nothing of any other;
+ *   else null, the one they signed in to.
+ */
+export function cliRoute({ mcp = {}, bs = {} }) {
+  const own = ownServer(mcp);
+  const { board } = resolveBoard({ bs, boardUrl: own ? (mcp.local || mcp.user).url : null });
+  if (!board) return null;
+  if (own) return { board, server: asSignedIn(own) };
+  if (bs.source !== "file") return { board, server: null };
+  const server = originOf(bs.file_server);
+  return server ? { board, server: asSignedIn(server) } : null;
+}
+
+/** `logbook harness … --json`'s answer as { markdown, stale, fetchedAt }, or null when it isn't one for this board. */
+export function cliHarness(text, board) {
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || v.board !== board || typeof v.markdown !== "string") return null;
+  return { markdown: v.markdown, stale: v.stale === true, fetchedAt: typeof v.fetched_at === "string" ? v.fetched_at : "an unknown date" };
+}
+
 /** The one line printed when the repo file's server isn't the key's. */
 export function mismatchNote(fileServer, origin) {
   return (
@@ -330,6 +371,12 @@ export function mismatchNote(fileServer, origin) {
 
 // ---------------------------------------------------------------------------
 // A repo that carries an export of the harness
+//
+// The export writes the core into CLAUDE.md and AGENTS.md, so a session there
+// would get it twice: from the file, and from the loader. The loader leaves its
+// own copy out only when the file's is the same text as the core Logbook has.
+// What a file says about itself (a notice, a date, a heading) settles nothing.
+// The gates and the card never come from the file.
 
 /**
  * The words every file `/logbook:harness export` writes opens with (a
@@ -344,44 +391,75 @@ export function isSnapshot(text) {
   return text.split("\n").slice(0, 12).some((l) => l.startsWith(SNAPSHOT_MARK));
 }
 
-const NOTICE_RE = /^> \*\*Harness snapshot\.\*\* Exported from the `([^`\n]+)` board's Logbook harness on (\d{4}-\d{2}-\d{2})\./;
-
-/** The board and the date a snapshot's notice names: { board, date }, or null when it names none. */
-export function snapshotInfo(text) {
-  if (!isSnapshot(text)) return null;
-  for (const line of text.split("\n").slice(0, 12)) {
-    const m = line.match(NOTICE_RE);
-    if (m) return { board: m[1].toLowerCase(), date: m[2] };
-  }
-  return null;
+/** The notice that opens every exported file. Names the board, never a server. */
+export function snapshotNotice({ board, date }) {
+  return (
+    `${SNAPSHOT_MARK} Exported from the \`${board}\` board's Logbook harness on ${date}. ` +
+    `It will not update itself: the harness on Logbook stays the source of truth, edits here are ` +
+    `never read back, and a change there needs a new export (\`/logbook:harness export\`).\n`
+  );
 }
+
+const NOTICE_RE = /^> \*\*Harness snapshot\.\*\* Exported from the `([^`\n]+)` board's Logbook harness on (\d{4}-\d{2}-\d{2})\./;
 
 /** The heading the served core opens with (logbook lib/harness/delivery.ts). */
 export const CORE_HEADING = "# Harness core: ";
-/** The heading the export writes after the core in CLAUDE.md / AGENTS.md (harness-export-rules.mjs agentFile). */
+/** The heading the export writes after the core in CLAUDE.md / AGENTS.md. */
 export const EXPORT_REST_HEADING = "# The rest of this harness";
 
-/** Text as lines: a byte-order mark dropped, Windows line endings read as plain ones. */
-const linesOf = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+/**
+ * The top of an exported CLAUDE.md / AGENTS.md: the notice, the core, and the
+ * heading that ends it. The export writes this and the loader looks for it, so
+ * the two can't come to disagree on how a core is written down.
+ */
+export function exportedTop({ board, date, core }) {
+  return [snapshotNotice({ board, date }), core.trimEnd(), "", "---", "", EXPORT_REST_HEADING, ""].join("\n");
+}
+
+/** Text as lines, with what an editor or git may change taken out: a byte-order mark, Windows line endings, blanks at a line's end. */
+const linesOf = (text) =>
+  text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd());
 
 /**
- * Proof that `text` holds this board's exported core, not signs of it: line
- * 1 is the export's notice naming `board`, the first line after it that
- * isn't blank is the served core's heading, and the heading the export
- * writes after the core follows. A pointer (the notice, no core), a file
- * that only carries the notice, a notice below line 1, another board's
- * export, a notice naming no board, or no board: null. Else { board, date }.
+ * Does `text` look like an export of this board's core? Line 1 is the export's
+ * notice naming `board`, the first line after it that isn't blank is the
+ * served core's heading, and the heading the export writes after the core
+ * follows. A pointer (the notice, no core), a file that only carries the
+ * notice, a notice below line 1, another board's export, a notice naming no
+ * board, or no board: null. Else { board, date }, as the notice has them.
+ *
+ * These are signs, enough to say where a copy is and from when. Whether it is
+ * the core is holdsCore's to say.
  */
-export function holdsExportedCore(text, board) {
+export function exportedCopy(text, board) {
   if (typeof text !== "string" || typeof board !== "string" || !board) return null;
   const lines = linesOf(text);
   const m = lines[0].match(NOTICE_RE);
   if (!m || m[1].toLowerCase() !== board.toLowerCase()) return null;
   let i = 1;
-  while (i < lines.length && lines[i].trim() === "") i++;
+  while (i < lines.length && lines[i] === "") i++;
   if (i >= lines.length || !lines[i].startsWith(CORE_HEADING)) return null;
   if (!lines.slice(i + 1).some((l) => l === EXPORT_REST_HEADING)) return null;
-  return { board: m[1].toLowerCase(), date: m[2] };
+  return { board: m[1], date: m[2] };
+}
+
+/**
+ * Does `text` open exactly as the export writes `core` down: its whole notice,
+ * then `core`, then the heading after it? `core` is the text Logbook served, or
+ * the cached copy of it, uncut. The notice is compared whole too: Claude Code
+ * drops an HTML comment from a CLAUDE.md, and one could open on that line.
+ */
+export function holdsCore(text, board, core) {
+  const copy = exportedCopy(text, board);
+  if (!copy || typeof core !== "string") return false;
+  const want = linesOf(exportedTop({ ...copy, core }));
+  const have = linesOf(text);
+  // The last of `want` is what follows the heading's newline: nothing of the core.
+  return want.slice(0, -1).every((l, i) => l === have[i]);
 }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
@@ -432,33 +510,58 @@ export function importsAgentsFile(text) {
 }
 
 /**
- * Does the session already get this board's core from the repo's own files?
- * Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (as the session would read
- * them: a link followed; a file that isn't there, or can't be read, as null)
- * and the session's board, returns { name, board, date } for the file that
- * holds the exported core, or null.
- *
- * Claude Code reads CLAUDE.md, not AGENTS.md. So CLAUDE.md must hold the
- * exported core itself (holdsExportedCore), or really import AGENTS.md
- * (importsAgentsFile) while AGENTS.md holds it. On anything less than that
- * proof it is null and the core loads: twice is the safe side, a session
- * with no rules is the failure. The owner's decision, LOG-250.
+ * Do these Claude Code settings (a settings.json's text, or null for no file)
+ * leave a doubt that the session reads the project's CLAUDE.md at all?
+ * `claudeMdExcludes` skips files by pattern, and "managed-only" project
+ * instructions skip them all. Which files a pattern skips is not worked out:
+ * any is doubt, and so is a file that isn't JSON.
  */
-export function exportedAgentFile(files = {}, board = null) {
-  const claude = files["CLAUDE.md"];
-  const own = holdsExportedCore(claude, board);
-  if (own) return { name: "CLAUDE.md", ...own };
-  if (!importsAgentsFile(claude)) return null;
-  const agents = holdsExportedCore(files["AGENTS.md"], board);
-  return agents ? { name: "AGENTS.md", ...agents } : null;
+export function mayLeaveOutAgentFiles(settings) {
+  if (typeof settings !== "string") return false;
+  try {
+    return /"claudeMdExcludes":(?!\[\]|null)|"managed-only"/.test(JSON.stringify(JSON.parse(settings)));
+  } catch {
+    return true;
+  }
 }
 
-/** The one line printed in place of the core when the session's agent file is this board's export. */
-export function exportedCoreNote({ name, board, date }) {
-  return (
-    `> **Harness core not loaded.** This repo's ${name} is the \`${board}\` board's harness as exported on ${date}, ` +
-    `and it already holds the core as it was then, so the core is not loaded a second time; each stage's rules still load from Logbook.\n`
-  );
+/**
+ * The copy of this board's core that the session gets from the repo's own
+ * files, or null when it gets none, or that is in doubt: twice is the safe
+ * side, a session with no rules is the failure (the owner's decision,
+ * LOG-250). Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (as the session
+ * would read them: a link followed; a file that isn't there, or can't be read,
+ * as null), the session's board and the core as Logbook has it, returns
+ * { name, board, date, same }: the file that holds the copy, what its notice
+ * says, and whether it is that core (holdsCore).
+ *
+ * CLAUDE.md must hold the copy itself, or really import AGENTS.md
+ * (importsAgentsFile) while AGENTS.md holds it. An AGENTS.md with no CLAUDE.md
+ * beside it doesn't count: whether Claude Code reads it then depends on its
+ * version and a setting.
+ */
+export function exportedAgentFile(files = {}, board = null, core = null) {
+  const claude = files["CLAUDE.md"];
+  const name = exportedCopy(claude, board) ? "CLAUDE.md" : importsAgentsFile(claude) ? "AGENTS.md" : null;
+  const copy = name && exportedCopy(files[name], board);
+  return copy ? { name, ...copy, same: holdsCore(files[name], board, core) } : null;
+}
+
+/**
+ * What to print for a core the repo holds a copy of. `out` is decide's answer,
+ * `copy` exportedAgentFile's, `old` is { fetchedAt, failure } when the core is
+ * the cached one because Logbook gave none. The same core: one line in place of
+ * it. Another: one line, then the core as it would print without the copy.
+ */
+export function besideCopy(out, copy, old = null) {
+  if (!copy || !out.print) return out;
+  const { name, board, date, same } = copy;
+  const print = same
+    ? `> **Harness core not loaded twice.** This repo's ${name}, exported on ${date}, holds the \`${board}\` board's core exactly as ` +
+      (old ? `the cached copy from ${formatDate(old.fetchedAt)} has it (stale: ${failureReason(old.failure)}, so these rules may be out of date)` : "Logbook has it now") +
+      "; follow it there. Each stage's rules still load from Logbook.\n"
+    : `> **Exported copy differs.** The core in this repo's ${name}, exported on ${date}, is not the same as the ${old ? "cached" : "live"} one below; follow the one below.\n\n${out.print}`;
+  return { ...out, print };
 }
 
 // ---------------------------------------------------------------------------
@@ -620,4 +723,187 @@ export function decide({ target, cache, response, now }) {
   const failure = response && response.failure ? response.failure : { status };
   if (!cache || isEmptyHarness(cache.markdown)) return out(unavailableNote(failure));
   return out(staleNote(cache.fetched_at, failure) + "\n" + cache.markdown);
+}
+
+// ---------------------------------------------------------------------------
+// What the harness should learn (logbook LOG-223)
+//
+// The arguments for `propose_harness_change`, as far as they can be worked out
+// without judgement: which kind of failure review sent back twice, with the
+// evidence, and what to say about a rule that contradicts something. The words
+// of a new or edited rule are the agent's. With no harness, all of it is empty.
+
+/** What the tool takes (logbook lib/harness/rules.ts). */
+const EVIDENCE_MIN = 2;
+const EVIDENCE_MAX = 10;
+const QUOTE_MAX = 1_000;
+const SESSION_QUOTE_MAX = 300;
+
+const oneLine = (s, max) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + "…";
+};
+
+/** The entries a harness file holds, as number → version, from their cite lines. */
+export function entryVersions(markdown) {
+  const out = new Map();
+  if (typeof markdown !== "string") return out;
+  for (const m of markdown.matchAll(/^\*[a-z]+ #(\d+) · v(\d+)/gm)) out.set(Number(m[1]), Number(m[2]));
+  return out;
+}
+
+// Who may write to the repo, as GitHub labels a comment's author. Anyone can
+// comment on a public pull request; only these can send work back.
+const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+// The heading logbook:review posts; an older or hand-written one ("## Review: …") is not read.
+const REVIEW_RE = /^## Review — (.*) — round (\d+)\s*$/;
+const REF_RE = /[A-Z][A-Z0-9]*-\d+/;
+// A tag ends a line of the finding, in backticks or not, with a full stop or
+// not. Of two rules it names, the first is the one.
+const TAG_RE = /`?\[kind:\s*([a-z0-9][a-z0-9-]*)(?:\s*[·,;|]\s*rules?\s*#(\d+)(?:\s*(?:,|and)\s*#\d+)*)?\s*\]`?[.,;]?[ \t]*$/gim;
+
+/** A review's log and round, from its heading; null when the comment isn't one. */
+function reviewHeading(body) {
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("## Review — ")) continue;
+    const m = line.slice(0, 300).match(REVIEW_RE);
+    const ref = m && m[1].match(REF_RE);
+    if (ref) return { ref: ref[0], round: Number(m[2]) };
+  }
+  return null;
+}
+
+/** The findings under Must fix: each top-level bullet or number, with every line that belongs to it. */
+function mustFix(body) {
+  const section = body.split(/^### /m).find((s) => s.startsWith("Must fix")) || "";
+  const out = [];
+  for (const line of section.split("\n").slice(1)) {
+    if (/^(?:[-*]|\d{1,3}[.)]) /.test(line)) out.push(line.slice(line.indexOf(" ") + 1));
+    else if (out.length) out[out.length - 1] += `\n${line}`;
+  }
+  return out;
+}
+
+/**
+ * The Must fix findings of every review that sent work back, from pull requests
+ * as `gh pr … --json number,comments` gives them: [{ ref, pr, round, failure,
+ * rule, quote }], in the order given. `failure` is null with no readable tag.
+ */
+function sentBack(prs) {
+  const out = [];
+  for (const pr of prs || []) {
+    for (const c of pr.comments || []) {
+      // The author first: nothing an outsider wrote is read at all.
+      if (!REVIEWERS.includes(c.authorAssociation) || typeof c.body !== "string") continue;
+      const body = c.body.replace(/\r\n/g, "\n");
+      const head = reviewHeading(body);
+      if (!head || !body.includes("**Verdict: CHANGES REQUESTED**")) continue;
+      for (const finding of mustFix(body)) {
+        const tag = [...finding.matchAll(TAG_RE)].at(-1);
+        out.push({
+          ref: head.ref,
+          pr: pr.number,
+          round: head.round,
+          failure: tag ? tag[1].toLowerCase() : null,
+          rule: tag && tag[2] ? Number(tag[2]) : null,
+          quote: oneLine(finding.replace(TAG_RE, ""), QUOTE_MAX),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** The tagged findings. One with no `[kind: …]` tag has no kind, so it is no repeat of anything. */
+export function reviewFindings(prs) {
+  return sentBack(prs).filter((f) => f.failure);
+}
+
+/**
+ * How many findings of a pull request's latest send-back have no tag that can be
+ * read, as { round, untagged, of }; null when every one has, or there is none.
+ */
+export function untaggedFindings(pr) {
+  const all = sentBack([pr]);
+  const round = Math.max(...all.map((f) => f.round));
+  const latest = all.filter((f) => f.round === round);
+  const untagged = latest.filter((f) => !f.failure).length;
+  return untagged ? { round, untagged, of: latest.length } : null;
+}
+
+/** The kinds in use, the most used first, so a reviewer reuses one instead of making up another. */
+export function kindsInUse(findings) {
+  const n = new Map();
+  for (const f of findings) n.set(f.failure, (n.get(f.failure) || 0) + 1);
+  return [...n].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([k]) => k);
+}
+
+/** The rule most of these findings name, the last named on a tie; null when none names one. */
+function ruleOf(findings) {
+  const n = new Map();
+  let best = null;
+  for (const { rule } of findings) {
+    if (!rule) continue;
+    n.set(rule, (n.get(rule) || 0) + 1);
+    if (best === null || n.get(rule) >= n.get(best)) best = rule;
+  }
+  return best;
+}
+
+/**
+ * The kinds of failure sent back at least twice, each as one candidate citing
+ * every send-back: an edit of the rule its findings name (it was not enough),
+ * else an add. Two findings of one kind in one round are one send-back, and
+ * two kinds that name one broad rule are two kinds. `pr`, when given, keeps
+ * only repeats that pull request is part of.
+ */
+export function repeatedFailures({ findings, harness, pr = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return [];
+  const out = [];
+  for (const failure of new Set(findings.map((f) => f.failure))) {
+    const all = findings.filter((f) => f.failure === failure);
+    const sent = all.filter((f, i) => i === all.findIndex((g) => g.pr === f.pr && g.round === f.round));
+    if (sent.length < EVIDENCE_MIN || (pr !== null && !sent.some((f) => f.pr === pr))) continue;
+    const rule = ruleOf(all);
+    out.push({
+      ...(rule ? { action: "edit", number: rule } : { action: "add" }),
+      ...(versions.has(rule) ? { expected_version: versions.get(rule) } : {}),
+      failure,
+      evidence: sent.slice(-EVIDENCE_MAX).map((f) => ({
+        kind: "review",
+        ref: f.ref,
+        quote: oneLine(`Round ${f.round} of PR #${f.pr}: ${f.quote}`, QUOTE_MAX),
+      })),
+    });
+  }
+  return out;
+}
+
+/**
+ * The proposal for a rule that contradicts another rule, or the code: an edit
+ * when `body` gives its new words, else a retirement. `rule` is { number,
+ * quote }, the one to change; `against` is { where, quote }, where being
+ * "rule #14" or "path/to/file:42". Null when no harness is loaded; throws when
+ * a side is missing, so a contradiction is never dropped in silence.
+ */
+export function conflictProposal({ harness, rule, against, body = null }) {
+  const versions = entryVersions(harness);
+  if (!versions.size) return null;
+  const has = (s) => typeof s === "string" && s.trim() !== "";
+  if (!rule || !Number.isSafeInteger(rule.number) || rule.number < 1 || !has(rule.quote))
+    throw new Error('a conflict needs "rule": {"number", "quote"}');
+  if (!against || !has(against.where) || !has(against.quote)) throw new Error('a conflict needs "against": {"where", "quote"}');
+  const where = oneLine(against.where, 200);
+  return {
+    action: has(body) ? "edit" : "retire",
+    number: rule.number,
+    ...(versions.has(rule.number) ? { expected_version: versions.get(rule.number) } : {}),
+    ...(has(body) ? { body } : {}),
+    reason: `Rule #${rule.number} contradicts ${where}.`,
+    evidence: [
+      { kind: "session", quote: oneLine(`Rule #${rule.number}: ${rule.quote}`, SESSION_QUOTE_MAX) },
+      { kind: "session", quote: oneLine(`${where}: ${against.quote}`, SESSION_QUOTE_MAX) },
+    ],
+  };
 }

@@ -32,11 +32,11 @@
 //
 // harness-export.mjs does the I/O (the fetch, the worktree, the commit).
 
-import { CORE_BUDGET, DEFAULT_STAGE_KEYS, EXPORT_REST_HEADING, SNAPSHOT_MARK, isEmptyHarness, isSnapshot } from "./harness-rules.mjs";
+import { CORE_BUDGET, DEFAULT_STAGE_KEYS, SNAPSHOT_MARK, exportedTop, isEmptyHarness, isSnapshot, snapshotNotice } from "./harness-rules.mjs";
 
-// The words every exported file opens with, and the check for them, live in
-// harness-rules.mjs (the session loader reads them too).
-export { SNAPSHOT_MARK, isSnapshot };
+// The notice every exported file opens with, and how the core is written down
+// (exportedTop), live in harness-rules.mjs: the session loader reads them too.
+export { SNAPSHOT_MARK, isSnapshot, snapshotNotice };
 
 /** The folder for stages, docs and the README. */
 export const HARNESS_DIR = ".logbook/harness";
@@ -55,15 +55,6 @@ export const RETIRED_FILES = [".claude/CLAUDE.md"];
 
 const NAME_MAX = 64;
 const DESCRIPTION_MAX = 300;
-
-/** The notice that opens every exported file. Names the board, never a server. */
-export function snapshotNotice({ board, date }) {
-  return (
-    `${SNAPSHOT_MARK} Exported from the \`${board}\` board's Logbook harness on ${date}. ` +
-    `It will not update itself: the harness on Logbook stays the source of truth, edits here are ` +
-    `never read back, and a change there needs a new export (\`/logbook:harness export\`).\n`
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Reading the served files
@@ -254,8 +245,7 @@ const docPath = (name) => `${HARNESS_DIR}/docs/${name}.md`;
 const skillPath = (name) => `${SKILLS_DIR}/${name}/SKILL.md`;
 
 function agentFile(ctx) {
-  // The session loader takes EXPORT_REST_HEADING as part of its proof that a file holds the exported core.
-  const lines = [ctx.notice, ctx.core.trimEnd(), "", "---", "", EXPORT_REST_HEADING, ""];
+  const lines = [exportedTop(ctx)];
   lines.push(
     "The always-on core is above. The rest of the board's harness was exported with it; read a stage's file when its work starts.",
     "",

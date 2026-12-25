@@ -9,11 +9,12 @@ the file name (kebab-case) and is what the person types: `/logbook:ideate securi
 - **Interview-led** (`feature`; later `frontend`, `backend`). The agent reads, shows where
   the idea lands, asks, then drafts. SKILL.md's six steps run as written; the mode supplies
   the checklist, the extra reading, the questions it is prone to, and the documents filed.
-- **Audit-led** (later `security`, `cleanup`, `e2e`). The agent investigates first, then the
-  person triages what it found into logs. The mode file replaces steps 3 and 4 with its own
-  (for example "Findings" and "Triage"), keeping the same step banner, draft and filing.
-  SKILL.md runs a mode's own steps when the mode says `Shape: audit-led`. No audit-led mode
-  is built yet.
+- **Audit-led** (`security`; later `cleanup`, `e2e`). The agent investigates first, then
+  the person triages what it found into logs. The mode file replaces steps 3 and 4 with its
+  own (for `security`, "Findings" and "Triage"), keeping the same step banner, draft and
+  filing. SKILL.md runs a mode's own steps when the mode says `Shape: audit-led` (its
+  **Audit-led modes** section); the draft keeps the run in `audit`, and the mode's id is
+  listed in `MODES_AUDIT` in `scripts/draft-rules.mjs` so the check knows it.
 
 ## Sections, in this order
 
@@ -48,8 +49,9 @@ Beyond the map triggers in SKILL.md: the questions this kind of idea usually nee
 tied to a checklist id, each as a decision with a typical recommendation.
 
 ## Steps (audit-led only)
-The mode's replacement for steps 3 and 4: what is shown, how findings are triaged, and how
-a finding becomes a log. Omit for interview-led modes.
+The mode's replacement for steps 3 and 4, under the headings `### Step 3 of 6 · <name>` and
+`### Step 4 of 6 · <name>`: what is shown, how findings are triaged, and how a finding
+becomes a log. Interview-led modes write `N/A — <why>`.
 
 ## What is filed
 The shape of the plan: epic or single log, how logs are usually split, what document is

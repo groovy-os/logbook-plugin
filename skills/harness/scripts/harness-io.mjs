@@ -7,36 +7,41 @@
 //
 //   - the key and the server come only from the person: LOGBOOK_API_KEY, or
 //     the `logbook` MCP server in their own Claude Code config (local scope,
-//     then user scope). A repo's .mcp.json is never read and nothing is
+//     then user scope; from a linked git worktree, the local scope of the
+//     repo's main checkout too). A repo's .mcp.json is never read and nothing is
 //     ${VAR}-expanded (see mcpFromConfig and resolveServer in
 //     harness-rules.mjs);
-//   - from a worktree away from the folder the server was added in, the
-//     local-scope entry is still found: the one filed under the folder the
-//     session was started in (which the session's own transcript must
-//     confirm), else, with no user-scope entry, under the worktree's main
-//     checkout (see readMcpConfig). Both only choose among the person's own
-//     entries;
+//   - a command an agent runs somewhere else (a worktree of another repo, say)
+//     still finds the local-scope entry of the folder its session was started
+//     in, when the session's own transcript says that is where it started
+//     (sessionFolder). That only chooses among the person's own entries;
 //   - a repo file supplies only a board, through the shared board resolver;
 //   - a request carrying the key follows a redirect only to the same host,
 //     and no error text that could quote a header is ever passed on.
 //
+// With no key, the person's `logbook` command line can be asked instead
+// (cliFor, askCli): it uses its own sign-in, which is never read here, and a
+// repo never supplies the program.
+//
 // Every request here is a GET. Every decision is in harness-rules.mjs.
 
 import { execFile } from "node:child_process";
-import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { repoOf } from "../../_shared/scripts/session-store.mjs";
 import {
   FETCH_TIMEOUT_MS,
   MAX_REDIRECTS,
+  claudeSessionId,
+  cliRoute,
   mcpFromConfig,
+  ownServer,
   parseBoardSh,
-  parseGitFile,
   projectDirName,
   sameLogbookHost,
   serverProjects,
-  sessionId,
   transcriptCwd,
 } from "./harness-rules.mjs";
 
@@ -64,56 +69,81 @@ export const readText = (file) => {
   }
 };
 
-const real = (p) => {
+/** A plain file's text, or null. Never opens a link, a pipe or a device: reading one could wait for ever. */
+const plainText = (file) => {
   try {
-    return realpathSync(p);
+    return lstatSync(file).isFile() ? readText(file) : null;
   } catch {
     return null;
   }
 };
 
-/** A small file's first line, trimmed; null when it is missing, empty or not small. */
-function firstLine(file) {
+const real = (path) => {
   try {
-    if (statSync(file).size > 4096) return null;
-    return readFileSync(file, "utf8").split("\n")[0].trim() || null;
+    return realpathSync(path);
   } catch {
     return null;
   }
-}
+};
+
+const sameFile = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
 
 /**
- * The main checkout of the linked git worktree `dir` is in, or null. Read
- * from files, the way git links the two, and no command runs:
- *
- *   <worktree>/.git                      a file: `gitdir: <main>/.git/worktrees/<name>`
- *   <main>/.git/worktrees/<name>/commondir   `../..`, so <main>/.git
- *   <main>/.git/worktrees/<name>/gitdir      `<worktree>/.git`, the link back
- *
- * All three must agree. The link back is the one a folder cannot forge: it is
- * inside the main checkout's own .git, so a folder that only claims to be a
- * worktree of someone's repo (a `.git` file pointing there) is not believed.
- * A main checkout, a submodule, a bare repository's worktree and a symlinked
- * `.git` all answer null.
+ * The main checkout of the git worktree `dir` is in, or null: `dir` is not in
+ * a linked worktree (a plain checkout, or no repo at all), or its `.git` file
+ * cannot be followed. Read from the files git keeps (`.git` → `gitdir:` →
+ * `commondir`); no command is run. Three things must hold, so that no folder
+ * can claim a repo it is not a worktree of:
+ *   - the repo's git folder is a `.git` folder (not a bare repo, whose parent
+ *     is some unrelated folder);
+ *   - the worktree's record is `<that .git>/worktrees/<name>`, inside the repo
+ *     being claimed, where only `git worktree add` in that repo writes;
+ *   - that record's own `gitdir` file names this folder's `.git` back.
+ * A `.git` file that points at files the folder itself carries (an unpacked
+ * archive can hold them) fails the second; a `.git` that is a symbolic link
+ * is never followed.
  */
 export function mainCheckout(dir) {
-  let at = real(dir);
-  for (let depth = 0; at && depth < 64; depth++) {
+  let at;
+  try {
+    at = realpathSync(resolve(dir));
+  } catch {
+    return null;
+  }
+  for (let i = 0; i < 64; i++) {
     const dotGit = join(at, ".git");
-    let stat = null;
+    let st = null;
     try {
-      stat = lstatSync(dotGit);
+      st = lstatSync(dotGit);
     } catch {}
-    if (stat) {
-      if (!stat.isFile() || stat.size > 4096) return null;
-      const named = parseGitFile(readText(dotGit));
-      const gitdir = named && real(resolve(at, named));
-      const toCommon = gitdir && firstLine(join(gitdir, "commondir"));
-      const common = toCommon && real(resolve(gitdir, toCommon));
-      if (!common || basename(common) !== ".git" || dirname(gitdir) !== join(common, "worktrees")) return null;
-      const back = firstLine(join(gitdir, "gitdir"));
-      if (!back || real(resolve(gitdir, back)) !== dotGit) return null;
-      return dirname(common);
+    if (st) {
+      // A plain file only: a `.git` that is a link to another worktree's would
+      // pass every check below as that worktree.
+      if (!st.isFile()) return null;
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGit) ?? "");
+      if (!m) return null;
+      const gitDir = isAbsolute(m[1]) ? m[1] : resolve(at, m[1]);
+      const back = (plainText(join(gitDir, "gitdir")) ?? "").trim();
+      if (!back || !sameFile(isAbsolute(back) ? back : resolve(gitDir, back), dotGit)) return null;
+      const common = (plainText(join(gitDir, "commondir")) ?? "").trim();
+      if (!common) return null;
+      let realGitDir, realCommon;
+      try {
+        realGitDir = realpathSync(gitDir);
+        realCommon = realpathSync(isAbsolute(common) ? common : resolve(gitDir, common));
+      } catch {
+        return null;
+      }
+      if (basename(realCommon) !== ".git") return null;
+      if (dirname(realGitDir) !== join(realCommon, "worktrees")) return null;
+      const main = dirname(realCommon);
+      return sameFile(main, at) ? null : main;
     }
     const up = dirname(at);
     if (up === at) return null;
@@ -125,11 +155,7 @@ export function mainCheckout(dir) {
 /** How much of a transcript is read to find where its session started. */
 const TRANSCRIPT_HEAD_BYTES = 256 * 1024;
 
-/**
- * The first `bytes` of a regular file as text, or null. Anything else is not
- * opened: opening a FIFO would wait for ever, and a symlink is not the file
- * Claude Code wrote.
- */
+/** The first `bytes` of a plain file as text, or null. Like plainText, it never opens a link, a pipe or a device. */
 function readHead(file, bytes) {
   let fd = null;
   try {
@@ -151,32 +177,31 @@ function readHead(file, bytes) {
  * Which of `candidates` (folders from the person's own config) this Claude
  * Code session was started in, or null. Claude Code gives a command it runs
  * the session's id (CLAUDE_CODE_SESSION_ID) and keeps the session's
- * transcript at <config dir>/projects/<the start folder's name>/<id>.jsonl.
+ * transcript at <claude dir>/projects/<the start folder's name>/<id>.jsonl,
+ * where the claude dir is $CLAUDE_CONFIG_DIR or ~/.claude.
  *
  * The name only says where to look: other folders share it (projectDirName),
  * so a session started in a folder that merely has a configured folder's name
  * is filed in the same place. What says where the session started is the
  * transcript itself: the folder its first record names (transcriptCwd) must
  * BE the candidate, the same path or the same real path. The transcript is in
- * the person's config folder, where no repo can write, and Claude Code writes
- * that record with the folder it was started in. Only the head of the file is
- * read, for that one field, and nothing of it is kept or printed. No such
- * record, a folder that is not an absolute path, or a transcript that is not
- * a regular file (a symlink, a FIFO) or cannot be read: null. Two candidates that share a
- * name, or are one folder under two paths, answer null too.
+ * the person's own Claude folder, where no repo can write, and Claude Code
+ * writes that record with the folder it was started in. Only the head of the
+ * file is read, for that one field, and nothing of it is kept or printed. No
+ * such record, a folder that is not an absolute path, or a transcript that is
+ * not a plain file or cannot be read: null. Two candidates that share a name,
+ * or are one folder under two paths, answer null too.
  */
-export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_CODE_SESSION_ID) {
-  const session = sessionId(id);
+export function sessionFolder(candidates, claudeDir, id = process.env.CLAUDE_CODE_SESSION_ID) {
+  const session = claudeSessionId(id);
   if (!session) return null;
   const hits = candidates.filter((dir, _, all) => {
     // Two configured folders with one name: neither, whatever the transcript says.
     if (all.some((other) => other !== dir && projectDirName(other) === projectDirName(dir))) return false;
-    const started = transcriptCwd(readHead(join(configDir, "projects", projectDirName(dir), `${session}.jsonl`), TRANSCRIPT_HEAD_BYTES));
+    const started = transcriptCwd(readHead(join(claudeDir, "projects", projectDirName(dir), `${session}.jsonl`), TRANSCRIPT_HEAD_BYTES));
     // Claude Code records an absolute path; a relative one would be read against this script's own folder.
     if (!started || !isAbsolute(started)) return false;
-    if (started === dir) return true;
-    const realStarted = real(started);
-    return Boolean(realStarted) && realStarted === real(dir);
+    return started === dir || sameFile(started, dir);
   });
   return hits.length === 1 ? hits[0] : null;
 }
@@ -184,46 +209,39 @@ export function sessionFolder(candidates, configDir, id = process.env.CLAUDE_COD
 /**
  * The `logbook` MCP server's URL and key from the person's own Claude Code
  * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
- * does for Claude Code.
- *
- * The entry is, in this order:
+ * does for Claude Code. The entry is, in this order:
  *
  *   1. local scope, filed under `dir` itself;
- *   2. local scope, filed under the folder this Claude Code session was
- *      started in (sessionFolder);
- *   3. user scope;
- *   4. local scope, filed under the main checkout, when `dir` is in a linked
- *      git worktree (mainCheckout).
+ *   2. local scope, filed under the repo's main checkout, when `dir` is in a
+ *      linked git worktree (mainCheckout): the same repo, the same person's
+ *      entry;
+ *   3. local scope, filed under the folder this Claude Code session was
+ *      started in (sessionFolder): for an agent working in another repo's
+ *      worktree, or in no repo;
+ *   4. user scope.
  *
- * 2 and 4 are for an agent working in a worktree away from the folder the
- * person added the server in. The order is Claude Code's own: in a session,
- * the start folder's local entry shadows the user-scope one, so 1 to 3 give
- * the server the session's own `logbook` tools talk to. 4 comes last because
- * it is a guess about the session (a worktree of a repository the person
- * uses with Logbook), so it never displaces an entry the session really has.
+ * 3 comes before 4 as in Claude Code, where the start folder's local entry
+ * shadows the user-scope one: it is the server the session's own `logbook`
+ * tools talk to. It is looked for only when CLAUDE_PROJECT_DIR is not set.
+ * Claude Code sets that for a hook, to the folder the session was started in,
+ * so `dir` is that folder already; an id that disagrees with it is another
+ * session's (one that started this one from its shell), and is not followed.
  *
- * 2 and 4 only choose among the folders the person's own config already has
- * a `logbook` entry for; no file in a repo names a server or a key, and
- * whichever entry is chosen, its key goes to its own server. LOGBOOK_API_KEY,
- * when set, is sent to the server of the entry found this way (resolveServer),
- * so from a worktree it goes to the session's server too, not to the hosted
- * default. `via` says which local entry answered ("folder", "session",
- * "worktree"), or is null.
+ * Every one of them is an entry the person made: no file in a repo names a
+ * server or a key, and whichever entry is chosen, its key goes to its own
+ * server. LOGBOOK_API_KEY, when set, goes to the server of the entry found
+ * this way (resolveServer). `via` is "session" when 3 answered.
  */
 export function readMcpConfig(dir) {
-  const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
-  const claudeJson = readText(join(configDir, ".claude.json"));
-  const filed = serverProjects({ claudeJson });
-  const own = [dir, real(dir)].filter((d, i, all) => d && all.indexOf(d) === i);
-  const inFolder = mcpFromConfig({ claudeJson, projectDirs: own });
-  if (inFolder.local || !filed.length) return { ...inFolder, via: inFolder.local ? "folder" : null };
-  const started = sessionFolder(filed, configDir);
-  if (started) return { ...mcpFromConfig({ claudeJson, projectDirs: [started] }), via: "session" };
-  if (inFolder.user) return { ...inFolder, via: null };
+  const { CLAUDE_CONFIG_DIR, CLAUDE_PROJECT_DIR } = process.env;
+  const claudeJson = readText(join(CLAUDE_CONFIG_DIR || homedir(), ".claude.json"));
   const main = mainCheckout(dir);
-  const ofMain = main ? filed.filter((d) => d === main || real(d) === main) : [];
-  if (ofMain.length) return { ...mcpFromConfig({ claudeJson, projectDirs: [ofMain[0]] }), via: "worktree" };
-  return { ...inFolder, via: null };
+  const projectDirs = [...new Set([dir, real(dir), main, main && real(main)].filter(Boolean))];
+  const found = mcpFromConfig({ claudeJson, projectDirs });
+  if (found.local || CLAUDE_PROJECT_DIR) return found;
+  // The transcripts are in ~/.claude, though the config file is beside it.
+  const started = sessionFolder(serverProjects({ claudeJson }), CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+  return started ? { ...mcpFromConfig({ claudeJson, projectDirs: [started] }), via: "session" } : found;
 }
 
 /** The shared board resolver's answer for `dir`, checked against `serverUrl`. */
@@ -231,6 +249,41 @@ export async function readBoard(dir, serverUrl) {
   const args = [BOARD_SH, "--dir", dir];
   if (serverUrl) args.push("--server", serverUrl);
   return parseBoardSh((await run("sh", args, 2_000)) || "");
+}
+
+/**
+ * The person's `logbook` command line, as an absolute path, or null. Looked for
+ * on PATH, in absolute folders only, and never one that is, or leads, inside
+ * the project (its checkout, or the main checkout of its worktree): a repo
+ * doesn't choose what runs when a session starts in it. The home folder is
+ * nobody's repo, whatever it holds.
+ */
+export function findCli(dir, { path = process.env.PATH ?? "", home = homedir() } = {}) {
+  const roots = [repoOf(join(dir, "x"), { cwd: dir, home }) ?? dir, mainCheckout(dir)].map((d) => d && real(d)).filter((d) => d && d !== real(home));
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(r + sep));
+  for (const folder of path.split(delimiter)) {
+    if (!isAbsolute(folder)) continue;
+    const file = join(folder, "logbook");
+    try {
+      accessSync(file, constants.X_OK);
+      if (!statSync(file).isFile() || inside(realpathSync(folder)) || inside(realpathSync(file))) continue;
+      return file;
+    } catch {}
+  }
+  return null;
+}
+
+/** How to ask the command line about `dir`'s board: { program, board, server }, or null when it can't be. */
+export async function cliFor(dir, mcp) {
+  const program = findCli(dir);
+  if (!program) return null;
+  const route = cliRoute({ mcp, bs: await readBoard(dir, ownServer(mcp)) });
+  return route && { program, ...route };
+}
+
+/** What the command line printed for `args`, or null. No shell, and what it says on stderr goes nowhere. */
+export function askCli(cli, args, ms) {
+  return run(cli.program, [...args, ...(cli.server ? ["--server", cli.server] : [])], ms, { cwd: homedir(), maxBuffer: 1 << 23 });
 }
 
 /**

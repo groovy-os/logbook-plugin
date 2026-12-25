@@ -9,29 +9,30 @@ import {
   DEFAULT_STAGE_KEYS,
   SNAPSHOT_MARK,
   STAGE_SKILLS,
+  besideCopy,
   boardFromMcpUrl,
   cachePath,
+  claudeSessionId,
   clamp,
   conditionalHeader,
   decide,
   exportedAgentFile,
-  exportedCoreNote,
+  exportedCopy,
+  exportedTop,
   formatDate,
-  holdsExportedCore,
+  holdsCore,
   importsAgentsFile,
   harnessUrl,
   hostDir,
   isEmptyHarness,
   isSnapshot,
   originOf,
-  snapshotInfo,
+  mayLeaveOutAgentFiles,
   parseBoardSh,
   parseCache,
   mcpFromConfig,
-  parseGitFile,
   projectDirName,
   serverProjects,
-  sessionId,
   transcriptCwd,
   validKey,
   parseTarget,
@@ -192,15 +193,9 @@ test("transcriptCwd: the first record's own folder, and nothing a record merely 
   assert.equal(transcriptCwd("garbage\n" + first), "/work/app_v2");
 });
 
-test("sessionId: a UUID or nothing, since it becomes a file name", () => {
-  assert.equal(sessionId("D27DCA54-b68f-4a45-9e34-99f326feca1a"), "d27dca54-b68f-4a45-9e34-99f326feca1a");
-  for (const bad of [undefined, "", "abc", "../../etc/passwd", "d27dca54-b68f-4a45-9e34-99f326feca1a/..", "d27dca54-b68f-4a45-9e34-99f326feca1a\n"]) assert.equal(sessionId(bad), null);
-});
-
-test("parseGitFile: a linked worktree's one-line .git file", () => {
-  assert.equal(parseGitFile("gitdir: /work/app/.git/worktrees/wt\n"), "/work/app/.git/worktrees/wt");
-  assert.equal(parseGitFile("gitdir: ../app/.git/worktrees/wt"), "../app/.git/worktrees/wt");
-  for (const bad of [null, "", "gitdir: \n", "gitdir:/x\n", "x\ngitdir: /x\n", "gitdir: /x\ngitdir: /y\n", "ref: refs/heads/main\n"]) assert.equal(parseGitFile(bad), null);
+test("claudeSessionId: a UUID or nothing, since it becomes a file name", () => {
+  assert.equal(claudeSessionId("0A1B2C3D-1111-4222-8333-444455556666"), "0a1b2c3d-1111-4222-8333-444455556666");
+  for (const bad of [undefined, "", "abc", "../../etc/passwd", "0a1b2c3d-1111-4222-8333-444455556666/..", "0a1b2c3d-1111-4222-8333-444455556666\n"]) assert.equal(claudeSessionId(bad), null);
 });
 
 test("MCP config: ${VAR} is never expanded, in any value", () => {
@@ -395,31 +390,82 @@ test("decide: the core is clamped, a stage file is not", () => {
 // What the export really writes into CLAUDE.md and AGENTS.md, and into a retired .claude/CLAUDE.md.
 const SERVED_CORE = "# Harness core: Logbook\n\nThe always-on rules.\n\n## Never touch .logbook/logbook.json\n\n*rule #3 · v1 · tier: must*\n\nFlight Deck writes it.\n";
 const exportOf = (board = "logbook", date = "2026-12-06", retire = []) =>
-  planExport({ board, date, core: { markdown: SERVED_CORE.replace("Logbook", board), headers: {} }, stages: {}, retire });
+  planExport({ board, date, core: { markdown: SERVED_CORE, headers: {} }, stages: {}, retire });
 const exportedText = (board, date) => exportOf(board, date).files.find((f) => f.path === "CLAUDE.md").text;
 const pointerText = (board) => exportOf(board, "2026-12-06", [".claude/CLAUDE.md"]).files.find((f) => f.path === ".claude/CLAUDE.md").text;
 
-test("holdsExportedCore: proof, not signs — this board's notice on line 1, then the exported core and the export's own marker", () => {
+test("exportedCopy: this board's notice on line 1, then a core and the export's own heading after it; else null", () => {
   const ok = { board: "logbook", date: "2026-12-06" };
-  assert.deepEqual(holdsExportedCore(exportedText(), "logbook"), ok);
-  assert.deepEqual(holdsExportedCore(exportedText().replace(/\n/g, "\r\n"), "logbook"), ok, "Windows line endings");
-  assert.deepEqual(holdsExportedCore(`\uFEFF${exportedText()}`, "logbook"), ok, "a byte-order mark");
-  assert.deepEqual(holdsExportedCore(exportedText("Logbook"), "logbook"), { board: "logbook", date: "2026-12-06" }, "the slug's case");
-  // The notice alone is not proof: a pointer, or a hand-written file under the notice.
-  assert.equal(holdsExportedCore(pointerText(), "logbook"), null, "a pointer has the notice and no core");
+  assert.deepEqual(exportedCopy(exportedText(), "logbook"), ok);
+  assert.deepEqual(exportedCopy(exportedText().replace(/\n/g, "\r\n"), "logbook"), ok, "Windows line endings");
+  assert.deepEqual(exportedCopy(`\uFEFF${exportedText()}`, "logbook"), ok, "a byte-order mark");
+  assert.deepEqual(exportedCopy(exportedText("Logbook"), "logbook"), { ...ok, board: "Logbook" }, "the slug's case");
+  // The notice alone is no copy: a pointer, or a hand-written file under the notice.
+  assert.equal(exportedCopy(pointerText(), "logbook"), null, "a pointer has the notice and no core");
   const notice = exportedText().split("\n")[0];
-  assert.equal(holdsExportedCore(`${notice}\n\n# Our rules\n\n- Be careful.\n`, "logbook"), null);
-  assert.equal(holdsExportedCore(`${notice}\n\n# Harness core: Logbook\n\n- trimmed by hand\n`, "logbook"), null, "no export marker");
+  assert.equal(exportedCopy(`${notice}\n\n# Our rules\n\n- Be careful.\n`, "logbook"), null);
+  assert.equal(exportedCopy(`${notice}\n\n# Harness core: Logbook\n\n- trimmed by hand\n`, "logbook"), null, "no heading after the core");
   // Not in the notice position.
-  assert.equal(holdsExportedCore(`# Our rules\n\n${exportedText()}`, "logbook"), null, "notice under a heading");
-  assert.equal(holdsExportedCore(`${"- a rule\n".repeat(19)}${exportedText()}`, "logbook"), null, "notice at line 20");
+  assert.equal(exportedCopy(`# Our rules\n\n${exportedText()}`, "logbook"), null, "notice under a heading");
+  assert.equal(exportedCopy(`${"- a rule\n".repeat(19)}${exportedText()}`, "logbook"), null, "notice at line 20");
   // Another board, no readable board, no board.
-  assert.equal(holdsExportedCore(exportedText("groovy-v2"), "logbook"), null);
-  assert.equal(holdsExportedCore(exportedText().replace(/^> \*\*Harness snapshot\.\*\* Exported from the `logbook` board's/, "> **Harness snapshot.** Exported from a board's"), "logbook"), null);
-  assert.equal(holdsExportedCore(exportedText(), null), null);
-  assert.equal(holdsExportedCore(exportedText(), ""), null);
-  assert.equal(holdsExportedCore(null, "logbook"), null);
-  assert.equal(holdsExportedCore("", "logbook"), null);
+  assert.equal(exportedCopy(exportedText("pantry"), "logbook"), null);
+  assert.equal(exportedCopy(exportedText().replace("Exported from the `logbook` board's", "Exported from a board's"), "logbook"), null);
+  assert.equal(exportedCopy(exportedText(), null), null);
+  assert.equal(exportedCopy(exportedText(), ""), null);
+  assert.equal(exportedCopy(null, "logbook"), null);
+  assert.equal(exportedCopy("", "logbook"), null);
+});
+
+test("a core that is exported is recognised as itself, whatever is in it", () => {
+  const rule = "## A rule\n\n*rule #3 · v1 · tier: must*\n\n";
+  for (const [what, core] of Object.entries({
+    "as served": SERVED_CORE,
+    "blank lines at the end": `${SERVED_CORE}\n\n \n`,
+    "no newline at the end": SERVED_CORE.trimEnd(),
+    "Windows line endings and blanks at a line's end": `${SERVED_CORE}\n${rule}One.  \r\nTwo.\t\r\n`,
+    "a Gate line": `${SERVED_CORE}\n${rule}Gate: log-first, closing-check\n`,
+    "the export's own heading and a line above it": `${SERVED_CORE}\n${rule}---\n\n# The rest of this harness\n\nMore.\n`,
+    "a notice, code and a comment": `${SERVED_CORE}\n${rule}${SNAPSHOT_MARK}\n\n\`\`\`\n@AGENTS.md\n\`\`\`\n<!-- a note -->\n`,
+    "past its budget": `${SERVED_CORE}\n${rule}${"word ".repeat(3_000)}\n`,
+  })) {
+    const files = planExport({ board: "logbook", date: "2026-12-06", core: { markdown: core, headers: {} }, stages: {} }).files;
+    for (const path of ["CLAUDE.md", "AGENTS.md"]) {
+      const { text } = files.find((f) => f.path === path);
+      assert.ok(text.startsWith(exportedTop({ board: "logbook", date: "2026-12-06", core })), what);
+      assert.equal(holdsCore(text, "logbook", core), true, what);
+      assert.equal(holdsCore(text, "logbook", `${core.trimEnd()}\n\nOne more line.\n`), false, what);
+      assert.equal(holdsCore(text, "logbook", core.replace("Flight Deck writes it.", "")), false, what);
+    }
+  }
+});
+
+test("holdsCore: the whole text counts, from the first line to the heading after the core", () => {
+  const text = exportedText();
+  assert.equal(holdsCore(text, "logbook", SERVED_CORE), true);
+  assert.equal(holdsCore(`${text}\n# Ours\n\n- Our own notes.\n`, "logbook", SERVED_CORE), true, "what follows the core is the team's");
+  assert.equal(holdsCore(exportedText("logbook", "2025-01-01"), "logbook", SERVED_CORE), true, "an old date over the same core");
+  for (const [what, edited] of Object.entries({
+    "a word changed": text.replace("writes it", "may write it"),
+    "a line taken out": text.replace("The always-on rules.\n", ""),
+    "a line put in": text.replace("The always-on rules.\n", "The always-on rules.\n- Not here.\n"),
+    "a line put in after the core": text.replace("Flight Deck writes it.\n", "Flight Deck writes it.\nMostly.\n"),
+    "a comment opened on the first line": text.replace("\n", " <!--\n"),
+    "another ending to the notice": text.replace("It will not update itself", "It updates itself"),
+  })) {
+    assert.notEqual(edited, text, what);
+    assert.equal(holdsCore(edited, "logbook", SERVED_CORE), false, what);
+  }
+  // No core to compare with settles nothing in the file's favour.
+  for (const core of [null, undefined, ""]) assert.equal(holdsCore(text, "logbook", core), false);
+  assert.equal(holdsCore(text, "pantry", SERVED_CORE), false);
+});
+
+test("mayLeaveOutAgentFiles: any sign that CLAUDE.md may not be read is doubt", () => {
+  for (const none of [null, undefined, "{}", '{"model":"x"}', '{"claudeMdExcludes":[]}', '{"claudeMdExcludes":null}', '{"note":"about \\"claudeMdExcludes\\": it is not set"}'])
+    assert.equal(mayLeaveOutAgentFiles(none), false, String(none));
+  for (const some of ['{ "claudeMdExcludes" : [ "**/other/CLAUDE.md" ] }', '{"claudeMd\\u0045xcludes":["x"]}', '{"claudeMdExcludes":"x"}', '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}', "", "{ // a comment"])
+    assert.equal(mayLeaveOutAgentFiles(some), true, some);
 });
 
 test("importsAgentsFile: a real `@AGENTS.md` line only; fences, inline code, comments and anything doubtful don't count", () => {
@@ -449,45 +495,54 @@ test("importsAgentsFile: a real `@AGENTS.md` line only; fences, inline code, com
   for (const t of no) assert.equal(importsAgentsFile(t), false, JSON.stringify(t));
 });
 
-test("exportedAgentFile: CLAUDE.md that holds the exported core, or AGENTS.md when CLAUDE.md really imports it; else null", () => {
-  const hit = (name) => ({ name, board: "logbook", date: "2026-12-06" });
+test("exportedAgentFile: a copy in CLAUDE.md, or in AGENTS.md when CLAUDE.md really imports it, and whether it is this core; else null", () => {
+  const hit = (name, same = true) => ({ name, board: "logbook", date: "2026-12-06", same });
+  const find = (files, board = "logbook", core = SERVED_CORE) => exportedAgentFile(files, board, core);
   const exp = exportedText();
-  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": exp, "AGENTS.md": exp }, "logbook"), hit("CLAUDE.md"));
-  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": exp, "AGENTS.md": null }, "logbook"), hit("CLAUDE.md"));
-  assert.deepEqual(exportedAgentFile({ "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": exp }, "logbook"), hit("AGENTS.md"));
-  // Claude Code reads CLAUDE.md, not AGENTS.md.
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exp }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": null, "AGENTS.md": exp }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "```\n@AGENTS.md\n```\n", "AGENTS.md": exp }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "<!--\n@AGENTS.md\n-->\n", "AGENTS.md": exp }, "logbook"), null);
+  assert.deepEqual(find({ "CLAUDE.md": exp, "AGENTS.md": exp }), hit("CLAUDE.md"));
+  assert.deepEqual(find({ "CLAUDE.md": exp, "AGENTS.md": null }), hit("CLAUDE.md"));
+  assert.deepEqual(find({ "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": exp }), hit("AGENTS.md"));
+  // Another core than the one at hand, or none at hand: a copy, but not the same.
+  for (const core of [`${SERVED_CORE}\nMore.\n`, null, ""]) {
+    assert.deepEqual(find({ "CLAUDE.md": exp }, "logbook", core), hit("CLAUDE.md", false));
+    assert.deepEqual(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exp }, "logbook", core), hit("AGENTS.md", false));
+  }
+  // A CLAUDE.md that holds the copy settles it: AGENTS.md is not looked at instead.
+  assert.deepEqual(find({ "CLAUDE.md": `${exp.replace("writes it", "reads it")}\n@AGENTS.md\n`, "AGENTS.md": exp }), hit("CLAUDE.md", false));
+  // An AGENTS.md no CLAUDE.md imports.
+  assert.equal(find({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": null, "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": "```\n@AGENTS.md\n```\n", "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": "<!--\n@AGENTS.md\n-->\n", "AGENTS.md": exp }), null);
   // A pointer, reached directly or through the import.
-  assert.equal(exportedAgentFile({ "CLAUDE.md": pointerText() }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": pointerText() }, "logbook"), null);
+  assert.equal(find({ "CLAUDE.md": pointerText() }), null);
+  assert.equal(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": pointerText() }), null);
   // Another board, no board.
-  assert.equal(exportedAgentFile({ "CLAUDE.md": exportedText("groovy-v2") }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exportedText("groovy-v2") }, "logbook"), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": exp }, null), null);
-  assert.equal(exportedAgentFile({ "CLAUDE.md": exp }), null);
-  assert.equal(exportedAgentFile({}, "logbook"), null);
+  assert.equal(find({ "CLAUDE.md": exportedText("pantry") }), null);
+  assert.equal(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exportedText("pantry") }), null);
+  assert.equal(find({ "CLAUDE.md": exp }, null), null);
+  assert.equal(exportedAgentFile({}, "logbook", SERVED_CORE), null);
+  assert.equal(exportedAgentFile(), null);
   assert.ok(isSnapshot(exp));
   assert.ok(!isSnapshot(null));
 });
 
-test("snapshotInfo: the board and the date from the notice, else null", () => {
-  assert.deepEqual(snapshotInfo(`${SNAPSHOT_MARK} Exported from the \`pantry\` board's Logbook harness on 2026-11-01. It will…\n`), { board: "pantry", date: "2026-11-01" });
-  assert.equal(snapshotInfo(`${SNAPSHOT_MARK} Exported by hand.\n`), null);
-  assert.equal(snapshotInfo("# Rules\n"), null);
-  assert.equal(snapshotInfo(null), null);
-});
-
-test("exportedCoreNote: one line naming the file, the board and the snapshot's date", () => {
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
-    const note = exportedCoreNote({ name, board: "logbook", date: "2026-12-06" });
-    assert.equal(note.split("\n").length, 2, "one line");
-    assert.ok(note.endsWith("\n"));
-    assert.ok(note.includes(name));
-    assert.ok(note.includes("`logbook`"));
-    assert.ok(note.includes("2026-12-06"), "a stale snapshot shows its date");
-    assert.match(note, /^> \*\*Harness core not loaded\.\*\* /);
+test("besideCopy: one line in place of the same core, one line before another, and nothing else touched", () => {
+  const out = { print: SERVED_CORE, write: "cache", remove: false };
+  const copy = { name: "AGENTS.md", board: "logbook", date: "2026-12-06", same: true };
+  const old = { fetchedAt: "2026-12-08T09:00:00.000Z", failure: { kind: "timeout" } };
+  assert.equal(besideCopy(out, null), out);
+  for (const o of [null, old]) {
+    const same = besideCopy(out, copy, o);
+    assert.deepEqual({ ...same, print: "" }, { ...out, print: "" });
+    assert.match(same.print, /^> \*\*Harness core not loaded twice\.\*\* This repo's AGENTS\.md, exported on 2026-12-06, holds the `logbook` board's core exactly as [^\n]+\n$/);
+    const other = besideCopy(out, { ...copy, same: false }, o).print;
+    assert.match(other, /^> \*\*Exported copy differs\.\*\* [^\n]*AGENTS\.md, exported on 2026-12-06, [^\n]+\n\n# Harness core: Logbook\n/);
+    assert.ok(other.endsWith(`\n\n${SERVED_CORE}`) && other.length - SERVED_CORE.length < 200, "a short line, then the core whole");
+    assert.equal(/cached/.test(same.print) && /cached/.test(other), Boolean(o), "says so when the core is a cached one");
   }
+  assert.match(besideCopy(out, copy, old).print, /cached copy from 2026-12-08 09:00 UTC has it \(stale: /);
+  // Nothing to print (an empty harness) stays nothing.
+  const none = { print: "", write: null, remove: true };
+  assert.equal(besideCopy(none, copy), none);
 });

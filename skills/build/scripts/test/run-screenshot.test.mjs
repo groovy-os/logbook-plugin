@@ -338,7 +338,8 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     git("init", "-q");
     git("commit", "-q", "--allow-empty", "-m", "first");
     git("worktree", "add", "-q", worktree, "-b", "work");
-    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, main);
+    // As Claude Code files an entry: under the real path.
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, realpathSync(main));
     const file = sb.file("empty-state.png");
     // As an agent's shell runs it: from the worktree, with no CLAUDE_PROJECT_DIR.
     const from = (cwd, env = {}) =>
@@ -358,8 +359,9 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     mkdirSync(other);
     r = await from(other, { CLAUDE_CODE_SESSION_ID: session });
     assert.equal(r.code, 1, "no session started in a folder with an entry");
-    mkdirSync(join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true });
-    const transcript = join(sb.config, "projects", main.replace(/[^a-zA-Z0-9]/g, "-"), `${session}.jsonl`);
+    const filed = join(sb.config, "projects", realpathSync(main).replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(filed, { recursive: true });
+    const transcript = join(filed, `${session}.jsonl`);
     // A transcript that does not say where the session started is not enough.
     writeFileSync(transcript, "");
     r = await from(other, { CLAUDE_CODE_SESSION_ID: session });

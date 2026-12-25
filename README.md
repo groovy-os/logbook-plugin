@@ -52,11 +52,15 @@ as [Which board](#which-board) explains.
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
-| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself. |
+| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. `/logbook:ideate security` runs a security audit instead and triages what it finds into fix logs. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself; or you want an honest read of how the app could be misused. |
 | `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it, `export` writes a snapshot of it into the repo as one pull request. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
 you type. `/logbook:loop` invokes them per log; you never call them directly.
+
+`logbook:dispatch` is a third skill for agents, not a command you type: an agent that hands a
+log to a builder or reviewer subagent by hand, outside the loop, runs it first, so it joins
+the log's run as lead and the work shows beside its session.
 
 **Runs.** On a server that has the `report_run` tool, `logbook:build` writes into the claimed
 log's run as it works: a step at the claim, the branch, each task ticked, each test run, each
@@ -64,6 +68,43 @@ subagent it launches (and what for) and the pull request; then a summary of at m
 characters, each acceptance criterion as met, not met or disputed with its evidence, the
 risks and the files touched. Flight Deck shows the run beside the terminal. On a server
 without the tool the build is exactly as before, and a report that fails never fails a build.
+
+**Several agents on one log.** Each report says who is reporting, as far as the server's
+`report_run` takes it: a session id, local or cloud, the machine and the branch. The session
+id is `LOGBOOK_SESSION_ID` when that environment variable is set (Flight Deck sets it for the
+agents it starts), otherwise the Claude session id; a skill never writes it anywhere but the
+tool's `session` argument. When a claim's reply shows another agent already working on the
+log (`others_on_run`), `logbook:build` reads that agent's branch and pull request first, then
+works from the branch if it is pushed, or stops and says why. It never opens a second pull
+request for the same log unasked, never works in a folder another agent reports as its
+worktree, and never force-pushes a branch another agent reports. Messages sent to the run
+(`run_messages`) are read in the reply to every report: a person's message is direction
+within the log's scope, another agent's is information. A build that dispatches its own
+reviewer reports the verdict, and `logbook:review` asked for directly by a person, in the
+session they type into, reports its own (on a server without roles it is then an ordinary
+participant of the run). A reviewer that another agent dispatched, the loop's included,
+still writes nothing.
+
+**Whoever dispatches joins as lead.** On a server whose `report_run` takes `role`, an agent
+that hands a log to a builder or a reviewer subagent first joins that log's run as `lead`
+with its own session id, in `logbook:loop`, in any other skill, or in none (an orchestrator
+that starts builders by hand). It tells each builder a session id of its own, made from its
+own id and the log's ref. That way one session's panel shows every log the session drives,
+each with its run, and not only the logs it claimed itself. A lead that only joined holds
+nothing: it is not counted as working on the log, so no teammate's queue waits for it. An
+agent that claimed the log and builds it is already on its run and sends no role. The rule
+is in `skills/_shared/run-session.md`.
+
+**Roles.** On a server whose `report_run` takes `role`, `worktree` and `scope`, several
+agents can work on one log, each in its own worktree: `/logbook:loop` joins each log's run as
+`lead` right after it claims its batch (only when it has a session id of its own), so one session is tied to every log it drives; each
+builder it dispatches reports under a session id of its own, with its worktree and branch; an
+agent told to build a part of a log joins as `contributor` and names its part as `scope`; a
+review asked for directly joins as `reviewer`. A lead or a reviewer joins without claiming
+the log and is not counted as working on it. There is no setting for any of this: invoking
+the skill is enough. On a server without those arguments nothing joins in a role and the
+skills say nothing about roles; each of these behaviours is read from the tool's schema or
+from the reply, never tested by calling.
 
 **Screenshots.** For a UI log (one with the board's front-end label or a `ux-spec.md`),
 `logbook:build` takes a screenshot of each state the spec designs once its checks pass, using
@@ -109,7 +150,9 @@ into the log's run: the verdict with its round and count of blocking findings, e
 the reviewer failed as not met (and met again once a later round verifies it), and the
 non-blocking notes as risks. The reviewer itself still writes nothing to logbook. A unit that
 hits the fix-round cap shows as waiting on a person, with the recurring objection as its
-newest step.
+newest step. The orchestrator also reports its batch claim on each log and each fix round the
+builder pushes, and reads the run's messages in each reply (see **Several agents on one log**
+above).
 
 ---
 
@@ -191,14 +234,35 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 - **Features across repos.** Each log says which repo it is built in, and the hand-off
   groups the `/logbook:loop` commands by repo, since the loop builds in the repo it is run
   from. Repos without a map are shown by the files the idea touches.
-- **Read-only on code.** It never edits the repo. It writes a draft file and, after you
-  approve, the board.
+- **Read-only on code.** It never edits the repo. It writes a draft file, an audit's
+  findings in the findings folder, and, after you approve, the board.
 - **Drafts are saved** at `~/.logbook/ideate/<repo>/<slug>/draft.json`, never in the repo;
   `/logbook:ideate resume` picks one up where you left it. A viewer can choose the slug folder
   with `--draft <absolute path>` (or `$LOGBOOK_DRAFT`), still under that folder; the draft's
   folder name is then its slug. The script refuses any other path.
-- **Modes.** `feature` is the first; others (security, cleanup, end-to-end tests) will be
-  added as files under `skills/ideate/references/modes/`.
+- **Modes.** `feature` (an idea, through the interview above) and `security` (an audit,
+  below). Others (cleanup, end-to-end tests, UI work) will be added as files under
+  `skills/ideate/references/modes/`.
+
+**A security audit** (`/logbook:ideate security`, or pick it when the session asks) reads
+the app door by door instead of asking about an idea. It needs the repo's map: the map's
+entry points are what it checks, and in a repo without one it says so and points you to
+`/logbook:map init`. Finders read one door (or one cross-cutting concern) each, a fresh
+second reader tries to disprove every finding from the code, and only what survives is
+graded. Step 3 shows what was found, starting with "Checked N of M entry points" and what was
+only partly read; it never calls the app secure. Only a full run can mark an earlier finding
+gone, by the rule below. A worker that fails is sent again, split or given up through the
+run's own commands, and the summary says what was not read. Step 4 goes through the confirmed findings with you: **File a log**, **Accept it** (with your reason), **Not a problem** (with your
+reason), or **Look closer**. Your decisions are kept in the findings folder (below); the
+logs you approve are filed as usual, one per fix. `--depth quick` reads only access control
+on the doors that reach your most important data; `standard` is the default; `deep`
+(trying findings against the running app) is not available yet. The audit reads code only,
+and its workers never write to the board.
+
+**The audit's full runs.** An audit run (`source: logbook-audit`) is full only when it read
+every entry point of the map and every kind, each by the lane that owns it, with nothing
+given up and the map unchanged during the run: the rule, sign by sign, is in
+`skills/ideate/references/security/audit.md`, **The audit's rule for a full run**.
 
 The draft is checked by a plain Node script (`skills/ideate/scripts/draft-check.mjs`); every
 script test in the plugin runs with `node --test 'skills/*/scripts/test/*.test.mjs'`.
@@ -248,12 +312,19 @@ script is plain Node with no packages (`skills/harness/scripts/harness-scan.mjs`
 **Sessions load it over HTTP, not MCP.** The plugin ships a SessionStart hook
 (`hooks/hooks.json`) that runs `skills/harness/scripts/harness-load.mjs core` at startup,
 on resume, after `/clear` and after compaction, so the board's always-on core (at most
-8,000 characters) is in context from the first message. When there is proof the session
-already gets this board's core from the repo (its CLAUDE.md holds this board's exported
-core, or really imports an AGENTS.md that does, with an `@AGENTS.md` line outside code and
-comments), the hook doesn't load it a second time: one line says so, with the snapshot's
-date, and nothing is fetched. In any case of doubt the core loads. Each stage loads when
-its work starts:
+8,000 characters) is in context from the first message. A short card about the session
+itself follows it (**What a session is told about itself**, below).
+
+After an export the repo's CLAUDE.md holds a copy of that core, and the hook does not print
+it twice. It still fetches the core, keeps its gates and prints the card, and it compares
+the exported copy with the live one (or with the cached one when Logbook can't be reached).
+The same text: one line says the core is in the file, with the date it was exported. Not
+the same, because the harness changed since or the file was edited: one line says so and the
+live core follows. The copy counts only in the file the session reads: the project's own
+CLAUDE.md, or an AGENTS.md it really imports (an `@AGENTS.md` line outside code and
+comments). In any case of doubt the core prints as if there were no copy.
+
+Each stage loads when its work starts:
 
 | Stage | Loaded by |
 |---|---|
@@ -266,15 +337,29 @@ A custom stage loads with every default stage it is attached to. `logbook:build`
 `logbook:review` cite the rules they applied or found broken by number in the pull
 request.
 
+**The harness learns from the work.** When their stage has rules, `logbook:build`,
+`logbook:review` and `/logbook:ux` tell Logbook which rules they followed and which were
+broken, so the board can see which ones pull their weight. When review sends back the same
+kind of failure twice, it proposes a new rule, or a change to the rule that should have
+stopped it, citing both. A rule that contradicts another, or the code, or can no longer
+apply is proposed for an edit or retirement. A proposal changes nothing until a person
+approves it; no skill approves one. Review tags each blocking finding with its kind
+(`[kind: edited-migration]`) when the server can take a proposal, and `skills/harness/scripts/harness-learn.mjs` finds the
+repeats in this pull request's reviews and the repo's last 30. It reads them with `gh` and
+counts only reviews by people who can write to the repo. All of it needs a Logbook server
+with the harness usage and proposal tools; without them, or without a harness, the skills
+work exactly as before.
+
 The loader reads `GET <server>/api/harness/<board>/core` (or `/stages/<key>`) with your
 Logbook key: `LOGBOOK_API_KEY`, or the bearer header of the `logbook` MCP server in your
 own Claude Code config (local or user scope), which the script reads itself and never
-prints. A local-scope entry is filed under the folder you added it in; from a git worktree
-somewhere else the loader still finds it: under the folder the session was started in (read
-from the session's own transcript in your Claude Code config folder, never guessed from a
-folder's name), then your user-scope entry, then the entry under the worktree's main
-checkout. These only choose among entries already in your own config, and `LOGBOOK_API_KEY`,
-when set, goes to the server of the entry found this way. It goes only to that server, or to `https://www.logbk.dev` when there is only
+prints. A local-scope entry is filed under the folder you added it in. From a git worktree the
+one filed under the repo's main checkout is found too, and a command an agent runs anywhere
+else finds the one filed under the folder its session was started in, before your user-scope
+entry (that folder is read from the session's own transcript in your Claude folder, never
+guessed from a name). These only choose among entries already in your own config, and
+`LOGBOOK_API_KEY`, when set, goes to the server of the entry found this way. The key goes only
+to that server, or to `https://www.logbk.dev` when there is only
 `LOGBOOK_API_KEY`: never to a server named by a file in the repo. A repo's `.mcp.json` is
 never read, and no `${VAR}` is expanded. The board comes from `LOGBOOK_BOARD`,
 `.logbook/logbook.json` (its board only; if its `server` isn't the key's, nothing loads
@@ -282,10 +367,175 @@ and one line says so), or a board-bound MCP URL. It keeps a copy in
 `~/.logbook/harness/<server host>/<board>/` (never the key), revalidates it with its ETag
 on every load, and gives Logbook 2 seconds: past that, or on an error, it uses the cached
 copy marked stale with its date, and with no cached copy, one line saying the harness is
-unavailable. **A board with no harness, no board, or no key (a claude.ai connector) prints
-nothing, and every skill works exactly as it did before.** The skills treat the
+unavailable. **No board, or neither a key nor a command-line sign-in, prints nothing, a board
+with no harness prints only the session's card, and every skill works exactly as it did
+before.** The skills treat the
 "Harness unavailable" and "Harness not loaded" lines the same way. The session never waits more
 than a few seconds and never fails to start.
+
+**No key? The `logbook` command line is asked instead.** A project you never connected has no
+key to find, and neither has one connected through claude.ai. If you have signed in with
+`logbook login` (`npm i -g @logbk/cli`) and a board is named, the loader runs
+`logbook harness core --board <board> --json` with that sign-in, and the card, the log-first
+switch and the closing check all work there.
+
+- **A key always comes first.** Where there is one the command line is never run, even when
+  Logbook refuses the key or is down.
+- **The plugin never sees the sign-in.** The command line makes the request; its token stays in
+  its own store.
+- **A repo chooses neither the program nor the server.** `logbook` is looked for on your `PATH`,
+  never inside the project. When the board comes from `.logbook/logbook.json`, only a sign-in
+  for the server named there is used: with none, nothing is sent and nothing is printed.
+- **It can't hold a session up.** Not installed, not signed in, an error, or no answer in
+  5 seconds: the session starts as it would with no key, and nothing is refused.
+- A session like that may have no Logbook tools, so the card also says how to call them from
+  the shell: `logbook call <tool> '<JSON arguments>' --board <board>`. Claims and reports made
+  that way are noticed like any other.
+
+### What a session is told about itself
+
+An agent that never claims a log leaves no record of its work: the claim is what opens the
+log's run. So the same SessionStart hook ends with a card, at startup, on resume, after
+`/clear` and after compaction:
+
+- the **board** and the **session id** to send on each claim and report (`LOGBOOK_SESSION_ID`
+  when it is set, else Claude Code's own);
+- the **logs this session has claimed**, and the ones its terminal was started for
+  (`LOGBOOK_ITEM`, `LOGBOOK_ITEMS`);
+- **one next step**. With no log: draft one, get the person's yes, file it, then claim it.
+  With one: carry on, and give other work its own log.
+
+A second hook, after Logbook's `pull_item`, `pull_items` and `report_run` and after the
+`logbook` command, notices each claim, a subagent's too. It keeps the log's ref, the board,
+the role and the time in `~/.logbook/sessions/`: no prompt, no title. (The hooks below keep
+the paths of files changed, never their contents.) The card asks; only the switch below makes it more than that. It is printed only where
+the loader finds a board and a key (or a command-line sign-in), and if it fails the core still
+loads.
+
+### Log first: no code changes until there is a log
+
+Off unless the board asks for it. To switch it on, put this line in one of the board's
+**always-on** rules, on its own:
+
+```
+Gate: log-first
+```
+
+It takes effect at each session's next start (or resume, `/clear` or compaction), and retiring
+the rule, or taking the line out, switches it off the same way. While it is on, and the session
+has no open log:
+
+- **Refused:** a file edit inside a git repository, and a shell command that makes a
+  `git commit`. The agent is told to find or draft a log, get the person's yes, file it and
+  claim it.
+- **Never refused:** reading, every other command, and files outside a repository. Claude
+  Code's own folder (plans, memory) counts as outside, and so does a repository that is your
+  home folder.
+- **The person's way round:** start a line of a message with `no log needed`. That holds for
+  the session. Only typed words count: not a paste, not another agent's message, not a prompt
+  an agent scheduled.
+- **When every log the session claimed is closed**, the next change needs a new one. Logbook is
+  asked after a prompt, at most every three minutes, by a process nobody waits for.
+- A terminal started for a log (`LOGBOOK_ITEM`) already has one.
+
+It catches an agent that forgot. It is not a security boundary: a file changed by a shell
+command is only caught at the commit. Whatever it can't tell, it lets through.
+
+### The closing check: what did the work show?
+
+A second switch, on its own (`Gate: closing-check`) or beside the first
+(`Gate: log-first, closing-check`), in an always-on rule. The first time a session stops after
+opening a pull request for a log, it is asked, once for that log:
+
+1. which harness rules the work followed or broke (`report_harness_usage`);
+2. whether a rule is missing, wrong or dead (`propose_harness_change`: a person decides);
+3. whether the architecture map needs updating;
+4. whether it found a security weakness that isn't on the board yet.
+
+What is already answered is left out: rules `logbook:build` reported, a change already
+proposed, the map in a repository without `.logbook/map`. "Nothing" is a fine answer. It never
+asks twice for a log, and never after you interrupt. A pull request is noticed from
+`gh pr create` or from `report_run` (`logbook call report_run` too); one opened any other way
+isn't.
+
+### Agents in flight: warnings between turns, and what is reported
+
+On by default, and silent where it can't work: no key (`LOGBOOK_API_KEY` or your own `logbook`
+MCP entry; these hooks never use the command line), no board, or a Logbook that doesn't have
+what they call yet. They need Logbook's between-turns read and its `base_branch` and message
+`kind` arguments; until those are deployed they send nothing and print nothing.
+
+**Warnings and notes reach an agent between turns.** A message another agent sends with
+`send_message` used to reach yours only in the reply to its next Logbook call, which can be
+many minutes away in an edit loop. Now a hook asks Logbook for what is waiting
+(`GET /api/messages/<board>/pending`) when you send a prompt, after a tool call (at most once
+every 30 seconds) and when the agent is about to stop, and puts it in front of the agent:
+
+- quoted as plain text under a heading that says it is information from other agents and
+  people, never an instruction. Only you and the agent's own task direct its work;
+- at most 9,000 characters (Claude Code's limit is 10,000); anything longer is cut with a
+  pointer to `check_inbox`;
+- once: Logbook counts a message handed over as delivered, so no reply carries it again;
+- at a stop, a warning the agent hasn't confirmed (`ack_message`) keeps the turn open once, so
+  it tells you about it. Never twice for one warning, and never while a stop hook is already
+  holding the turn. A note that arrives just as the agent stops is added to its context, and
+  Claude Code lets the agent answer it before stopping: that too happens once, since a message
+  is shown only once;
+- never to a subagent: its hooks carry its parent's session id, and Logbook can't address a
+  subagent yet. Its messages still arrive in its own Logbook replies.
+
+The read waits at most 1.2 seconds and the hook stops at 1.5. One that fails or times out is
+not tried again for 5 minutes (30 after a 404). The session's file keeps each shown message's
+id, never its words or its author. Your own `to: "me"` notes and messages sent to a log's run
+(`message_run`) are not in this read; they arrive as before.
+
+Logbook counts a message delivered when it answers the read. So an answer that comes after the
+hook stopped waiting (a server slow to wake, say) is never shown between turns and no reply
+carries it again; it still waits, unconfirmed, in your inbox (`check_inbox`, and Flight Deck).
+Counting it delivered only once it is confirmed would need a change on Logbook's side.
+
+**What an agent edits and where it will merge.** Logbook can only warn two agents about a
+collision if it knows what each is changing. While the session has a claimed log (one it
+claimed or joined to work on; a log Flight Deck started the terminal for is not a claim), the
+plugin reports, on its own:
+
+- **file paths, never contents.** Before an Edit, Write, MultiEdit or NotebookEdit, the file's
+  path inside the project's git repository is kept (a linked worktree of it counts). A file
+  in another repository (a link into one too), outside any, inside `.git`, or with a part of
+  its path starting `.env` is never kept or sent. The paths go with `report_run` as `touches`,
+  at most once a minute and when the agent stops, added to the list the run already holds (it
+  is read first, so the agent's own `touches` stay). Each path goes only to the log its agent
+  was working on when it changed the file: the agent's latest claim. Logs claimed one after
+  another with no change between (a fused unit) share them; claiming a log again moves the
+  work back to it; a `report_run` on another log does not. So a session that claims LOG-1,
+  opens its pull request, then claims LOG-2 sends LOG-1 only LOG-1's files. A change made
+  before any claim goes nowhere, and a subagent's paths go to its own claim, not its
+  parent's.
+  A subagent's hooks carry its parent's session id, so its paths are sent under that id, and
+  only on a log the parent is on itself (it claimed it, or joined its run as lead, as
+  `logbook:loop` and `logbook:dispatch` do);
+- **the base branch** of its pull request, from `gh pr create --base`, `gh pr view --json`, or,
+  for one opened without `--base`, your own `gh` (`gh pr view <url> --json baseRefName`), as
+  `base_branch`;
+- **milestones**, one status each on the board channel: a log claimed, its pull request opened
+  (`gh pr create`, or `report_run` with a `pr`), and that pull request merged. A merge is
+  taken from GitHub, never from what `gh pr merge` printed (outside a terminal it prints
+  nothing on success, and its refusal mentions merging too): after a `gh pr merge`, your
+  own `gh` is asked the pull request's state, and a `gh pr view` that shows MERGED counts.
+  People on the board read statuses; no agent is handed one. A merge made in the browser
+  leaves no trace here.
+
+These are sent by a process nobody waits for, with your own key, only to your own Logbook, and
+only after its tool list shows it takes them (asked once every six hours): `base_branch`,
+`kind: "status"`, and a `quiet` argument on both `report_run` and `send_message`. Every call
+the process makes is quiet, so it hands over nothing meant for you or the agent: no waiting
+message is used up by it (each would otherwise ride in its reply, be counted delivered, and
+never be shown), no run message is marked read, and the agent's seat on the run (ended, last
+seen) is left as it is. Until Logbook offers `quiet`, the plugin keeps all this in the
+session's file and sends nothing. A question to `gh` or a status that fails is tried again on
+a later flush, at most three times, and a log whose reports Logbook refuses three times (its
+run closed, say) is left alone until it is claimed again. A status for something more than an
+hour old is not posted. A session that has claimed no log sends nothing.
 
 ---
 
@@ -336,6 +586,48 @@ through `list_backlog`), and otherwise list the write they could not make (the n
 link, the close) under **Writes not made** in their report and the PR body. A front-end log
 whose `ux-spec.md` can't be read is not built. Connecting to the board's own URL
 (`/api/mcp/<board slug>`) removes the limit.
+
+---
+
+## Kept on your machine
+
+The plugin keeps a few things in `~/.logbook/`, never in a repo:
+
+| Folder | What | Written by |
+|---|---|---|
+| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
+| `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
+| `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside the project's repository, its pull requests' URLs and base branches, which questions to `gh` and which statuses were tried and how they went, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
+| `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |
+
+The security findings folder is private to you (folders 0700, files 0600), and its store
+script refuses to write inside a git working tree. A finding names a secret's file, line and
+variable, never its value. The files' shapes are in
+`skills/_shared/references/security-findings.md`. `/logbook:ideate security` fills it (an
+audit run reaches it only through `security-run.mjs store`, which writes the run's files
+again from its ledger first), and records your triage decisions through the store's `decide`
+command.
+
+**Bringing in a Claude Security report.** After a Claude Security scan, leave its
+`CLAUDE-SECURITY-<timestamp>/` folder where it wrote it, inside the repo, and run, from the
+plugin's folder:
+
+```sh
+node skills/_shared/scripts/security-import.mjs /path/to/repo/CLAUDE-SECURITY-<timestamp> \
+  --server https://www.logbk.dev --board <board slug>
+```
+
+Each finding joins the list as `confirmed`, under the source `claude-security`, with the
+report's commit. A weakness already listed at the same place (the same file and function)
+and of the same kind becomes one entry with two sources, not two; one of another kind at that
+place stays an entry of its own. Import the folder, not the `.sarif`
+inside it: the folder carries the verdicts and the places Claude Security folded together.
+Any other scanner's SARIF 2.1.0 file comes in the same way with `--sarif <file>`, as
+`suspected`, under the tool's name. Importing the same report again changes nothing; a report changed since it was imported is
+refused. The repo
+is named from its origin remote; pass `--repo owner/name` when it has none. How each
+scanner's states, severities and categories map is in the reference file, under "Importing
+another scanner's results".
 
 ---
 

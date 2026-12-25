@@ -25,6 +25,7 @@ import {
 import { exportHarness } from "../harness-export.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-export.mjs");
+const LOADER = join(dirname(SCRIPT), "harness-load.mjs");
 const KEY = "lgbk_export_test_key";
 const DATE = "2026-12-06";
 
@@ -735,7 +736,7 @@ describe("harness-export.mjs over HTTP", () => {
     server.close();
   });
 
-  function runScript(repo, args, env = {}) {
+  function runScript(repo, args, env = {}, script = SCRIPT) {
     const home = mkdtempSync(join(scratch, "home-"));
     const config = mkdtempSync(join(scratch, "config-"));
     writeFileSync(
@@ -746,7 +747,7 @@ describe("harness-export.mjs over HTTP", () => {
     return new Promise((resolve) => {
       execFile(
         process.execPath,
-        [SCRIPT, repo, ...args],
+        [script, repo, ...args],
         { env: { ...rest, HOME: home, CLAUDE_CONFIG_DIR: config, ...env }, timeout: 30_000 },
         (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }),
       );
@@ -772,6 +773,20 @@ describe("harness-export.mjs over HTTP", () => {
       assert.ok(!text.includes(origin) && !text.includes("127.0.0.1"), `${f.path} holds no server URL`);
     }
     assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
+  });
+
+  test("what it wrote is the core a session there loads, until the harness changes", async () => {
+    const repo = newRepo();
+    requests = [];
+    files = FIXTURE;
+    const { worktree } = JSON.parse((await runScript(repo, ["--date", DATE, "--json"])).stdout);
+    const load = async () => (await runScript("core", [], { CLAUDE_PROJECT_DIR: worktree }, LOADER)).stdout;
+    assert.match(await load(), /^> \*\*Harness core not loaded twice\.\*\* This repo's CLAUDE\.md, exported on 2026-12-06, [^\n]+\n$/);
+    const changed = CORE.replace("Flight Deck writes it.", "Flight Deck writes it, and nobody else.");
+    files = { ...FIXTURE, core: { markdown: changed, headers: {} } };
+    const now = await load();
+    assert.match(now, /^> \*\*Exported copy differs\.\*\* [^\n]+\n\n# Harness core: Pantry\n/);
+    assert.ok(now.endsWith(changed));
   });
 
   test("no harness on the board: exit 0, says so, writes nothing", async () => {

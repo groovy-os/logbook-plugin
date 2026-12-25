@@ -34,15 +34,15 @@ otherwise changing.
 
 **Every key shown is required**, including `parent: null` and empty arrays, unless it is
 marked optional. The optional keys are `repo` and `features` in the manifest; `feature`,
-`contract`, `shared` and `repo` on a node; `at`, `contract` and `note` on an edge; `id` on
-a risk; `meanwhile` and `carries` on a flow step. Leave an optional key out rather than
-writing `null` or an empty value. (A risk's `id` is optional only so older maps stay
-valid: write one on every risk.)
+`contract`, `shared` and `repo` on a node; `at`, `contract` and `note` on an edge; `id` and
+`kind` on a risk; `meanwhile` and `carries` on a flow step. Leave an optional key out rather
+than writing `null` or an empty value. (A risk's `id` and `kind` are optional only so older
+maps stay valid: write both on every risk.)
 
 **Key order.** Manifest: `version`, `title`, `repo`, `bands`, `features`, `ignore`. Node:
 `id`, `title`, `kind`, `band`, `parent`, `feature`, `contract`, `shared`, `repo`, `order`,
 `summary`, `description`, `paths`, `uses`, `risks`. Edge: `to`, `how`, `at`, `contract`,
-`note`. Risk: `id`, `level`, `note`. Flow: `id`, `title`, `actor`, `steps`. Step: `meanwhile`, `from`,
+`note`. Risk: `id`, `level`, `kind`, `note`. Flow: `id`, `title`, `actor`, `steps`. Step: `meanwhile`, `from`,
 `to`, `label`, `carries`. An optional key that is absent is simply skipped; the others
 keep their order.
 
@@ -141,6 +141,7 @@ in a shared area of their own ("Platform").
     {
       "id": "paid-but-free",
       "level": "high",
+      "kind": "failure",
       "note": "If this fails, people pay but stay on the free plan."
     }
   ]
@@ -163,7 +164,7 @@ in a shared area of their own ("Platform").
 | `description` | string | Short markdown: what it is for and what to know before changing it. May be empty, but rarely should be. |
 | `paths` | array of globs | The files this node is made of. `library` and `service` nodes usually have none; a parent may leave its files to its children. |
 | `uses` | array | Outgoing edges, stored on the node that depends. Each is `{ "to": <node id>, "how": <verb> }` with optional `at`, `contract` and `note`. `how` is one of `calls`, `reads`, `writes`, `reads-writes`, `renders`, `emits`, `imports`. A node that both reads and writes a table or store gets one `reads-writes` edge, not a `reads` edge and a `writes` edge. `at` is a kebab-case id naming a node in another repo's map (see **Several repos**); it is allowed only on an edge to or from a `service` node that has a `repo`. `contract: true` means **this node depends on the exact shape of what is at the other end** — a recorded copy of another service's catalog, a pinned bundle, a third-party payload format. The same edge written twice — same `to`, `how` and `at` — is an error. |
-| `risks` | array | Each is `{ "id": <kebab-case>, "level": "info" \| "watch" \| "high", "note": <string> }`. Where bottlenecks, restrictions and fragile contracts are written down. See **Risks** below. |
+| `risks` | array | Each is `{ "id": <kebab-case>, "level": "info" \| "watch" \| "high", "kind": "security" \| "data" \| "failure" \| "performance" \| "upkeep", "note": <string> }`, with `kind` optional. Where weaknesses, bottlenecks, restrictions and fragile contracts are written down. See **Risks** below. |
 
 **Edges and children.** An edge may point at a child or start from one. While the parent
 is closed, the viewer draws it on the parent. Point an edge at the most specific node that
@@ -198,6 +199,27 @@ reworded; never give a retired id to a different risk on that node. Levels:
 
 When more than a quarter of a map's risks are `high` (and it has at least 12), the check
 says so (`many-high-risks`): when everything is high, nothing is.
+
+Each risk also says what it is **about**, with `kind`, so a viewer can sort them (a
+security view shows only the `security` ones; every risk stays on the map):
+
+- `security`: someone could reach or change what they should not — data exposed across
+  tenants or to the public, a missing or bypassable permission check, a secret within reach,
+  input from outside trusted without checking.
+- `data`: stored data could be lost, corrupted, duplicated, or drift out of step with its
+  source of truth.
+- `failure`: something can fail, or stop silently — an outage, an error caught and
+  dropped, a retry that never comes, a dependency whose failure takes this part down.
+- `performance`: slow or costly as use grows — unbounded or per-row queries, an outside
+  service's rate limits, paid calls whose cost climbs.
+- `upkeep`: fragile to change or worth knowing before changing — a shape others depend on,
+  a hand-kept copy, a pinned old version, a file every change touches, a restriction.
+
+When more than one fits, choose what the fix would be about, and choose `security` whenever
+someone could reach what they should not. A risk without `kind` is valid and means
+unsorted (maps written before the key existed have none). A `kind` outside the list is
+reported as info (`unknown-risk-kind`) and treated as unsorted. `kind` is independent of
+`level`: a `security` risk may be `info`, and a `failure` risk may be `high`.
 
 **Size limits**, so the picture stays readable:
 
@@ -461,6 +483,7 @@ node <skill dir>/scripts/map-check.mjs [repo] [--ref <ref>] [--with <path>]... [
 | `repo-not-loaded` | With `--with`: a `service` names a `repo` whose map was not loaded. |
 | `one-sided-link` | With `--with`: an edge here lands on a node of the other repo with `at`, the other map names this repo as a client, but has no edge from that client to that node. |
 | `risk-no-id` | A risk has no `id`. |
+| `unknown-risk-kind` | A risk's `kind` is not one of `security`, `data`, `failure`, `performance`, `upkeep`. |
 | `many-high-risks` | More than a quarter of the map's risks are `high`, and there are at least 12. |
 
 Plus **coverage**: claimed files over all files that are neither ignored nor part of the
@@ -472,7 +495,7 @@ check could not run (not a git repo, unknown ref, bad arguments).
 `--json` prints `{ repo, ref, with, exitCode, counts, errors, drift, info, coverage,
 areas }`. Each finding has a `code` and a `message`, plus whichever of `file` (relative to
 `.logbook/map/`), `key`, `id`, `node`, `path`, `pattern`, `flow`, `step` (0-based), `from`,
-`to`, `band`, `parent`, `feature`, `nodes`, `repo`, `maps`, `map` apply. `coverage` is
+`to`, `band`, `parent`, `feature`, `kind`, `nodes`, `repo`, `maps`, `map` apply. `coverage` is
 `{ claimed, total, percent }`, or `null` when there is no map at all. `areas` is
 `{ topLevel, missing }` when `map.json` has `features`, otherwise `null`.
 
@@ -527,7 +550,8 @@ What to notice:
   it has one `reads-writes` edge.
 - `stripe-confirms-plan` walks `stripe-webhook → billing → plans-table`, and every step has
   a matching edge in `uses`.
-- Every risk is specific and says what would go wrong.
+- Every risk is specific, says what would go wrong, and has a `kind`; between them they
+  show all five.
 
 The check on this map reports `clean`, coverage 100% (16 of 16 files).
 
@@ -645,6 +669,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "mobile-reads-responses",
       "level": "watch",
+      "kind": "upkeep",
       "note": "The mobile app (another repo) reads these responses; renaming a field breaks it."
     }
   ]
@@ -709,6 +734,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "paid-but-free",
       "level": "high",
+      "kind": "failure",
       "note": "If this fails, people pay but stay on the free plan."
     }
   ]
@@ -779,6 +805,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "replay-doubles-period",
       "level": "watch",
+      "kind": "data",
       "note": "Plan changes are not idempotent yet; a replayed webhook can double a period."
     }
   ]
@@ -815,6 +842,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "one-query-all-items",
       "level": "watch",
+      "kind": "performance",
       "note": "Reads every item in one query; slow past about 100k items."
     }
   ]
@@ -845,6 +873,7 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
     {
       "id": "migrate-on-deploy",
       "level": "info",
+      "kind": "upkeep",
       "note": "Migrations run on deploy, before the new code starts."
     }
   ]
@@ -904,7 +933,14 @@ The check on this map reports `clean`, coverage 100% (16 of 16 files).
   "description": "Public-read. Object keys are random, not item ids.",
   "paths": [],
   "uses": [],
-  "risks": []
+  "risks": [
+    {
+      "id": "photos-public-by-link",
+      "level": "watch",
+      "kind": "security",
+      "note": "Anyone holding a photo's link can open it without signing in; only the random key keeps it private."
+    }
+  ]
 }
 ```
 
