@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-12-19T10:15:00+00:00",
+  "duration_s": 2100,
+  "scan_id": "0f0f0f0f-0000-4000-8000-000000000001",
+  "mode": "scan.full",
+  "plugin_version": "0.13.1",
+  "scan_prefix": "",
+  "scope": [],
+  "revision": {
+    "versioned": true,
+    "commit": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    "branch": "main",
+    "dirty": true
+  },
+  "revision_source": "git",
+  "model": null,
+  "effort": "medium",
+  "run_shape": {
+    "requested_effort": "medium",
+    "collapsed": null,
+    "source": "inventory",
+    "skipped_components": [],
+    "pruned_buckets": [],
+    "completeness_check_outcome": "checked",
+    "unaccounted_top_level_dirs": [],
+    "inventory_fallback": null,
+    "top_level_dir_count": 4,
+    "research_coverage": {
+      "files": 40,
+      "read": 40,
+      "not_reached": 0,
+      "unaccounted": 0,
+      "outside_components": 0,
+      "capped": false
+    }
+  },
+  "findings": {
+    "total": 4,
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 1
+  },
+  "verification": {
+    "status": "verified",
+    "candidates": 6,
+    "candidates_deduped": 5,
+    "panel_votes": 15,
+    "reason": null,
+    "reason_kind": null
+  }
+}

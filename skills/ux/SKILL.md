@@ -177,6 +177,16 @@ fix), `attach_document(number, "ux-spec.md", "N/A — <why: e.g. copy-only fix, 
 — a one-line doc that satisfies the gate uniformly. Don't skip the attach; the gate keys off
 the document's presence, so an un-attached item reads as "not yet specced".
 
+**Tell the harness what you learned.** Only when the design stage printed rules (Step 2). Once
+the spec is attached, read `../_shared/harness-learning.md` (from this skill's directory),
+then: report the numbers in the spec's **Canon source** line with `report_harness_usage`
+(`stage: "design"`, the log's `ref`, `cited` the rules the spec applies, `broken` any it could
+not meet or the existing surface breaks; this session's Claude session id is
+`${CLAUDE_SESSION_ID}`), and, for a rule or guiding doc that contradicts another, or the canon
+the code really follows, propose an edit or a retirement with `propose_harness_change` and
+name the proposal in the note. Each half runs only when this session lists its tool. No
+harness, no change: nothing is reported, proposed or mentioned.
+
 ### 6. Hand off
 The item is now a real build brief. If invoked under the gate, return control to
 `logbook:loop` / `logbook:build` — it proceeds to build with the enriched item. If invoked

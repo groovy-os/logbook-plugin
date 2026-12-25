@@ -109,12 +109,15 @@ Every key is required unless marked optional. Keys in this order.
 | `readiness` | array | The mode's readiness checklist, item by item. |
 | `assumptions` | array | What was assumed instead of asked. |
 | `risks` | array | Recorded map risks the idea touches, and new ones it brings. |
+| `audit` | object or null | **Optional; only in an audit-led mode (`security`), and required there from `asking` on.** The audit's run: where its folder is, and whether it is in the store yet. Never a finding. See below. |
 | `plan` | object or null | The proposed epic and logs; `null` until step 5. |
 | `filed` | object or null | The board refs once filed; `null` until then. |
 
 **Status follows the steps**: `understanding` (step 1, including the opener), `reading` (steps 2 and 3),
 `asking` (step 4), `drafting` (step 5, the plan is shown), `ready` (the person approved
-the plan), `filed` (the items exist). At `ready` and `filed` the check requires a plan with
+the plan), `filed` (the items exist). In an audit-led mode, `reading` covers step 2 and the
+audit itself (step 3, Findings) and `asking` is triage (step 4); `audit.stage` says whether
+the run is still going (`running`: its own ledger says where) or in the store (`stored`). At `ready` and `filed` the check requires a plan with
 at least one log, acceptance criteria on every log, and **no readiness item left `open`**
 — anything still open when the person says "file it" is turned into an assumption first.
 At `filed` it requires a ref for every log, and for the epic when the plan has one.
@@ -285,11 +288,66 @@ what would go wrong, in this feature's terms.
   pull request linked, or blocking another log. From `ready` on, `source: "close"` on a
   live source without it is an error (`unconfirmed-replace`; a warning before). `true`
   without `source: "close"` is an error.
+- `closes` (an audit-led mode's logs only): the fingerprints (`<kind>:<path>#<symbol>`) of
+  the findings the log fixes. Filing records each one as `filed` in `triage.json`, with the
+  log's ref. A fingerprint is how the store names a finding; the finding's text stays in the
+  run folder.
+- `not_a_problem` (an audit-led mode's logs only): on the one documentation log, the
+  fingerprints of the findings decided "Not a problem" whose reason the person chose to add
+  to the repo's docs. Filing records nothing for them; their decision is already
+  `not-a-problem`. From `ready` on, every audit log names at least one finding in `closes`
+  or `not_a_problem` (`incomplete` on `closes` otherwise), and a fingerprint is named by one
+  log only, across both lists (`duplicate-id`). Only one log in a plan carries
+  `not_a_problem` (a second is `duplicate-id`).
 - `superseded_tasks` (optional, on the plan): the source's old tasks, word for word, that
   no longer apply. An update leaves them on its task list, listed under "Tasks that no
   longer apply" in the brief and in a note, because the board's tools
   cannot remove a task. Only with `source: "update"`; none may also be an acceptance
   criterion.
+
+### `audit` (audit-led modes only)
+
+```json
+{
+  "run": "/Users/sam/.logbook/security/www.logbk.dev/reports/runs/20261219T094000Z-logbook-audit-3f2a",
+  "server": "https://www.logbk.dev",
+  "board": "reports",
+  "stage": "running",
+  "closer_runs": []
+}
+```
+
+The audit's findings live in its run folder, under the findings store
+(`skills/_shared/references/security-findings.md`), and nowhere else: **the draft records
+where they are, never what they say**. A draft carrying `findings`, `verdicts` or `merged` at
+the top level is refused (`findings-in-draft`). **`audit` is a closed set of keys**: `run`,
+`server`, `board`, `stage` and `closer_runs`. Any other key is refused (`findings-in-draft`),
+so no title, note or finding text can be put in the draft. Everything else about the run (its
+scope, lanes, batches, workers and coverage) is in the run's own ledger
+(`<run folder>/work/ledger.json`, written only by `security-run.mjs`; `security-run.mjs
+status <run folder>` reads it).
+
+- `run`: the run folder `security-store.mjs new-run` made, as an absolute path ending
+  `.logbook/security/<server host>/<board>/runs/<run id>`.
+- `server`, `board`: the server origin (`https://host[:port]`, no path, query or
+  credentials) and board slug the folder was made for. Every value in `audit` has a strict
+  form like these, so a sentence fits in none of them.
+- `stage`: `running` from the moment `new-run` made the folder, `stored` once the run is
+  merged into the findings store.
+- `closer_runs` (optional): the run ids (the run folder's last part) of the Look closer runs
+  made in this session, each once. Triage selects their findings too
+  (`security-run.mjs triage --also`), so a resumed triage finds them again.
+
+From `asking` on (triage), an audit-led draft has an `audit` at `stage: "stored"`: triage
+reads the findings from the store. The person's decisions are kept in the store's
+`triage.json`, not here.
+
+**Where a resumed session goes on**: `node <skill dir>/scripts/draft.mjs next "<path>"`
+prints `next=` (and, for an audit, `run=`, and `closer_runs=` when there are any). For an
+audit at `reading` it prints `next=audit` while `stage` is `running` (run `security-run.mjs
+status` on `run` and follow its `next`), and `next=findings` once `stored` (show them, then
+triage). Otherwise it follows `status`, as SKILL.md's resume table does (`asking` is
+`triage` for an audit, `questions` otherwise).
 
 ### `source_seen`
 
@@ -353,8 +411,10 @@ settled in step 2). Show it as a new,
   untitled session. `mode` is set when the person picks the kind of session, `said` grows as
   they type, and `title` and `pitch` arrive at the end of step 1. Past `understanding`,
   `mode` and `title` are always set.
-- **Mode ids.** `feature` is the one built today. Planned ones a viewer may meet later:
-  `security`, `cleanup`, `e2e`, `frontend`, `backend`. Show an id you do not know as it is.
+- **Mode ids.** `feature` and `security` are built (`security` is audit-led: it carries
+  `audit`). Planned ones a viewer may meet later: `cleanup`, `e2e`, `frontend`, `backend`.
+  A draft an older plugin saved with `mode: "security"` at `understanding` (the person
+  stopped when it was not built yet) is still valid. Show an id you do not know as it is.
 - **`said`.** The person's own words, verbatim, in the order typed. A viewer may show them as
   the session's opening text.
 - **Atomic saves.** Every save is a whole, valid draft written to a temp file beside it and
@@ -364,6 +424,9 @@ settled in step 2). Show it as a new,
   `reading` → steps 2 and 3 (reading the code, where it lands); `asking` → step 4
   (questions); `drafting` → step 5 (the plan is shown, waiting for approval); `ready` →
   approved, step 6 (filing) in progress; `filed` → done, `filed` holds the refs. Status only
-  moves forward, except that a change at step 5 may send it back to `asking`.
+  moves forward, except that a change at step 5 may send it back to `asking`. It may pass
+  over a status when a step asked nothing (an audit whose every default was taken has no
+  `asking` or `drafting` save), but `ready` is always saved, with the plan, before the
+  first log is filed.
 - **Unknown keys.** New optional keys may appear in a later release without a version change;
   ignore keys you do not know. `version` changes only when an existing key changes meaning.

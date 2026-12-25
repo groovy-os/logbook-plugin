@@ -440,6 +440,27 @@ scan_top() {
   ' "$1"
 }
 
+# The file's text with every \u0000 escape written as \u0001 (see the plutil
+# reader). A backslash always takes the next byte with it, so the six
+# characters after an escaped backslash ("\\u0000", which is text, not a
+# NUL) are left as they are. JSON has no backslash outside a string.
+nul_escapes() {
+  awk '
+    { s = s $0 "\n" }
+    END {
+      n = length(s); i = 1
+      while (i <= n) {
+        j = index(substr(s, i), "\\")
+        if (j == 0) { printf "%s", substr(s, i); break }
+        printf "%s", substr(s, i, j - 1)
+        i += j - 1
+        if (substr(s, i + 1, 5) == "u0000") { printf "%s", "\\u0001"; i += 6 }
+        else { printf "%s", substr(s, i, 2); i += 2 }
+      }
+    }
+  ' "$1"
+}
+
 # The three fields as each reader sees them (read_fields applies the guards).
 read_raw() {
   f=$1
@@ -461,18 +482,30 @@ read_raw() {
       # plutil also reads XML and binary plists; take JSON only, like the
       # other readers: the first non-space byte must open an object.
       [ "$(tr -d ' \t\r\n' <"$f" | head -c 1)" = "{" ] || return 1
-      plutil -convert json -o /dev/null -- "$f" >/dev/null 2>&1 || return 1
+      # An escaped NUL (\u0000) in any string: plutil on newer macOS refuses
+      # the whole file for it ("Unsupported escaped (unicode) null"), where
+      # older plutil, python3 and jq decode it. So the readers agree, plutil
+      # is then given the text with each such escape written as \u0001,
+      # which is what a decoded NUL becomes below anyway: in the board or
+      # server it is still refused as a control character, and anywhere else
+      # it is still ignored.
+      nul=""
+      grep -q '\\u0000' "$f" && nul=1
+      pl() {
+        if [ -n "$nul" ]; then nul_escapes "$f" | plutil "$@" -- -; else plutil "$@" -- "$f"; fi
+      }
+      pl -convert json -o /dev/null >/dev/null 2>&1 || return 1
       for k in version board server; do
         want=string
         [ "$k" = version ] && want=integer
-        if [ "$(plutil -type "$k" -- "$f" 2>/dev/null)" = "$want" ]; then
+        if [ "$(pl -type "$k" 2>/dev/null)" = "$want" ]; then
           # $(...) drops NUL bytes and trailing newlines, so NUL, CR and LF
           # become \001 inside the pipe, before the capture: a value can then
           # never lose a byte, and \001 is refused later as a control
           # character. plutil ends the value with one newline of its own, now
           # one \001 at the end, which is dropped; the "." sentinel keeps
           # $(...) from touching anything else.
-          v=$(plutil -extract "$k" raw -o - -- "$f" 2>/dev/null | tr '\000\r\n' '\001\001\001'; echo .)
+          v=$(pl -extract "$k" raw -o - 2>/dev/null | tr '\000\r\n' '\001\001\001'; echo .)
           v=${v%.}
           v=${v%"$SOH"}
           printf '%s' "$v"

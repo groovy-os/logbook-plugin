@@ -321,6 +321,9 @@ The harness reaches a session over HTTP, as plain markdown, not through MCP:
   loads `design`; `ideate`, `add` and `plan` load `plan`. A default stage's file already
   holds any custom stage attached to it, so there is no stage list to read.
 
+- **The session's card, after the core.** The same hook ends with the board, the session id,
+  the logs this session has claimed and one next step. A run by hand never prints it.
+
 ```bash
 LOGBOOK_BOARD=<board> node <skill dir>/scripts/harness-load.mjs core | plan | build | design | review | <custom stage key>
 ```
@@ -334,26 +337,33 @@ exits `0`:
 | 200 with `*No core entries yet.*` / `*No entries in this stage yet.*` | nothing (no harness); the cached copy is dropped |
 | 304 to `If-None-Match` | the cached copy |
 | 401, 402, 404, 5xx, a network error, or no answer in 2 seconds | the cached copy, opened by "cached copy from <date> (stale)"; with no cached copy, one line: "Harness unavailable. <why> and there is no cached copy, …" |
-| no board, or no key | nothing, without a request |
+| no board | nothing, without a request |
+| no key, and a `logbook` command line signed in | what it answers: the file, or its cached copy marked stale |
+| no key, and that isn't installed, isn't signed in, fails or takes 5 seconds | nothing |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
 
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.
   - The key is `LOGBOOK_API_KEY`, or the `Authorization: Bearer` header of the `logbook`
     MCP server in your own Claude Code config (local scope, then user scope), which the
-    script reads itself. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
+    script reads itself. In a linked git worktree it also reads the local scope of the
+    repo's main checkout, and only when that repo's own `.git` folder lists the worktree. A repo's `.mcp.json` is never read, and no `${VAR}` in any file
     is ever expanded, so no environment variable can become a key or a server.
   - A request goes only to that `logbook` server's origin, or to `https://www.logbk.dev`
     when there is only `LOGBOOK_API_KEY`. A redirect is followed only to the same host.
-  - It runs no command and never writes the key to stdout, stderr, the cache or an error
-    message; you never read those config files yourself. A claude.ai connector has no key
-    there, so it loads nothing.
+  - With a key it asks nothing else. It never writes the key to stdout, stderr, the cache or
+    an error message, and you never read those config files yourself.
+- **No key** (a project never connected, or a claude.ai connector): the person's `logbook`
+  command line is asked, with the sign-in they made with `logbook login`, which this script
+  never reads. It is found on `PATH`, never inside the project or through a link into it. A
+  board from the repo's file is asked for only on the server that file names, and the command
+  line uses only a sign-in made for that server.
 - **The board**: `LOGBOOK_BOARD`, then `.logbook/logbook.json`, through
   `../_shared/scripts/board.sh`, then the board in a board-bound MCP URL
   (`/api/mcp/<slug>`). The repo file supplies only a board: its `server` is only compared
   with the one the key goes to. When the board would come from the file and its server is
-  another one, nothing loads and one line says so ("Harness not loaded. …"); nothing is
-  ever sent to the file's server. With no board, nothing loads; it never guesses
+  another one, nothing loads and one line says so ("Harness not loaded. …"); the key is
+  never sent to the file's server. With no board, nothing loads; it never guesses
   `personal`.
 - **The cache**: `~/.logbook/harness/<server host>/<board>/`, so a local server and
   production never share one. It holds the files and their ETags, never the key. There is
@@ -366,6 +376,29 @@ exits `0`:
 The rules are in `scripts/harness-rules.mjs` (pure) and the I/O in
 `scripts/harness-load.mjs`, with the key, the board and the fetch in
 `scripts/harness-io.mjs` (shared with the export).
+
+## Log first, and the closing check: a rule that is also a switch
+
+A board can have its sessions refuse code changes until they have claimed a log. The switch
+is one line of its own in an **always-on rule** (`core: true`, kind `rule`):
+
+```
+Gate: log-first
+```
+
+A doc or a stage's rule with that line switches nothing on, and neither does a sentence that
+mentions it. The rule's other words are what every agent reads, so they must also say when an
+agent may file a log itself; otherwise it is told to get one and not how. The README's **Log
+first** section says what is refused, what never is, and how a person waves a session through.
+
+A second switch works the same way, alone or beside the first
+(`Gate: log-first, closing-check`): once a log's pull request is open, the session is asked
+once which rules it used, whether one should change, whether the map moved and whether it
+found a weakness (the README's **The closing check**).
+
+Whether to switch it on is the team's decision: propose the rule with
+`propose_harness_change` and let a person approve it. Never add the line to a rule on your
+own, and never take it out to get past a refusal.
 
 ## What this skill never does
 
