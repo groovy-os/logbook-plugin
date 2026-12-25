@@ -176,11 +176,14 @@ readiness → research → plan → build → verify → review → package
   settings on Logbook make plans wait. A run you start by typing the command doesn't wait: it
   stores the plan and goes on to build it. When a plan waits, the session stops after planning,
   asks Logbook for the decision every ten minutes, and gives up after 12 hours. Start the same
-  command again once the plan is approved, and it goes on from there.
+  command again once the plan is approved, and it goes on from there. A note with your approval is
+  built in, without asking you again, unless it adds or replaces work: that makes a new version,
+  and the run says why it needs your approval.
 - **It asks on the log's run, never in the terminal,** and carries on with everything that
   doesn't depend on the answer. The pull request lists each question nobody answered with what
   it assumed.
-- **At most three fix rounds.** If the review still asks for changes after the third, it says
+- **At most three fix rounds,** for the review and for checks that fail because of the change,
+  counted together. If something is still open after the third, it says
   what is unresolved and stops with the pull request open. What it leaves to you on purpose
   (publishing, deleting, spending) is listed in the pull request, and the run then says it is
   waiting for you, not that it is ready.

@@ -43,7 +43,7 @@ const upTo = (last, then) => {
   return STAGES.map((key, i) => ({ key, kind: key, state: i < at ? "done" : i === at ? then : null }));
 };
 // A plan as a reply gives it: the count is the server's, the list is what the agent typed.
-const plan = (approval, stages, more = {}) => ({ approval, stages, count: 7, writtenAt: iso(T0), ...more });
+const plan = (approval, stages, more = {}) => ({ approval, stages, count: stages?.length === undefined ? 7 : Math.max(7, stages.length), writtenAt: iso(T0), decidedAt: iso(T0 + 2 * HOUR), ...more });
 const next = (approval, stages, more, rest = {}) => nextStep({ plan: plan(approval, stages, more), ...rest }).next;
 
 // ---------------------------------------------------------------------------
@@ -110,19 +110,36 @@ const LISTS = {
   empty: [],
 };
 const FULL = new Set(["nothing reported in this run", "before the code", "plan done", "in build", "verify failed", "in review", "review skipped", "all done"]);
+// Plans other agents wrote, whole: [the list as typed, whether it has a build, a verify and a review].
+const OTHERS = {
+  "theirs, nothing reported": ["schema:build,screen:build,tests:verify,eyes:review", true],
+  "theirs, in build": ["schema:build=done,screen:build=started,tests:verify,eyes:review", true],
+  "theirs, all done": ["schema:build=done,screen:build=done,tests:verify=done,eyes:review=done", true],
+  "theirs, no review": ["schema:build,screen:build,tests:verify", false],
+  "theirs, no review, all done": ["schema:build=done,screen:build=done,tests:verify=done", false],
+  "theirs, without the kinds": ["schema=done,screen=done,tests=done,eyes=done", false],
+};
+const BEFORE = iso(T0 - HOUR); // asked before the plan was written
+const WITH = iso(T0 + HOUR); // after it was written, before a decision on it
+const AFTER = iso(T0 + 3 * HOUR); // after the decision too
 
 const everything = function* () {
+  const lists = [...Object.entries(LISTS).map(([list, stages]) => [list, stages, 7]), ...Object.entries(OTHERS).map(([list, [text]]) => [list, parseStages(text), text.split(",").length])];
   for (const approval of APPROVALS)
-    for (const [list, stages] of Object.entries(LISTS))
+    for (const [list, stages, count] of lists)
       for (const planTools of [true, false])
         for (const gate of [true, false])
-          for (const personAskedAt of [null, iso(T0 - HOUR), iso(T0 + HOUR), "yesterday"])
-            for (const reviewOpen of [false, true]) {
-              const p = approval === null ? null : plan(approval, stages);
-              yield { approval, list, planTools, gate, personAskedAt, reviewOpen, got: nextStep({ plan: p, planTools, gate, personAskedAt, reviewOpen }) };
-            }
+          for (const personAskedAt of [null, BEFORE, WITH, AFTER, "yesterday"])
+            for (const noteChangesScope of [false, true])
+              for (const reviewOpen of [false, true])
+                for (const roundUnread of [false, true]) {
+                  const given = { planTools, gate, personAskedAt, noteChangesScope, reviewOpen, roundUnread };
+                  yield { approval, list, ...given, got: nextStep({ plan: approval === null ? null : plan(approval, stages, { count }), ...given }) };
+                }
 };
 const told = ({ got, ...c }) => `${JSON.stringify(c)} → ${JSON.stringify(got)}`;
+// Whether a person wants something this version doesn't have: asked after it, and, when they approved it, after that.
+const wants = (c) => c.personAskedAt === "yesterday" || c.personAskedAt === AFTER || (c.personAskedAt === WITH && c.approval !== "approved") || (c.approval === "approved" && c.noteChangesScope);
 
 test("the only way to code is an approval, or a reply that says none is needed", () => {
   let yes = 0;
@@ -131,11 +148,12 @@ test("the only way to code is an approval, or a reply that says none is needed",
     yes++;
     // No plan: only when there are no plan tools, and the reply doesn't say this run's plans wait.
     if (c.approval === null) assert.ok(!c.planTools && !c.gate, told(c));
-    else assert.ok(["approved", "not_needed"].includes(c.approval), told(c));
-    // "Not needed" was said of the run the plan was written in: with nothing reported in this one, it says nothing here.
-    if (c.approval === "not_needed") assert.notEqual(c.list, "nothing reported in this run", told(c));
-    // What a person asked for after the plan was written goes into a version first.
-    if (c.approval !== null) assert.ok(c.personAskedAt === null || c.personAskedAt === iso(T0 - HOUR), told(c));
+    else assert.ok(["approved", "not_needed"].includes(c.approval) && !wants(c), told(c));
+    // Nothing reported in this run: whatever the plan is, and whatever its stages are called, readiness comes first.
+    if (c.approval !== null && c.planTools) assert.doesNotMatch(c.list, /nothing reported|^theirs, no review$/, told(c));
+    // "Not needed" was said of the run the plan was written in.
+    if (c.approval === "not_needed") assert.doesNotMatch(c.list, /nothing reported|^theirs, no review$/, told(c));
+    assert.ok(!c.roundUnread, told(c));
   }
   assert.ok(yes > 0);
 });
@@ -145,32 +163,72 @@ test("the only way to finish is a build, a verify and a review that are done, in
   for (const c of everything()) {
     if (c.got.next !== "finish" && c.got.next !== "stage:package") continue;
     finished++;
-    assert.ok(["approved", "not_needed"].includes(c.approval), told(c));
-    assert.equal(c.list, "all done", told(c));
-    assert.ok(!c.reviewOpen, told(c));
+    assert.ok(["approved", "not_needed"].includes(c.approval) && !wants(c), told(c));
+    assert.ok(["all done", "theirs, all done"].includes(c.list), told(c));
+    assert.ok(!c.reviewOpen && !c.roundUnread, told(c));
   }
   assert.ok(finished > 0);
 });
 
-test("a version a person approved is never written over, unless a person asked for something since", () => {
+test("a version a person approved is never written over, unless they want something it doesn't have", () => {
   for (const c of everything()) {
     if (c.approval !== "approved") continue;
-    const asked = c.personAskedAt === iso(T0 + HOUR) || c.personAskedAt === "yesterday";
-    if (c.got.store) assert.ok(asked && c.planTools, told(c));
-    if (!asked) assert.ok(!["new-version", "own-version", "readiness"].includes(c.got.next), told(c));
+    if (c.got.store) assert.ok(wants(c) && c.planTools, told(c));
+    if (!wants(c)) assert.ok(!["new-version", "own-version", "readiness"].includes(c.got.next), told(c));
   }
+});
+
+test("an approval with a note is an approval; what was asked before the decision is part of it", () => {
+  const at = (personAskedAt, more = {}) => nextStep({ plan: plan("approved", upTo("build", null)), personAskedAt, ...more });
+  assert.equal(at(iso(T0 + 2 * HOUR)).next, "stage:build", "the decision's own note");
+  assert.equal(at(WITH).next, "stage:build", "a message sent while it waited");
+  assert.equal(at(AFTER).next, "new-version", "a message sent after the approval");
+  // Only a note that changes the scope costs the approval, and the answer says to tell the person.
+  const scope = at(null, { noteChangesScope: true });
+  assert.deepEqual([scope.next, scope.store, scope.code], ["new-version", true, false]);
+  assert.match(scope.why, /needs an approval of its own: say so on the run, and why/);
+  // It is about an approval: a version that waits has no such note yet, so it can't go round again.
+  assert.equal(nextStep({ plan: plan("waiting", upTo("build", null)), noteChangesScope: true }).next, "wait");
+  // A request nobody can place in time is not dropped.
+  assert.equal(nextStep({ plan: plan("approved", upTo("build", null), { decidedAt: undefined }), personAskedAt: WITH }).next, "new-version");
 });
 
 test("a list that isn't the whole plan is held, whatever the approval; a wait stays a wait", () => {
   for (const c of everything()) {
-    if (c.approval === null || FULL.has(c.list) || !c.planTools) continue;
-    assert.equal(c.got.next, c.approval === "waiting" && ![iso(T0 + HOUR), "yesterday"].includes(c.personAskedAt) ? "wait" : "hold", told(c));
+    if (c.approval === null || FULL.has(c.list) || c.list.startsWith("theirs") || !c.planTools) continue;
+    assert.equal(c.got.next, c.approval === "waiting" && !wants(c) ? "wait" : "hold", told(c));
   }
+});
+
+test("only a plan that is kept has to have the right shape", () => {
+  const theirs = (approval, text, more) => nextStep({ plan: plan(approval, parseStages(text), { count: text.split(",").length }), ...more });
+  for (const [list, [text]] of Object.entries(OTHERS)) {
+    // Nobody approved it: this run writes its own, whatever that one looks like.
+    for (const approval of ["not_needed", "sent_back", "closed"]) assert.equal(theirs(approval, text).next, "own-version", `${approval}, ${list}`);
+    assert.equal(theirs("approved", text, { personAskedAt: AFTER }).next, "own-version", list);
+  }
+  // Approved, and nothing reported in this run: readiness first, though the plan has no such stage. Then it is kept.
+  const first = theirs("approved", "schema:build,screen:build,tests:verify,eyes:review");
+  assert.deepEqual([first.next, first.code, first.store, first.rules], ["keep-plan", false, false, "plan"]);
+  const then = theirs("approved", "schema:build=started,screen:build,tests:verify,eyes:review");
+  assert.deepEqual([then.next, then.code], ["stage:schema", true]);
+  // Approved without a review: only a person can change that, so it doesn't wait twenty minutes to find out.
+  const none = theirs("approved", "schema:build,screen:build,tests:verify");
+  assert.deepEqual([none.next, none.code, none.store], ["stop", false, false]);
+  assert.match(none.why, /no review stage/);
+  // Kinds left out are the agent's slip: asked again, with what to add.
+  const slip = theirs("approved", "schema,screen,tests,eyes");
+  assert.equal(slip.next, "hold");
+  assert.match(slip.why, /key:kind=state/);
+});
+
+test("a round whose asks could not be read is asked again, not built past", () => {
+  for (const c of everything()) if (c.roundUnread) assert.equal(c.got.next, c.approval === "waiting" && !wants(c) && c.planTools ? "wait" : "hold", told(c));
 });
 
 test("without plan tools there are two answers, and none of them stores", () => {
   for (const c of everything()) {
-    if (c.planTools) continue;
+    if (c.planTools || c.roundUnread) continue;
     assert.ok(["build-skill", "stop"].includes(c.got.next), told(c));
     assert.equal(c.got.store, false);
   }
@@ -182,15 +240,15 @@ test("a run that starts over checks readiness first; it never lands in the middl
   assert.equal(next("closed", upTo("build", null)), "own-version");
   // Sent back in this run: readiness and research are done, so straight to the next version.
   assert.equal(next("sent_back", upTo("build", null)), "new-version");
-  assert.equal(next("approved", all("done"), {}, { personAskedAt: iso(T0 + HOUR) }), "new-version");
-  assert.equal(next("approved", all(null), {}, { personAskedAt: iso(T0 + HOUR) }), "own-version");
+  assert.equal(next("approved", all("done"), {}, { personAskedAt: AFTER }), "new-version");
+  assert.equal(next("approved", all(null), {}, { personAskedAt: AFTER }), "own-version");
 });
 
-test("an approved plan picked up by a new run: readiness, research, then kept as it is", () => {
-  assert.equal(next("approved", all(null)), "stage:readiness");
+test("an approved plan picked up by a new run: readiness and research, then kept as it is", () => {
+  const fresh = nextStep({ plan: plan("approved", all(null)) });
+  assert.deepEqual([fresh.next, fresh.store, fresh.code, fresh.rules, fresh.steps], ["keep-plan", false, false, "plan", STEPS_FILE.before]);
+  assert.match(fresh.why, /readiness/);
   assert.equal(next("approved", upTo("research", null)), "stage:research");
-  const keep = nextStep({ plan: plan("approved", upTo("plan", null)) });
-  assert.deepEqual([keep.next, keep.store, keep.code], ["keep-plan", false, false]);
   assert.equal(next("approved", upTo("plan", "started")), "keep-plan");
   assert.equal(next("approved", upTo("build", null)), "stage:build");
   // One this run wrote and nobody has to approve may still be revised after its critique.
@@ -215,15 +273,6 @@ test("a reviewer's round that is still open goes back to review, not to package"
   assert.equal(next("approved", upTo("verify", null), {}, { reviewOpen: true }), "stage:verify");
 });
 
-test("another agent's plan: its own keys in its own order, each with its kind", () => {
-  const theirs = parseStages("schema:build=done,screen:build,checks:verify,eyes:review");
-  assert.equal(next("approved", theirs, { count: 4 }), "stage:screen");
-  assert.equal(nextStep({ plan: plan("approved", theirs, { count: 4 }) }).code, true);
-  // Without the kinds nobody can tell what is built; without a review it can't be finished.
-  assert.equal(next("approved", parseStages("schema=done,screen,checks,eyes"), { count: 4 }), "hold");
-  assert.equal(next("approved", parseStages("schema:build=done,checks:verify=done"), { count: 2 }), "hold");
-});
-
 test("the count is the server's: a list that is one short or one over is not the plan", () => {
   for (const count of [6, 8, 0, NaN, undefined]) assert.equal(next("approved", all("done"), { count }), "hold", String(count));
 });
@@ -237,6 +286,7 @@ test("no plan tools: a gate, a plan that waits, or one that says nothing about t
   assert.equal(bare(plan("not_needed", upTo("build", null))), "build-skill");
   // A queue may have started this run: an earlier run's "not needed" isn't an answer for it.
   assert.equal(bare(plan("not_needed", all(null))), "stop");
+  assert.equal(bare(plan("approved", upTo("build", null)), { noteChangesScope: true }), "stop");
 });
 
 test("every answer is one of the words the skill explains, says why, and names the file with its steps", () => {
@@ -260,62 +310,88 @@ test("the rules to have loaded: the plan stage's up to the plan, the build stage
 });
 
 // An agent that does what each answer says, against a log that answers as
-// Logbook does: a version is judged by the run it was written in, and stage
-// states belong to one version in one run.
-const follow = ({ versions = [], gated, person = [], planTools = true }) => {
-  const log = { versions: versions.map((v) => ({ ...v })), clock: 0, coded: null, over: [], words: [] };
+// Logbook does: a version is judged by the run it was written in, stage states
+// belong to one version in one run, and any report takes an end mark back.
+const follow = ({ versions = [], gated, person = [], planTools = true, reported }) => {
+  const log = { versions: versions.map((v) => ({ keys: STAGES, ...v })), clock: 0, asked: null, scope: false, over: [], words: [], ended: false, reply: null };
   const newest = () => log.versions.at(-1);
-  const done = (keys) => keys.forEach((k) => (newest().states[k] = "done"));
-  const store = () => {
-    if (newest()?.approval === "approved") log.over.push(log.asked ?? null);
-    log.versions.push({ approval: gated ? "waiting" : "not_needed", at: ++log.clock, states: {} });
-    done(["readiness", "research", "plan"]);
-  };
-  const ask = () => {
+  // Every report answers with the plan as it then stands: the script is asked with that answer.
+  const report = ({ done = [], started = [], end = false } = {}) => {
+    for (const k of started) newest().states[k] = "started";
+    for (const k of done) newest().states[k] = "done";
+    log.ended = end;
     const v = newest();
-    const p = v && { approval: v.approval, count: 7, writtenAt: iso(T0 + v.at * 1000), stages: STAGES.map((key) => ({ key, kind: key, state: v.states[key] ?? null })) };
-    return nextStep({ plan: p ?? null, gate: gated, planTools, personAskedAt: log.asked ? iso(T0 + log.asked * 1000) : null });
+    log.reply = v ? { approval: v.approval, count: v.keys.length, writtenAt: iso(T0 + v.at * 1000), decidedAt: v.decided && iso(T0 + v.decided * 1000), stages: v.keys.map((name) => ({ ...parseStages(name)[0], state: v.states[name] ?? null })) } : null;
   };
-  for (let i = 0; i < 40; i++) {
-    const a = ask();
+  const store = () => {
+    if (newest()?.approval === "approved") log.over.push(log.asked ?? (log.scope ? "scope" : null));
+    log.versions.push({ keys: STAGES, approval: gated ? "waiting" : "not_needed", at: ++log.clock, states: {} });
+    log.scope = false; // the note was on the version before
+    report({ done: ["readiness", "research", "plan"] });
+  };
+  const end = () => (log.reply && log.ended ? log : (report({ end: true }), log));
+  report(); // the claim
+  for (let i = 0; i < 60; i++) {
+    const a = nextStep({ plan: log.reply, gate: gated, planTools, personAskedAt: log.asked ? iso(T0 + log.asked * 1000) : null, noteChangesScope: log.scope });
     log.words.push(a.next);
-    if (a.code && a.next !== "build-skill") assert.ok(["approved", "not_needed"].includes(newest().approval));
-    if (["finish", "stop", "hold", "build-skill"].includes(a.next)) return log;
-    if (["readiness", "own-version", "new-version"].includes(a.next)) assert.ok(a.store), store();
-    else if (a.next === "keep-plan") done(["plan"]);
-    else if (a.next === "wait") {
+    if (["finish", "stop", "hold", "build-skill"].includes(a.next)) return end();
+    if (["readiness", "own-version", "new-version"].includes(a.next)) store();
+    else if (a.next === "keep-plan") {
+      log.checked = true;
+      const before = newest().keys.filter((k) => ["readiness", "research", "plan"].includes(k));
+      report(before.length ? { done: before } : { started: [newest().keys[0]] });
+    } else if (a.next === "wait") {
       const say = person.shift();
-      if (!say) return log; // twelve hours, no answer
-      newest().approval = say;
+      if (!say) return end(); // twelve hours, no answer
+      const [decision, note] = say.split("+");
+      Object.assign(newest(), { approval: decision, decided: ++log.clock });
+      log.scope = note === "scope";
+      if (note === "detail") log.asked = newest().decided; // its note, taken for a message
+      report();
     } else {
-      done([a.next.slice(6)]);
+      const key = newest().keys.find((k) => parseStages(k)[0].key === a.next.slice(6));
+      report({ done: [key], end: key === "package" || key === newest().keys.at(-1) });
       // Once, in the middle of the build, a person asks for something else.
-      if (a.next === "stage:verify" && person[0] === "ask") person.shift(), (log.asked = ++log.clock);
+      if (a.next === "stage:build" && person[0] === "ask") person.shift(), (log.asked = ++log.clock);
     }
   }
   assert.fail(`it goes round in a circle: ${log.words.join(" ")}`);
 };
-const earlier = (approval, states = {}) => [{ approval, at: 0, states }];
+const earlier = (approval, states = {}, keys = STAGES) => [{ approval, at: 0, decided: 0, states, keys }];
+const THEIRS = ["schema:build", "screen:build", "tests:verify", "eyes:review"];
 
-test("followed from every start, the run ends, and stores over an approval only when a person asked", () => {
-  const starts = [[], ...["waiting", "approved", "not_needed", "sent_back", "closed", "superseded"].flatMap((a) => [earlier(a), earlier(a, { readiness: "done", research: "done", plan: "done" })])];
+test("followed from every start, the run ends, stores over an approval only for a person, and its last report is its end", () => {
+  const starts = [[]];
+  for (const approval of ["waiting", "approved", "not_needed", "sent_back", "closed", "superseded"])
+    for (const keys of [STAGES, THEIRS, THEIRS.slice(0, 3)]) for (const states of [{}, Object.fromEntries(keys.slice(0, 3).map((k) => [k, "done"]))]) starts.push(earlier(approval, states, keys));
+  const people = [[], ["approved"], ["approved+detail"], ["approved+scope", "approved"], ["sent_back", "approved"], ["approved", "ask", "approved"], ["sent_back", "sent_back"], ["approved+scope", "approved+scope", "approved+scope"]];
   for (const versions of starts)
     for (const gated of [true, false])
       for (const planTools of [true, false])
-        for (const person of [[], ["approved"], ["sent_back", "approved"], ["approved", "ask", "approved"], ["sent_back", "sent_back"]]) {
+        for (const person of people) {
           const log = follow({ versions, gated, planTools, person: [...person] });
-          assert.ok(log.over.every((asked) => asked !== null), log.words.join(" "));
+          assert.ok(log.over.every((why) => why !== null), log.words.join(" "));
+          assert.ok(log.ended, `still looks alive: ${log.words.join(" ")}`);
         }
 });
 
-test("the three cases on paper", () => {
+test("the cases on paper", () => {
   const code = ["stage:build", "stage:verify", "stage:review", "stage:package", "finish"];
   // A small log somebody starts by hand.
   assert.deepEqual(follow({ gated: false }).words, ["readiness", ...code]);
   // A queue's run whose plan waits: sent back once, then approved.
   assert.deepEqual(follow({ gated: true, person: ["sent_back", "approved"] }).words, ["readiness", "wait", "new-version", "wait", ...code]);
-  // Approved after that run had ended: checked again, kept, built.
-  assert.deepEqual(follow({ gated: true, versions: earlier("approved") }).words, ["stage:readiness", "stage:research", "keep-plan", ...code]);
+  // Approved at ten in the evening with "yes, but call it Archive": built that night.
+  assert.deepEqual(follow({ gated: true, person: ["approved+detail"] }).words, ["readiness", "wait", ...code]);
+  // "Yes, and add an export too": a version of its own, and an approval of its own.
+  assert.deepEqual(follow({ gated: true, person: ["approved+scope", "approved"] }).words, ["readiness", "wait", "new-version", "wait", ...code]);
+  // Approved after that run had ended: checked first, kept, built.
+  assert.deepEqual(follow({ gated: true, versions: earlier("approved") }).words, ["keep-plan", ...code]);
+  // The same with stages another agent chose.
+  const theirs = follow({ gated: true, versions: earlier("approved", {}, THEIRS) });
+  assert.deepEqual([theirs.checked, theirs.words], [true, ["keep-plan", "stage:schema", "stage:screen", "stage:tests", "stage:eyes", "finish"]]);
+  // A plan with no review that nobody had to approve doesn't stand in the way.
+  assert.deepEqual(follow({ gated: false, versions: earlier("not_needed", {}, THEIRS.slice(0, 3)) }).words, ["own-version", ...code]);
   // No plan tools: built, unless the plan has to wait.
   assert.deepEqual(follow({ gated: false, planTools: false }).words, ["build-skill"]);
   assert.deepEqual(follow({ gated: true, planTools: false }).words, ["stop"]);
@@ -324,20 +400,40 @@ test("the three cases on paper", () => {
 // ---------------------------------------------------------------------------
 // The review's rounds
 
+const FIX = { do: "fix", state: "working" };
+const STOP = { do: "stop", state: "waiting_on_person" };
+
 test("three fix rounds, each reviewed, then stop with the pull request open", () => {
   assert.equal(FIX_ROUND_CAP, 3);
-  for (const asked of [0, 1, 3]) assert.deepEqual(afterReview({ verdict: "ready", asked }), { do: "package", state: "ready_for_review" });
-  for (const asked of [1, 2, 3]) assert.deepEqual(afterReview({ verdict: "changes", asked }), { do: "fix", state: "working" });
-  for (const asked of [4, 9]) assert.deepEqual(afterReview({ verdict: "changes", asked }), { do: "stop", state: "waiting_on_person" });
+  for (const reviews of [1, 2, 4]) assert.deepEqual(afterReview({ verdict: "ready", reviews }), { do: "package", state: "ready_for_review" });
+  for (const reviews of [1, 2, 3]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), FIX);
+  for (const reviews of [4, 9]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), STOP);
+});
+
+test("a check that is red because of the change is a fix round like any other", () => {
+  for (const verdict of ["ready", "changes"])
+    for (const leftOnly of [false, true]) {
+      for (const reviews of [1, 2, 3]) assert.deepEqual(afterReview({ verdict, leftOnly, reviews, checksRed: true }), FIX);
+      assert.deepEqual(afterReview({ verdict, leftOnly, reviews: 4, checksRed: true }), STOP);
+    }
+});
+
+test("whatever the reviewers and the checks say, there are at most four reviews and three fixes", () => {
+  const says = [{ verdict: "changes" }, { verdict: "ready", checksRed: true }, { verdict: "changes", leftOnly: true, checksRed: true }, { verdict: "ready" }, { verdict: "changes", leftOnly: true }];
+  const walk = (reviews, fixes) => {
+    assert.ok(reviews <= FIX_ROUND_CAP + 1 && fixes <= FIX_ROUND_CAP, `${reviews} reviews, ${fixes} fixes`);
+    for (const s of says) if (afterReview({ ...s, reviews }).do === "fix") walk(reviews + 1, fixes + 1);
+  };
+  walk(1, 0);
 });
 
 test("a review that only asks for what was left to a person goes to package, and is never called ready", () => {
-  for (const asked of [1, 3, 4]) assert.deepEqual(afterReview({ verdict: "changes", asked, leftOnly: true }), { do: "package", state: "waiting_on_person" });
+  for (const reviews of [1, 3, 4]) assert.deepEqual(afterReview({ verdict: "changes", reviews, leftOnly: true }), { do: "package", state: "waiting_on_person" });
 });
 
 test("a verdict it can't read is no answer; a count it can't read stops", () => {
-  for (const verdict of [undefined, null, "", "yes", true]) assert.equal(afterReview({ verdict, asked: 1 }), null, String(verdict));
-  for (const asked of [undefined, NaN, 0, -1, 1.5]) assert.equal(afterReview({ verdict: "changes", asked }).do, "stop", String(asked));
+  for (const verdict of [undefined, null, "", "yes", true]) assert.equal(afterReview({ verdict, reviews: 1 }), null, String(verdict));
+  for (const reviews of [undefined, NaN, 0, -1, 1.5]) assert.equal(afterReview({ verdict: "changes", reviews }).do, "stop", String(reviews));
 });
 
 // ---------------------------------------------------------------------------
@@ -439,6 +535,7 @@ test("stages on the command line: keys in order, a bare key is one not reported,
 
 const LIST = "readiness=done,research=done,plan=done,build=started,verify,review,package";
 const PLAN = ["--approval", "approved", "--count", "7", "--stages", LIST, "--written-at", iso(T0)];
+const DECIDED = ["--decided-at", iso(T0 + 2 * HOUR)];
 
 test("next: what to do, why, whether code or a plan may be written, and the files to read", () => {
   const r = run("next", ...PLAN);
@@ -454,13 +551,16 @@ test("next: what to do, why, whether code or a plan may be written, and the file
   assert.match(run("next", "--no-plan", "--gate", "no").out, /^next=readiness\n/);
   assert.match(run("next", "--no-plan", "--gate", "yes", "--no-plan-tools").out, /^next=stop\n[\s\S]*code=no\n/);
   assert.match(run("next", "--no-plan", "--gate", "no", "--no-plan-tools").out, /^next=build-skill\n/);
-  assert.match(run("next", ...PLAN, "--person-asked-at", iso(T0 + HOUR)).out, /^next=new-version\n/);
+  assert.match(run("next", ...PLAN, ...DECIDED, "--person-asked-at", AFTER).out, /^next=new-version\n/);
+  assert.match(run("next", ...PLAN, ...DECIDED, "--person-asked-at", WITH).out, /^next=stage:build\n/);
+  assert.match(run("next", ...PLAN, "--note-changes-scope").out, /^next=new-version\n/);
+  assert.match(run("next", ...PLAN, "--round-unread").out, /^next=hold\n/);
   assert.match(run("next", ...PLAN.slice(0, 5), "readiness=done,research=done,plan=done", ...PLAN.slice(6)).out, /^next=hold\n/);
 });
 
 test("next with something left out refuses: it never fills in a plan, a gate or a count", () => {
   const without = (flag) => PLAN.filter((_, i) => i !== PLAN.indexOf(flag) && i !== PLAN.indexOf(flag) + 1);
-  for (const args of [[], ["--no-plan"], ["--no-plan", "--gate", "maybe"], ["--gate", "no"], ["--no-plan", "--gate", "no", ...PLAN], without("--approval"), without("--count"), without("--stages"), without("--written-at"), [...PLAN, "--aproval", "x"], ["--approval"]]) {
+  for (const args of [[], ["--no-plan"], ["--no-plan", "--gate", "maybe"], ["--gate", "no"], ["--no-plan", "--gate", "no", ...PLAN], without("--approval"), without("--count"), without("--stages"), without("--written-at"), [...PLAN, "--aproval", "x"], ["--approval"], [...PLAN, "--person-asked-at", AFTER]]) {
     const r = run("next", ...args);
     assert.equal(r.code, 3, args.join(" "));
     assert.equal(r.out, "");
@@ -472,11 +572,14 @@ test("size and review answer from the same rules", () => {
   assert.equal(run("size", "S").out, "size=S\nplan=short\ncritique=no\n");
   assert.equal(run("size", "S", "M").out, "size=M\nplan=full\ncritique=yes\n");
   assert.equal(run("size", "XL").out, "size=XL\nrefused=yes\n");
-  assert.equal(run("review", "--verdict", "ready", "--asked", "0").out, "do=package\nstate=ready_for_review\n");
-  assert.equal(run("review", "--verdict", "changes", "--asked", "3").out, "do=fix\nstate=working\n");
-  assert.equal(run("review", "--verdict", "changes", "--asked", "4").out, "do=stop\nstate=waiting_on_person\n");
-  assert.equal(run("review", "--verdict", "changes", "--asked", "2", "--left-only").out, "do=package\nstate=waiting_on_person\n");
-  for (const args of [["size"], ["size", "tiny"], ["review"], ["review", "--verdict", "changes"], ["review", "--verdict", "fine", "--asked", "1"]]) assert.equal(run(...args).code, 3, args.join(" "));
+  const review = (verdict, reviews, checks, ...rest) => run("review", "--verdict", verdict, "--reviews", String(reviews), "--checks", checks, ...rest).out;
+  assert.equal(review("ready", 1, "ok"), "do=package\nstate=ready_for_review\n");
+  assert.equal(review("ready", 1, "red"), "do=fix\nstate=working\n");
+  assert.equal(review("ready", 4, "red"), "do=stop\nstate=waiting_on_person\n");
+  assert.equal(review("changes", 3, "ok"), "do=fix\nstate=working\n");
+  assert.equal(review("changes", 4, "ok"), "do=stop\nstate=waiting_on_person\n");
+  assert.equal(review("changes", 2, "ok", "--left-only"), "do=package\nstate=waiting_on_person\n");
+  for (const args of [["size"], ["size", "tiny"], ["review"], ["review", "--verdict", "changes", "--checks", "ok"], ["review", "--verdict", "ready", "--reviews", "1"], ["review", "--verdict", "ready", "--reviews", "1", "--checks", "maybe"], ["review", "--verdict", "fine", "--reviews", "1", "--checks", "ok"]]) assert.equal(run(...args).code, 3, args.join(" "));
 });
 
 test("wait: past the limit it answers at once; a time it can't read is refused", () => {

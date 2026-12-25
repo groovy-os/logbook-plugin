@@ -12,7 +12,9 @@
 //           No plan on the log:  --no-plan --gate yes|no  (the reply has plan_gate)
 //           A plan:              --approval <a> --count <plan.stages>
 //                                --stages <key=state,key=state,key…> --written-at <time>
-//           When it applies:     --person-asked-at <time>, --review-open, --no-plan-tools
+//           When it applies:     --person-asked-at <time> (with --decided-at <time> on an
+//                                approved plan), --note-changes-scope, --review-open,
+//                                --round-unread, --no-plan-tools
 //   size    what a log of this size needs; the larger, when given two
 //   review  what follows a verdict, and the state to report
 //   wait    sleeps one interval, then do=report, or do=last-report at the limit;
@@ -28,9 +30,10 @@ import { afterReview, nextStep, parseStages, sizeNeeds, STEPS_FILE, waitFor, wai
 const USAGE = `usage:
   node autopilot.mjs next --no-plan --gate <yes|no> [--no-plan-tools]
   node autopilot.mjs next --approval <approval> --count <number> --stages <key=state,…> --written-at <time>
-                          [--person-asked-at <time>] [--review-open] [--no-plan-tools]
+                          [--person-asked-at <time> --decided-at <time>] [--note-changes-scope]
+                          [--review-open] [--round-unread] [--no-plan-tools]
   node autopilot.mjs size <S|M|L|XL> [<S|M|L|XL>]
-  node autopilot.mjs review --verdict <ready|changes> --asked <number> [--left-only]
+  node autopilot.mjs review --verdict <ready|changes> --reviews <number> --checks <ok|red> [--left-only]
   node autopilot.mjs wait --since <time|now> [--until <time>]`;
 
 const SKILL_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -55,12 +58,21 @@ const yes = (v) => (v ? "yes" : "no");
 
 function next(args) {
   const PLAN = ["--approval", "--count", "--stages", "--written-at"];
-  const f = flags(args, [...PLAN, "--gate", "--person-asked-at"], ["--no-plan", "--no-plan-tools", "--review-open"]);
+  const f = flags(args, [...PLAN, "--gate", "--person-asked-at", "--decided-at"], ["--no-plan", "--no-plan-tools", "--note-changes-scope", "--review-open", "--round-unread"]);
   const given = PLAN.filter((name) => f[name] !== undefined);
   if (f["--no-plan"] ? given.length : given.length < PLAN.length) throw new Unreadable(`say --no-plan, or give all of ${PLAN.join(", ")}`);
   if (f["--no-plan"] && !["yes", "no"].includes(f["--gate"])) throw new Unreadable("--gate says whether the reply carries plan_gate: yes or no");
-  const plan = f["--no-plan"] ? null : { approval: f["--approval"], count: Number(f["--count"]), stages: parseStages(f["--stages"]), writtenAt: f["--written-at"] };
-  const a = nextStep({ plan, planTools: !f["--no-plan-tools"], gate: f["--gate"] === "yes", personAskedAt: f["--person-asked-at"], reviewOpen: Boolean(f["--review-open"]) });
+  if (f["--approval"] === "approved" && f["--person-asked-at"] !== undefined && f["--decided-at"] === undefined) throw new Unreadable("--decided-at is needed too: what a person asked before they approved the plan is part of what they approved");
+  const plan = f["--no-plan"] ? null : { approval: f["--approval"], count: Number(f["--count"]), stages: parseStages(f["--stages"]), writtenAt: f["--written-at"], decidedAt: f["--decided-at"] };
+  const a = nextStep({
+    plan,
+    planTools: !f["--no-plan-tools"],
+    gate: f["--gate"] === "yes",
+    personAskedAt: f["--person-asked-at"],
+    noteChangesScope: Boolean(f["--note-changes-scope"]),
+    reviewOpen: Boolean(f["--review-open"]),
+    roundUnread: Boolean(f["--round-unread"]),
+  });
   print({
     next: a.next,
     why: a.why,
@@ -79,9 +91,10 @@ function size(args) {
 }
 
 function review(args) {
-  const f = flags(args, ["--verdict", "--asked"], ["--left-only"]);
-  if (f["--asked"] === undefined) throw new Unreadable("--asked is how many reviews asked for changes so far, this one included");
-  const answer = afterReview({ verdict: f["--verdict"], asked: Number(f["--asked"]), leftOnly: Boolean(f["--left-only"]) });
+  const f = flags(args, ["--verdict", "--reviews", "--checks"], ["--left-only"]);
+  if (f["--reviews"] === undefined) throw new Unreadable("--reviews is how many verdicts there are so far, this one included");
+  if (!["ok", "red"].includes(f["--checks"])) throw new Unreadable("--checks is red when a check is red because of this change, else ok: read them first");
+  const answer = afterReview({ verdict: f["--verdict"], reviews: Number(f["--reviews"]), leftOnly: Boolean(f["--left-only"]), checksRed: f["--checks"] === "red" });
   if (!answer) throw new Unreadable("--verdict is ready or changes; with neither there was no review, so start a new reviewer");
   print(answer);
 }

@@ -1,6 +1,6 @@
 # Before the code: readiness, research, plan
 
-Nothing in the repository changes in these three stages. "Stop" is the page's "Stopping".
+Nothing in the repository changes in these three stages. "Stop" is the page's "Ending".
 
 ### 1. readiness
 
@@ -35,8 +35,8 @@ Nothing in the repository changes in these three stages. "Stop" is the page's "S
 
 **In:** the research summary. **The plan is stored before any code changes.**
 
-1. **Ask the script first,** when the log already has a plan. `next=keep-plan` means that a person approved it: read it, report `plan` done, and go on. `next=stage:plan` means that this run has stored its version already: go on at 3. **You never write over an approved plan of your own accord,** not even to correct it. What you find wrong with it is a question on the run; what it can't meet goes under **Not done**.
-2. **Write it** as [plan-format.md](plan-format.md) says: short for a small log, full for a medium or large one. Store it with `write_plan`. Then report `readiness` and `research` done and `plan` started, on that version.
+1. **Ask the script first,** when the log already has a plan. `next=keep-plan` means that a person approved it: read it, report `plan` done, and go on. `next=stage:plan` means that this run has stored its version already: go on at 3. Any other answer with `store=yes`: go on at 2. **You never write over an approved plan of your own accord,** not even to correct it. What you find wrong with it is a question on the run; what it can't meet goes under **Not done**.
+2. **Write it** as [plan-format.md](plan-format.md) says: short for a small log, full for a medium or large one. Store it with `write_plan`. Then report `readiness` and `research` done and `plan` started, on that version: until that report lands, the script takes it for an earlier run's.
 3. **Medium and large: one critique by a fresh agent,** given only what [critique-brief.md](critique-brief.md) says. It is owed when the plan (`read_plan`) has no critique, and its research no **Critique** and no **Answers** line. Store the text it returns with `critique_plan` on that version. Then settle it, point by point:
    - **It may cut, never add.** Take a cut unless a criterion needs what it cuts. A cut never removes an acceptance criterion: when the critique says one is wrong, ask on the run and keep it meanwhile.
    - A criterion the plan misses, a harness rule it breaks or a fact it has wrong is a fault: correct it.
@@ -47,4 +47,4 @@ Nothing in the repository changes in these three stages. "Stop" is the page's "S
 
 **Out:** a stored version, its critique settled.
 **Done when** the newest version is the one you mean to build. Waiting for approval comes after this stage, not in it.
-**If it fails:** on `validation_failed`, fix what the message names; any other refusal: stop. No way to start a fresh agent, or no text back from two: go on without a critique, and say so in the pull request. No `critique_plan`: put the critique in the next version's research.
+**If it fails:** on `validation_failed`, fix what the message names, three tries in all; any other refusal: stop. No way to start a fresh agent, or no text back from two: go on without a critique, and say so in the pull request. No `critique_plan`: put the critique in the next version's research.

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BEFORE_APPROVAL, FIX_ROUND_CAP, NEXT_WORDS, PLAN_TOOLS, QUIET_HOURS, sizeNeeds, STAGES, STEPS_FILE, WAIT_INTERVAL_MINUTES, WAIT_LIMIT_HOURS } from "../autopilot-rules.mjs";
+import { AGENT_TRIES, BEFORE_APPROVAL, CHECKS_WAIT_MINUTES, FIX_ROUND_CAP, NEXT_WORDS, PLAN_TOOLS, QUIET_HOURS, SAME_FAILURE, sizeNeeds, STAGES, STEPS_FILE, TRIES, WAIT_INTERVAL_MINUTES, WAIT_LIMIT_HOURS } from "../autopilot-rules.mjs";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ROOT = join(SKILL_DIR, "..", "..");
@@ -22,7 +22,8 @@ const format = mine("references/plan-format.md");
 const critic = mine("references/critique-brief.md");
 const everything = [page, before, code, waiting, format, critic].join("\n");
 const flat = (text) => text.replace(/\s+/g, " ");
-const WORDS = { 2: "two", 3: "three", 10: "ten", 12: "twelve" };
+const WORDS = { 2: "two", 3: "three", 4: "four", 10: "ten", 12: "twelve" };
+const ORDER = { 2: "second", 3: "third" };
 
 // One section, from its heading to the next heading of that level or above.
 const section = (heading, text = page, mark = "##") => {
@@ -93,11 +94,12 @@ test("every stage is reported at its start and end; ready_for_review once, and o
 test("each word the script can answer is explained, and no other", () => {
   const rows = [...page.slice(page.indexOf("| `next=` |")).matchAll(/^ {3}\| `([a-z-]+)(?::<key>)?` \|/gm)].map((m) => m[1]);
   const bare = [...page.slice(page.indexOf("## Without plan tools"), page.indexOf("## Sizes")).matchAll(/^- `([a-z-]+)`:/gm)].map((m) => m[1]);
-  assert.deepEqual([...rows, ...bare].sort(), [...NEXT_WORDS].sort());
+  assert.deepEqual([...new Set([...rows, ...bare])].sort(), [...NEXT_WORDS].sort());
+  assert.equal(new Set(rows).size, rows.length, "one row each");
 });
 
 test("what to do at the end is to report and end, nothing else", () => {
-  assert.match(page, /^ {3}\| `finish` \| If the run's state is still `working`, send package's last report again\. Then end\. \|$/m);
+  assert.match(page, /^ {3}\| `finish` \| The work is done\. If the reply you asked with was to a report with `session_ended`, end your turn now\. If not, you came back to find it done: send that one report \("Ending"\), with package's `state` if the run still says `working`, and end\. \|$/m);
   assert.doesNotMatch(everything, /\b(merge it|merge the pull request|gh pr merge|close the log\.)/i);
 });
 
@@ -105,8 +107,8 @@ test("the commands in the text are ones the script takes", () => {
   const cli = mine("scripts/autopilot.mjs");
   const used = [...everything.matchAll(/autopilot\.mjs" (\w+) ([^\n]+)/g)];
   assert.deepEqual([...new Set(used.map((m) => m[1]))].sort(), ["next", "review", "wait"]);
-  const flags = new Set(everything.match(/(?<=[` ])--(approval|count|stages|written-at|no-plan|gate|person-asked-at|review-open|no-plan-tools|since|until|verdict|asked|left-only)\b/g));
-  assert.equal(flags.size, 13);
+  const flags = new Set(everything.match(/(?<=[` ])--(approval|count|stages|written-at|no-plan|gate|person-asked-at|decided-at|note-changes-scope|review-open|round-unread|no-plan-tools|since|until|verdict|reviews|checks|left-only)\b/g));
+  assert.equal(flags.size, 17);
   for (const flag of flags) assert.ok(cli.includes(`"${flag}"`), flag);
   // The example names the stages in their order.
   const example = used.find((m) => m[1] === "next")[2];
@@ -119,6 +121,8 @@ test("the script is asked with a fresh reply, and not where it would send the ru
   assert.match(text, /\*\*just before you store a version\*\*: an approval may have come meanwhile/);
   assert.match(text, /do readiness, research and plan in order without asking in between/);
   assert.match(text, /What the reply lacks is `unknown`/);
+  // Asked in plan, `own-version` comes again: there it means "write it", not "start over".
+  assert.match(stage("plan"), /Any other answer with `store=yes`: go on at 2\./);
 });
 
 // ---------------------------------------------------------------------------
@@ -131,12 +135,12 @@ test("code and plans wait for the script's yes, and the newest reply decides, no
   assert.match(stage("plan"), /\*\*The plan is stored before any code changes\.\*\*/);
   assert.match(stage("build"), /\*\*In:\*\* a script answer with `code=yes`/);
   assert.match(flat(before), /Nothing in the repository changes in these three stages/);
-  assert.match(section("When Logbook can't be reached", waiting), /\*\*The claim, or `write_plan`:\*\* nothing goes ahead without them/);
+  assert.match(section("When Logbook can't be reached", waiting), /\*\*The claim, `write_plan`, or the reply that build needs its `code=yes` from:\*\* nothing goes ahead without them/);
 });
 
 test("an approved plan is never written over", () => {
   assert.match(stage("plan"), /\*\*You never write over an approved plan of your own accord,\*\* not even to correct it/);
-  assert.match(page, /\| `keep-plan` \| A person approved this version\. Read it, write no other, and report plan done\. \|/);
+  assert.match(page, /\| `keep-plan` \| A person approved this version\. Do readiness and research if this run has not, read it, write no other, and report its stages up to plan done\. When it has none of those, report its first stage started\. \|/);
 });
 
 test("the size table says what the rules say", () => {
@@ -165,6 +169,84 @@ test("the critique may cut and may not add, and never costs a criterion", () => 
   assert.match(text, /\*\*One critique, one revision, then go on\.\*\*/);
   assert.match(flat(critic), /You may cut scope\. You may not add any/);
   assert.match(flat(critic), /change no file, write nothing to Logbook, start no other agent/);
+});
+
+test("an approval with a note is built with the note; only a change of scope asks again, and says why", () => {
+  assert.match(section("How a run goes"), /The note with the approval \(`plan\.decision`\) changes the scope: add `--note-changes-scope`\. \*\*Any other note is part of what was approved:\*\* build with it, say in a step how, and store nothing\./);
+  assert.match(section("How a run goes"), /On an approved plan add `--decided-at <plan\.decision\.at>` too/);
+  assert.match(section("Messages"), /\*\*It changes the scope\*\* when it adds or replaces work, or changes a criterion: then ask the script with `--person-asked-at`\. A name, a wording, a choice inside a piece, or leaving something out does not: do it, and say so in a step\./);
+  const text = section("When the plan waits", waiting);
+  assert.match(text, /\*\*An approval with a note is an approval:\*\* build with the note, and say in a step how/);
+  assert.match(text, /say on the run that this one needs an approval of its own, and why/);
+});
+
+test("the brief's limits come back from the stored plan, which opens with them", () => {
+  assert.match(flat(page.slice(0, page.indexOf("\n## "))), /\*\*Your brief's limits \(branch, push, pull request\) are also the first line of the stored plan's research:\*\* read them there, with `read_plan`, when the brief itself is gone/);
+  assert.match(flat(code.slice(0, code.indexOf("\n### "))), /\*\*In a resumed or compacted session, first:\*\* the stored plan \(`read_plan`\), whose research opens with your brief's limits\. They hold in every stage here\./);
+  assert.match(format, /```\nBrief: <the limits the brief you were started with sets: branch, push, pull request/);
+  // Without a plan there is nowhere else to keep them.
+  assert.match(section("Without plan tools"), /With no plan to hold them, your brief's limits go in a note on the log/);
+});
+
+test("read from the file, the page's placeholders don't cost the run its ref or its session", () => {
+  assert.match(flat(page.slice(0, page.indexOf("\n## "))), /the ref and the session id show as placeholders; both stay what they were when the skill was loaded/);
+});
+
+// ---------------------------------------------------------------------------
+// The end of a run, and of everything that goes round
+
+test("every way out is one last report with session_ended, and nothing after it", () => {
+  const text = section("Ending");
+  assert.match(text, /\*\*Every way out ends the same: one last report with `session_ended: true`, and no report or claim after it\.\*\* Another would take the mark back, and the next session would take you for one still at work\./);
+  // The note on the log comes before the last report, not after.
+  assert.match(text, /2\. A note on the log, whose first words say what a person must do\. 3\. The last report:/);
+  assert.match(text, /\*\*Without a claim\*\* there is no run: the note on the log is all of it/);
+  assert.match(stage("package"), /This is the run's end: ask the script with its reply, and send no other/);
+  // Asking the script takes no report of its own.
+  assert.match(section("How a run goes"), /the reply to any report will do; with none to send, `report_run` with `ref`, `session` and the board alone/);
+  // Nowhere else is a run ended in another way: the mark is named only where the end is described.
+  for (const [name, content] of Object.entries({ before, waiting })) assert.ok(!content.includes("session_ended"), name);
+  // One that looks alive is left alone, and the person hears from when it no longer is.
+  assert.match(section("Two agents, one log"), /Heard from since, and no `ended_at`: it is at work, so stop, and say in the note when the two hours are over\./);
+  // "Stop", wherever it stands, is that section.
+  for (const content of [before, code]) assert.match(content, /"Stop" is the page's "Ending"/);
+  assert.doesNotMatch(everything, /"Stopping"/);
+});
+
+test("each loop has its limit in the table, and the limit is the one in the rules", () => {
+  const rows = Object.fromEntries([...waiting.slice(waiting.indexOf("## What ends each loop")).matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(1).map((m) => [m[1], m[2]]).filter(([k]) => !k.startsWith("---")));
+  const ends = {
+    "asking the script": "at `finish` or `stop`",
+    "`hold`, a harness that is unavailable, a refused stage, `validation_failed`, a push or `gh`, package's last report": `after ${WORDS[TRIES]} tries, ${WORDS[WAIT_INTERVAL_MINUTES]} minutes apart when nothing changed between them`,
+    "a plan that waits; a claim, `write_plan` or reply before build that doesn't come": `after ${WAIT_LIMIT_HOURS} hours`,
+    "versions of the plan": "one after the critique; any other only for something a person wants",
+    "a critic or a reviewer that returns nothing": `after a ${ORDER[AGENT_TRIES]} one; without a critique you go on`,
+    "a check that fails in build": `the ${ORDER[SAME_FAILURE]} time for the same reason, or at build step 5's time budget`,
+    "from verify back to a fix": `after ${WORDS[FIX_ROUND_CAP]} fixes`,
+    "review, and checks that are red because of the change": `after ${WORDS[FIX_ROUND_CAP]} fix rounds together, so ${WORDS[FIX_ROUND_CAP + 1]} reviews`,
+    "checks that still run": `after ${CHECKS_WAIT_MINUTES} minutes; you go on, and say so`,
+  };
+  assert.deepEqual(rows, ends);
+});
+
+test("and each limit stands where its loop is", () => {
+  const go = section("How a run goes");
+  const n = WORDS[TRIES];
+  assert.ok(go.includes(`${n[0].toUpperCase()}${n.slice(1)} times in all, ten minutes apart when nothing changed, then stop`), "hold");
+  assert.ok(go.includes(`try both again, ${n} times in all, ten minutes apart, then stop`), "harness");
+  assert.ok(section("Reporting a stage").includes(`refused ${n} times, stop`), "a refused stage");
+  assert.ok(stage("plan").includes(`fix what the message names, ${n} tries in all`), "write_plan");
+  assert.ok(stage("package").includes(`${n} tries in all, ten minutes apart; then put the same words in a note`), "the last report");
+  const lost = section("When Logbook can't be reached", waiting);
+  assert.ok(lost.includes("Three tries in all, ten minutes apart; then stop"), "a push");
+  assert.match(lost, /At the limit, stop/);
+  assert.match(stage("plan"), /no text back from two: go on without a critique/);
+  assert.match(stage("review"), /start one new reviewer\. Still none/);
+  assert.ok(stage("build").includes(`The same check failing a ${ORDER[SAME_FAILURE]} time for the same reason is stuck`));
+  assert.ok(stage("verify").includes(`with \`fix <n> of ${FIX_ROUND_CAP}\` as its evidence`));
+  assert.ok(stage("verify").includes(`After ${WORDS[FIX_ROUND_CAP]} fixes, or the ${ORDER[SAME_FAILURE]} time for the same reason, it is stuck`));
+  assert.ok(stage("review").includes(`up to ${CHECKS_WAIT_MINUTES} minutes`));
+  assert.match(read("skills", "build", "SKILL.md"), /\*\*Build-stage budget \(~60 min wall-clock\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -238,7 +320,7 @@ test("it never merges, closes, forces, works in another's folder, or does what c
 });
 
 test("who stops for another agent leaves that agent's run alone", () => {
-  assert.match(section("Stopping"), /\*\*When you stop because someone else is at work,\*\* the note and `session_ended` alone: the run is theirs/);
+  assert.match(section("Ending"), /\*\*When you stop because someone else is at work,\*\* the step and `session_ended` alone: the run is theirs/);
 });
 
 // ---------------------------------------------------------------------------
@@ -254,8 +336,8 @@ test("a fresh reviewer, at most three fix rounds, and the cap leaves the pull re
   const text = stage("review");
   assert.match(text, /\*\*You never review your own work\.\*\*/);
   assert.match(text, /Start a \*\*new\*\* agent with `logbook:review`/);
-  assert.ok(text.includes(`**At most ${WORDS[FIX_ROUND_CAP]} fix rounds,** each of them reviewed`));
-  assert.match(text, /report what is unresolved, .*\*\*leave it open\*\*, and stop\. No fourth fix\./);
+  assert.ok(text.includes(`**At most ${WORDS[FIX_ROUND_CAP]} fix rounds,** each of them reviewed, whether a reviewer or a red check asked for it`));
+  assert.match(text, /report what is unresolved, red checks too, .*\*\*leave it open\*\*, and stop\. No fourth fix\./);
 });
 
 test("a review that only asks for what is left to a person goes on to package, and only for what is really left", () => {
@@ -322,7 +404,7 @@ test("without the plan tools it says so and follows the build skill, but not pas
   for (const tool of PLAN_TOOLS) assert.ok(text.includes(`\`${tool}\``), tool);
   assert.match(text, /never by calling one/);
   assert.match(text, /> Autopilot: this Logbook has no plan tools, so LOG-N is built with logbook:build, with no stored plan\./);
-  assert.match(text, /Do all of readiness, then ask the script with what the claim's reply says and `--no-plan-tools`/);
+  assert.match(text, /Do all of readiness, then ask the script, this once, with what the claim's reply says and `--no-plan-tools`: - `build-skill`/);
   assert.match(text, /`build-skill`: follow `\.\.\/build\/SKILL\.md` from its Step 0 to its Handoff/);
   assert.match(text, /Of rule 4 only the first half is set aside/);
   assert.match(text, /`stop`: the plan needs a person's yes/);
@@ -347,6 +429,10 @@ test("the README has the command and the numbers the rules have", () => {
   assert.ok(text.includes(`every ${WORDS[WAIT_INTERVAL_MINUTES]} minutes`));
   assert.ok(text.includes(`after ${WAIT_LIMIT_HOURS} hours`));
   assert.ok(text.includes(`At most ${WORDS[FIX_ROUND_CAP]} fix rounds`));
+});
+
+test("the README says what a note with an approval does", () => {
+  assert.match(flat(read("README.md")), /A note with your approval is built in, without asking you again, unless it adds or replaces work: that makes a new version, and the run says why it needs your approval\./);
 });
 
 test("the three version fields are the same, and past the release before this skill", () => {
