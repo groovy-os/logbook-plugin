@@ -7,18 +7,29 @@ import {
   CORE_BUDGET,
   DEFAULT_ORIGIN,
   DEFAULT_STAGE_KEYS,
+  SNAPSHOT_MARK,
   STAGE_SKILLS,
+  AGENT_FILE_MAX,
+  besideCopy,
   boardFromMcpUrl,
   cachePath,
   claudeSessionId,
   clamp,
   conditionalHeader,
   decide,
+  exportedAgentFile,
+  exportedCopy,
+  coreInSession,
+  exportedTop,
   formatDate,
+  holdsCore,
+  importsAgentsFile,
   harnessUrl,
   hostDir,
   isEmptyHarness,
+  isSnapshot,
   originOf,
+  mayLeaveOutAgentFiles,
   parseBoardSh,
   parseCache,
   mcpFromConfig,
@@ -35,6 +46,7 @@ import {
   staleNote,
   unavailableNote,
 } from "../harness-rules.mjs";
+import { planExport } from "../harness-export-rules.mjs";
 
 // What the server serves (logbook lib/harness/delivery.ts).
 const CORE = `# Harness core: Logbook
@@ -159,6 +171,13 @@ test("the lookups from a worktree choose only among the person's own entries", (
 test("projectDirName: Claude Code's name for a folder's transcripts", () => {
   assert.equal(projectDirName("/Users/sam/app-v2"), "-Users-sam-app-v2");
   assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
+  // An accent is one character, spelled as one or as a letter and a mark.
+  assert.equal(projectDirName("/w/caf\u00e9"), "-w-caf-");
+  assert.equal(projectDirName("/w/cafe\u0301"), "-w-caf-");
+  // Over 200 characters it is cut there, and a hash of the whole path follows.
+  assert.equal(projectDirName(`/w/${"a".repeat(197)}`), `-w-${"a".repeat(197)}`);
+  assert.equal(projectDirName(`/w/${"a".repeat(198)}`), `-w-${"a".repeat(197)}-ipsd09`);
+  assert.equal(projectDirName(`/w/${"a".repeat(197)}/b.c`), `-w-${"a".repeat(197)}-egl8si`);
   // Nothing that could leave the projects folder survives.
   assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
 });
@@ -375,4 +394,290 @@ test("decide: the core is clamped, a stage file is not", () => {
   assert.ok(decide({ target: core, cache: near, response: { status: 500 }, now: NOW }).print.length <= CORE_BUDGET);
   const stage = `${STAGE_WITH_CUSTOM}${"s".repeat(12_000)}\n`;
   assert.equal(decide({ target: build, cache: null, response: { status: 200, etag: '"e"', body: stage }, now: NOW }).print, stage);
+});
+
+// What the export really writes into CLAUDE.md and AGENTS.md, and into a retired .claude/CLAUDE.md.
+const SERVED_CORE = "# Harness core: Logbook\n\nThe always-on rules.\n\n## Never touch .logbook/logbook.json\n\n*rule #3 · v1 · tier: must*\n\nFlight Deck writes it.\n";
+const exportOf = (board = "logbook", date = "2026-12-06", retire = []) =>
+  planExport({ board, date, core: { markdown: SERVED_CORE, headers: {} }, stages: {}, retire });
+const exportedText = (board, date) => exportOf(board, date).files.find((f) => f.path === "CLAUDE.md").text;
+const pointerText = (board) => exportOf(board, "2026-12-06", [".claude/CLAUDE.md"]).files.find((f) => f.path === ".claude/CLAUDE.md").text;
+
+test("exportedCopy: this board's notice on line 1, then a core and the export's own heading after it; else null", () => {
+  const ok = { board: "logbook", date: "2026-12-06" };
+  assert.deepEqual(exportedCopy(exportedText(), "logbook"), ok);
+  assert.deepEqual(exportedCopy(exportedText().replace(/\n/g, "\r\n"), "logbook"), ok, "Windows line endings");
+  assert.deepEqual(exportedCopy(`\uFEFF${exportedText()}`, "logbook"), ok, "a byte-order mark");
+  assert.deepEqual(exportedCopy(exportedText("Logbook"), "logbook"), { ...ok, board: "Logbook" }, "the slug's case");
+  // The notice alone is no copy: a pointer, or a hand-written file under the notice.
+  assert.equal(exportedCopy(pointerText(), "logbook"), null, "a pointer has the notice and no core");
+  const notice = exportedText().split("\n")[0];
+  assert.equal(exportedCopy(`${notice}\n\n# Our rules\n\n- Be careful.\n`, "logbook"), null);
+  assert.equal(exportedCopy(`${notice}\n\n# Harness core: Logbook\n\n- trimmed by hand\n`, "logbook"), null, "no heading after the core");
+  // Not in the notice position.
+  assert.equal(exportedCopy(`# Our rules\n\n${exportedText()}`, "logbook"), null, "notice under a heading");
+  assert.equal(exportedCopy(`${"- a rule\n".repeat(19)}${exportedText()}`, "logbook"), null, "notice at line 20");
+  // Another board, no readable board, no board.
+  assert.equal(exportedCopy(exportedText("pantry"), "logbook"), null);
+  assert.equal(exportedCopy(exportedText().replace("Exported from the `logbook` board's", "Exported from a board's"), "logbook"), null);
+  assert.equal(exportedCopy(exportedText(), null), null);
+  assert.equal(exportedCopy(exportedText(), ""), null);
+  assert.equal(exportedCopy(null, "logbook"), null);
+  assert.equal(exportedCopy("", "logbook"), null);
+});
+
+test("a core that is exported is recognised as itself, whatever is in it", () => {
+  const rule = "## A rule\n\n*rule #3 · v1 · tier: must*\n\n";
+  for (const [what, core] of Object.entries({
+    "as served": SERVED_CORE,
+    "blank lines at the end": `${SERVED_CORE}\n\n \n`,
+    "no newline at the end": SERVED_CORE.trimEnd(),
+    "Windows line endings and blanks at a line's end": `${SERVED_CORE}\n${rule}One.  \r\nTwo.\t\r\n`,
+    "a Gate line": `${SERVED_CORE}\n${rule}Gate: log-first, closing-check\n`,
+    "the export's own heading and a line above it": `${SERVED_CORE}\n${rule}---\n\n# The rest of this harness\n\nMore.\n`,
+    "a notice, code and a comment": `${SERVED_CORE}\n${rule}${SNAPSHOT_MARK}\n\n\`\`\`\n@AGENTS.md\n\`\`\`\n<!-- a note -->\n`,
+    "past its budget": `${SERVED_CORE}\n${rule}${"word ".repeat(3_000)}\n`,
+  })) {
+    const files = planExport({ board: "logbook", date: "2026-12-06", core: { markdown: core, headers: {} }, stages: {} }).files;
+    for (const path of ["CLAUDE.md", "AGENTS.md"]) {
+      const { text } = files.find((f) => f.path === path);
+      assert.ok(text.startsWith(exportedTop({ board: "logbook", date: "2026-12-06", core })), what);
+      assert.equal(holdsCore(text, "logbook", core), true, what);
+      assert.equal(holdsCore(text, "logbook", `${core.trimEnd()}\n\nOne more line.\n`), false, what);
+      assert.equal(holdsCore(text, "logbook", core.replace("Flight Deck writes it.", "")), false, what);
+    }
+  }
+});
+
+test("holdsCore: the whole text counts, from the first line to the heading after the core", () => {
+  const text = exportedText();
+  assert.equal(holdsCore(text, "logbook", SERVED_CORE), true);
+  assert.equal(holdsCore(`${text}\n# Ours\n\n- Our own notes.\n`, "logbook", SERVED_CORE), true, "what follows the core is the team's");
+  assert.equal(holdsCore(exportedText("logbook", "2025-01-01"), "logbook", SERVED_CORE), true, "an old date over the same core");
+  for (const [what, edited] of Object.entries({
+    "a word changed": text.replace("writes it", "may write it"),
+    "a line taken out": text.replace("The always-on rules.\n", ""),
+    "a line put in": text.replace("The always-on rules.\n", "The always-on rules.\n- Not here.\n"),
+    "a line put in after the core": text.replace("Flight Deck writes it.\n", "Flight Deck writes it.\nMostly.\n"),
+    "a comment opened on the first line": text.replace(text.split("\n")[0], (line) => `${line} <!--`),
+    "another ending to the notice": text.replace("It will not update itself", "It updates itself"),
+  })) {
+    assert.notEqual(edited, text, what);
+    assert.equal(holdsCore(edited, "logbook", SERVED_CORE), false, what);
+  }
+  // No core to compare with settles nothing in the file's favour.
+  for (const core of [null, undefined, ""]) assert.equal(holdsCore(text, "logbook", core), false);
+  assert.equal(holdsCore(text, "pantry", SERVED_CORE), false);
+});
+
+test("mayLeaveOutAgentFiles: any sign that CLAUDE.md may not be read is doubt", () => {
+  for (const none of [null, undefined, "{}", '{"model":"x"}', '{"claudeMdExcludes":[]}', '{"claudeMdExcludes":null}', '{"note":"about \\"claudeMdExcludes\\": it is not set"}'])
+    assert.equal(mayLeaveOutAgentFiles(none), false, String(none));
+  for (const some of ['{ "claudeMdExcludes" : [ "**/other/CLAUDE.md" ] }', '{"claudeMd\\u0045xcludes":["x"]}', '{"claudeMdExcludes":"x"}', '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}', '{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}', "", "{ // a comment"])
+    assert.equal(mayLeaveOutAgentFiles(some), true, some);
+});
+
+test("mayLeaveOutAgentFiles: a deny rule that could cover a Read of the file is doubt, and no other rule is", () => {
+  const paths = ["/Users/sam/app/CLAUDE.md", "/Users/sam/app/AGENTS.md"];
+  const says = (permissions, at = paths) => mayLeaveOutAgentFiles(JSON.stringify({ permissions }), at);
+  // Claude Code 2.1.358 left CLAUDE.md out under each of these.
+  for (const rule of ["Read", "Read(*)", "*", "R*", "Read(./CLAUDE.md)", "Read(CLAUDE.md)", "Read(claude.md)", "Read(/CLAUDE.md)", "Read(**/*.md)", "Read(C?AUDE.md)", "Read(CLAUDE*)", "Read(CLAUDE.m[d])", "Read(\\CLAUDE.md)", "Read(//**)", "Read(//Users/sam/app/**)", "Read(//**/app)"])
+    assert.equal(says({ deny: ["Bash(rm *)", rule] }), true, rule);
+  // It loaded the file under each of these.
+  for (const rule of ["Read(./.env)", "Read(secrets/**)", "Read(docs/*.md)", "Read(!CLAUDE.md)", "Edit(./CLAUDE.md)", "Grep(CLAUDE.md)", "read(./CLAUDE.md)", "Bash(cat CLAUDE.md)", "Read(//Users/kim/app/**)"])
+    assert.equal(says({ deny: [rule] }), false, rule);
+  assert.equal(says({ allow: ["Read"], ask: ["Read(./CLAUDE.md)"] }), false, "only a deny rule keeps it out");
+  // The file an import leads to counts, and so does the real path of a link.
+  assert.equal(says({ deny: ["Read(./AGENTS.md)"] }), true);
+  assert.equal(says({ deny: ["Read(./AGENTS.md)"] }, paths.slice(0, 1)), false);
+  assert.equal(says({ deny: ["Read(rules/**)"] }, [...paths, "/Users/sam/rules/ours.md"]), true);
+  assert.equal(says({ deny: ["Read(//c/Users/sam/**)"] }, ["C:\\Users\\sam\\app/CLAUDE.md"]), true, "a Windows drive");
+  // What isn't a list of rules says nothing, and a rule full of stars is no wait.
+  for (const deny of [undefined, null, 7, {}, [null, 7, {}, "", "("]]) assert.equal(says({ deny }), false, JSON.stringify(deny));
+  const t0 = Date.now();
+  assert.equal(says({ deny: [`Read(${"*a".repeat(2_000)})`] }, [`/w/${"a".repeat(250)}/CLAUDE.md`]), false);
+  assert.ok(Date.now() - t0 < 1_000);
+});
+
+test("importsAgentsFile: a real `@AGENTS.md` line only; fences, inline code, comments and anything doubtful don't count", () => {
+  const yes = ["@AGENTS.md", "@./AGENTS.md", "# Ours\n\n@AGENTS.md\n", "  @AGENTS.md  ", "@AGENTS.md\r\n", "```\ncode\n```\n\n@AGENTS.md\n", "<!-- note -->\n@AGENTS.md\n", "<!--\nold\n-->\n@AGENTS.md\n", "# Ours\n@AGENTS.md\n", "@docs/a.md\n@AGENTS.md\n", "Our rules.\n\n@AGENTS.md\nMore.\n", "<details>\n\n@AGENTS.md\n"];
+  for (const t of yes) assert.equal(importsAgentsFile(t), true, JSON.stringify(t));
+  const no = [
+    null,
+    "",
+    "# Ours\n",
+    "See @AGENTS.md for more.\n",
+    "```\n@AGENTS.md\n```\n",
+    "```md\n@AGENTS.md\n```\n",
+    "~~~\n@AGENTS.md\n~~~\n",
+    "````\n```\n@AGENTS.md\n````\n",
+    "```\nnever closed\n\n@AGENTS.md\n",
+    "`@AGENTS.md`\n",
+    "<!-- @AGENTS.md -->\n",
+    "<!--\n@AGENTS.md\n-->\n",
+    "text <!-- start\n@AGENTS.md\nend -->\n",
+    "<!-- never closed\n\n@AGENTS.md\n",
+    "    @AGENTS.md\n",
+    "\t@AGENTS.md\n",
+    "@docs/AGENTS.md\n",
+    "@AGENTS.md.bak\n",
+    "@agents.md\n",
+    // What began on the lines above may hold it: a code span, an HTML block, a paragraph.
+    "`one\n@AGENTS.md\ntwo`\n",
+    "<details>\n@AGENTS.md\n</details>\n",
+    "<details>\n# Ours\n@AGENTS.md\n",
+    "<!-- note --> `one\n@AGENTS.md\ntwo`\n",
+    "@docs/`a\n@AGENTS.md\nb`\n",
+    "<pre>\n\n@AGENTS.md\n</pre>\n",
+  ];
+  for (const t of no) assert.equal(importsAgentsFile(t), false, JSON.stringify(t));
+});
+
+test("exportedAgentFile: a copy in CLAUDE.md, or in AGENTS.md when CLAUDE.md really imports it, and whether it is this core; else null", () => {
+  const hit = (name, same = true) => ({ name, board: "logbook", date: "2026-12-06", same });
+  const find = (files, board = "logbook", core = SERVED_CORE) => exportedAgentFile(files, board, core);
+  const exp = exportedText();
+  assert.deepEqual(find({ "CLAUDE.md": exp, "AGENTS.md": exp }), hit("CLAUDE.md"));
+  assert.deepEqual(find({ "CLAUDE.md": exp, "AGENTS.md": null }), hit("CLAUDE.md"));
+  assert.deepEqual(find({ "CLAUDE.md": "# Ours\n\n@AGENTS.md\n", "AGENTS.md": exp }), hit("AGENTS.md"));
+  // Another core than the one at hand, or none at hand: a copy, but not the same.
+  for (const core of [`${SERVED_CORE}\nMore.\n`, null, ""]) {
+    assert.deepEqual(find({ "CLAUDE.md": exp }, "logbook", core), hit("CLAUDE.md", false));
+    assert.deepEqual(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exp }, "logbook", core), hit("AGENTS.md", false));
+  }
+  // A CLAUDE.md that holds the copy settles it: AGENTS.md is not looked at instead.
+  assert.deepEqual(find({ "CLAUDE.md": `${exp.replace("writes it", "reads it")}\n@AGENTS.md\n`, "AGENTS.md": exp }), hit("CLAUDE.md", false));
+  // An AGENTS.md no CLAUDE.md imports.
+  assert.equal(find({ "CLAUDE.md": "# Our rules\n", "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": null, "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": "```\n@AGENTS.md\n```\n", "AGENTS.md": exp }), null);
+  assert.equal(find({ "CLAUDE.md": "<!--\n@AGENTS.md\n-->\n", "AGENTS.md": exp }), null);
+  // A pointer, reached directly or through the import.
+  assert.equal(find({ "CLAUDE.md": pointerText() }), null);
+  assert.equal(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": pointerText() }), null);
+  // Another board, no board.
+  assert.equal(find({ "CLAUDE.md": exportedText("pantry") }), null);
+  assert.equal(find({ "CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": exportedText("pantry") }), null);
+  assert.equal(find({ "CLAUDE.md": exp }, null), null);
+  assert.equal(exportedAgentFile({}, "logbook", SERVED_CORE), null);
+  assert.equal(exportedAgentFile(), null);
+  assert.ok(isSnapshot(exp));
+  assert.ok(!isSnapshot(null));
+});
+
+test("coreInSession: the core is left out only when every check agrees; one doubt of any kind prints it, and says why", () => {
+  const text = exportedText();
+  const file = (t = text, more = {}) => ({ text: t, size: t.length, link: false, ...more });
+  const at = { project: "/w/repo", cwd: "/w/repo", projectTop: "/w/repo", cwdTop: "/w/repo", main: null, lost: false };
+  const keptBy = (folder) => `/home/sam/.claude/projects/${folder}/5e551011-0000-4000-8000-000000000001.jsonl`;
+  // The hook's input: the shell in the project, and the transcript in the project's own folder, unless a row says otherwise.
+  const facts = ({ input, ...more } = {}) => ({
+    board: "logbook",
+    core: SERVED_CORE,
+    files: { "CLAUDE.md": file(), "AGENTS.md": null },
+    input: input === null ? null : { cwd: "/w/repo", transcript_path: keptBy(projectDirName((more.folders ?? at).project)), ...input },
+    folders: at,
+    settings: [undefined, "{}"],
+    env: {},
+    ...more,
+  });
+  const folders = (more) => ({ folders: { ...at, ...more } });
+  const imported = (claude = {}, agents = {}) => ({ "CLAUDE.md": file("@AGENTS.md\n", claude), "AGENTS.md": file(text, agents) });
+  const copy = (name, same) => ({ name, board: "logbook", date: "2026-12-06", same });
+
+  for (const [what, more, name = "CLAUDE.md"] of [
+    ["one checkout, the current export", {}],
+    ["in a folder below", folders({ cwd: "/w/repo/src" })],
+    ["its transcript, by name", { input: { transcript_path: keptBy("-w-repo") } }],
+    ["a path with dots, spaces and an accent", { ...folders({ project: "/w/.config/my app_1.2/caf\u00e9", cwd: "/w/.config/my app_1.2/caf\u00e9", projectTop: null, cwdTop: null }), input: { transcript_path: keptBy("-w--config-my-app-1-2-caf-") } }],
+    ["a long path", folders({ project: `/w/${"a".repeat(300)}`, cwd: `/w/${"a".repeat(300)}`, projectTop: null, cwdTop: null })],
+    ["a rule against reading other files", { settings: ['{"permissions":{"deny":["Read(./.env)","Read(secrets/**)"]}}'] }],
+    ["in no repo at all", folders({ projectTop: null, cwdTop: null })],
+    ["a CLAUDE.md that is a link", { files: { "CLAUDE.md": file(text, { link: true }) } }],
+    ["an import", { files: imported() }, "AGENTS.md"],
+    ["an import of a link", { files: imported({}, { link: true }) }, "AGENTS.md"],
+    ["a file of just the size that is read", { files: { "CLAUDE.md": file(text, { size: AGENT_FILE_MAX }) } }],
+    ["Windows paths", folders({ project: "C:\\w\\repo", cwd: "C:\\w\\repo\\src", projectTop: "C:\\w\\repo", cwdTop: "C:\\w\\repo" })],
+    ["a transcript's Windows path", { ...folders({ project: "C:\\w\\repo", cwd: "C:\\w\\repo", projectTop: null, cwdTop: null }), input: { transcript_path: "C:\\Users\\sam\\.claude\\projects\\C--w-repo\\5e55.jsonl" } }],
+  ])
+    assert.deepEqual(coreInSession(facts(more)), { sure: true, because: "the same text", copy: copy(name, true) }, what);
+
+  for (const [what, more, because] of [
+    ["no copy", { files: { "CLAUDE.md": file("# Ours\n") } }, /no copy/],
+    ["no files", { files: {} }, /no copy/],
+    ["a run by hand", { input: null }, /not a session's start/],
+    ["no folder", folders({ cwd: null }), /folder isn't known/],
+    ["another checkout, inside this one", folders({ cwd: "/w/repo/.claude/worktrees/a", cwdTop: "/w/repo/.claude/worktrees/a" }), /another checkout/],
+    ["another checkout, beside this one", folders({ cwd: "/w/other", cwdTop: "/w/other" }), /another checkout/],
+    ["the same checkout, another folder", folders({ project: "/w/repo/app", cwd: "/w/repo/api" }), /another checkout, or out of/],
+    ["a folder whose name begins the same", folders({ projectTop: null, cwdTop: null, cwd: "/w/repo-two" }), /another checkout, or out of/],
+    ["above the project", folders({ project: "/w/repo/app" }), /another checkout, or out of/],
+    ["a worktree git doesn't know", folders({ cwd: "/w/repo/.claude/worktrees/a" }), /worktree inside/],
+    // The shell is back in the project, by a `cd`, and the session is not.
+    ["in a worktree inside, by its transcript", { input: { transcript_path: keptBy("-w-repo--claude-worktrees-a") } }, /transcript isn't kept/],
+    ["in a checkout beside, by its transcript", { input: { transcript_path: keptBy("-w-other") } }, /transcript isn't kept/],
+    ["in a folder below, by its transcript", { input: { transcript_path: keptBy("-w-repo-src") } }, /transcript isn't kept/],
+    // Two folders of one name: the transcript can't tell them apart, and `cwd` can.
+    ["a folder that shares the project's name", { ...folders({ cwd: "/w-repo", projectTop: null, cwdTop: null }), input: { transcript_path: keptBy("-w-repo") } }, /another checkout, or out of/],
+    ...[undefined, null, 7, "", {}, "5e55.jsonl", "projects/-w-repo/5e55.jsonl", "c/projects/-w-repo/5e55.jsonl", "/c/projects/-w-repo", "/c/projects/-w-repo/", "/c/projects/-w-repo/5e55.txt", "/c/sessions/-w-repo/5e55.jsonl", "/c/projects/-w-repo/sub/5e55.jsonl", "/c/projects/-W-repo/5e55.jsonl"].map((path) => [
+      `a transcript path that says nothing: ${JSON.stringify(path)}`,
+      { input: { transcript_path: path } },
+      /transcript isn't kept/,
+    ]),
+    ["a transcripts' folder named by hand", { env: { CLAUDE_CODE_PROJECT_DIR_NAME: "-w-repo" } }, /environment names/],
+    ["a link, from below", { files: { "CLAUDE.md": file(text, { link: true }) }, ...folders({ cwd: "/w/repo/src" }) }, /linked or imported/],
+    ["an import, from below", { files: imported(), ...folders({ cwd: "/w/repo/src" }) }, /linked or imported/],
+    ["an import in a linked file", { files: imported({ link: true }) }, /import is in a linked file/],
+    ["a scratchpad", folders({ project: "/tmp/s/Scratchpad/repo", cwd: "/tmp/s/Scratchpad/repo" }), /isn't loaded/],
+    [".artifact-work", folders({ project: "/w/.artifact-work", cwd: "/w/.artifact-work" }), /isn't loaded/],
+    ["a scratchpad under another real name", { input: { cwd: "/w/scratchpad/repo" } }, /isn't loaded/],
+    ["turned off in the environment", { env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }, /turned off/],
+    ["a lost main checkout", folders({ lost: true }), /local settings/],
+    ["a setting", { settings: ["{}", '{"claudeMdExcludes":["x"]}'] }, /a setting/],
+    ["a rule against reading CLAUDE.md", { settings: ['{"permissions":{"deny":["Read(./CLAUDE.md)"]}}'] }, /a setting/],
+    ["a rule against reading what it imports", { files: imported(), settings: ['{"permissions":{"deny":["Read(./AGENTS.md)"]}}'] }, /a setting/],
+    ["a rule against reading what it links to", { files: { "CLAUDE.md": file(text, { link: true, path: "/w/rules/ours.md" }) }, settings: ['{"permissions":{"deny":["Read(//w/rules/**)"]}}'] }, /a setting/],
+    ["over the size", { files: { "CLAUDE.md": file(text, { size: AGENT_FILE_MAX + 1 }) } }, /over the size/],
+    ["an import in a file over the size", { files: imported({ size: AGENT_FILE_MAX + 1 }) }, /over the size/],
+    ["an import of a file over the size", { files: imported({}, { size: AGENT_FILE_MAX + 1 }) }, /over the size/],
+    ["a size that isn't known", { files: { "CLAUDE.md": { text, link: false } } }, /over the size/],
+  ]) {
+    const { sure, because: why, copy: found } = coreInSession(facts(more));
+    assert.equal(sure, false, what);
+    assert.match(why, because, what);
+    assert.equal(found, null, `${what}: nothing is said of a copy that may not be read`);
+  }
+
+  // Another text, in a file it does read: there is something to say of that.
+  assert.deepEqual(coreInSession(facts({ core: `${SERVED_CORE}\nMore.\n` })), { sure: false, because: "another text", copy: copy("CLAUDE.md", false) });
+  // A comment in the core itself: the same text in the file, and yet not what the session gets.
+  const noted = `${SERVED_CORE}\n<!-- a note -->\n`;
+  const withNote = planExport({ board: "logbook", date: "2026-12-06", core: { markdown: noted, headers: {} }, stages: {} }).files[0].text;
+  assert.equal(holdsCore(withNote, "logbook", noted), true);
+  const { sure, because, copy: none } = coreInSession(facts({ core: noted, files: { "CLAUDE.md": file(withNote) } }));
+  assert.equal(sure, false);
+  assert.match(because, /HTML comment/);
+  assert.equal(none, null);
+  assert.equal(coreInSession().sure, false);
+});
+
+test("besideCopy: one line in place of the same core, one line before another, and nothing else touched", () => {
+  const out = { print: SERVED_CORE, write: "cache", remove: false };
+  const copy = { name: "AGENTS.md", board: "logbook", date: "2026-12-06" };
+  const old = { fetchedAt: "2026-12-08T09:00:00.000Z", failure: { kind: "timeout" } };
+  assert.equal(besideCopy(out, undefined), out);
+  assert.equal(besideCopy(out, { sure: false, because: "a doubt", copy: null }), out);
+  for (const o of [null, old]) {
+    const same = besideCopy(out, { sure: true, copy }, o);
+    assert.deepEqual({ ...same, print: "" }, { ...out, print: "" });
+    assert.match(same.print, /^> \*\*Harness core not loaded twice\.\*\* This repo's AGENTS\.md, exported on 2026-12-06, holds the `logbook` board's core exactly as [^\n]+\n$/);
+    const other = besideCopy(out, { sure: false, copy }, o).print;
+    assert.match(other, /^> \*\*Exported copy differs\.\*\* [^\n]*AGENTS\.md, exported on 2026-12-06, [^\n]+\n\n# Harness core: Logbook\n/);
+    assert.ok(other.endsWith(`\n\n${SERVED_CORE}`) && other.length - SERVED_CORE.length < 200, "a short line, then the core whole");
+    assert.equal(/cached/.test(same.print) && /cached/.test(other), Boolean(o), "says so when the core is a cached one");
+  }
+  assert.match(besideCopy(out, { sure: true, copy }, old).print, /cached copy from 2026-12-08 09:00 UTC has it \(stale: /);
+  // Nothing to print (an empty harness) stays nothing.
+  const none = { print: "", write: null, remove: true };
+  assert.equal(besideCopy(none, { sure: true, copy }), none);
 });

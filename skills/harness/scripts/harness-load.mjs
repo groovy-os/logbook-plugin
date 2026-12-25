@@ -5,6 +5,15 @@
 //   node harness-load.mjs <stage key>     one stage: plan, build, design, review,
 //                                         or a custom stage's key
 //
+// A repo may hold a copy of the core, written by `/logbook:harness export`. The
+// core is fetched and its gates are read all the same; only its text is left
+// out, for one line, and only at a session's start where everything it can check
+// says the session reads that very text (the core that was fetched, or the cached
+// one when Logbook can't be reached) in the project's CLAUDE.md, or in an AGENTS.md
+// it really imports. A copy that differs gets one line too, before the core. Any
+// doubt it can see prints the core as if there were no copy: twice is the safe
+// side (coreInSession in harness-rules.mjs).
+//
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
 // cached copy; or nothing when there is no harness to load (the board's
@@ -46,6 +55,16 @@
 //   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands an agent runs:
 //                        it names the session's transcript, whose first record
 //                        says where the session was started
+//   CLAUDE_CODE_DISABLE_CLAUDE_MDS, and settings.json in the person's Claude
+//                        Code config and in .claude/ (settings.local.json too) of
+//                        the project, its checkout and that one's main checkout:
+//                        only whether one may keep the session from reading
+//                        CLAUDE.md, so that a copy of the core there doesn't count
+//   the hook's `cwd` and `transcript_path`
+//                        where the session's shell is, and the folder the session
+//                        itself is in, by the name its transcript is kept under
+//                        (the transcript isn't read). They decide whose CLAUDE.md
+//                        it reads: CLAUDE_PROJECT_DIR stays where it started
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -56,24 +75,28 @@
 // the fetch are harness-io.mjs's, shared with harness-export.mjs); every
 // decision is in harness-rules.mjs.
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   CLI_TIMEOUT_MS,
   TOTAL_BUDGET_MS,
+  besideCopy,
   cachePath,
   cliHarness,
   conditionalHeader,
+  coreInSession,
   decide,
+  exportedAgentFile,
   harnessUrl,
+  isEmptyHarness,
   mismatchNote,
   parseCache,
   parseTarget,
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { askCli, cliFor, fetchFile, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
+import { askCli, checkoutOf, cliFor, fetchFile, mainCheckout, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
 import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
 import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
@@ -87,6 +110,90 @@ function readCache(file) {
     return parseCache(readFileSync(file, "utf8"));
   } catch {
     return null;
+  }
+}
+
+/** How much of an agent file is read: enough for a core at its top, or an `@AGENTS.md` line further down. */
+const HEAD_BYTES = 64 * 1024;
+
+/**
+ * The first HEAD_BYTES of the plain file at `path`, and the size of the whole:
+ * { text, size }, or null. It is opened without blocking, so a FIFO or a folder
+ * by that name can't hold the session up.
+ */
+function readHead(path) {
+  let fd = null;
+  try {
+    if (!statSync(path).isFile()) return null;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0));
+    const buf = Buffer.alloc(HEAD_BYTES);
+    return { text: buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0)), size: fstatSync(fd).size };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/**
+ * One of the project's agent files, as { text, size, link, path }, or null. A link is
+ * followed inside the project only: Claude Code asks before it reads elsewhere.
+ * One that names a place elsewhere isn't looked up at all, since on a network
+ * path that could hold the session up.
+ */
+function agentFile(dir, name) {
+  try {
+    const at = join(dir, name);
+    const root = realpathSync(dir);
+    const inside = (path) => [dir, root].some((folder) => path.startsWith(folder + sep));
+    const link = lstatSync(at).isSymbolicLink();
+    if (link && !inside(resolve(dir, readlinkSync(at)))) return null;
+    const path = realpathSync(at);
+    const head = path.startsWith(root + sep) ? readHead(path) : null;
+    return head && { ...head, link, path };
+  } catch {
+    return null;
+  }
+}
+
+/** Where the session is, for coreInSession: the project's folder and the hook's `cwd`, as real paths, and the checkout each is in. */
+function foldersOf(dir, input) {
+  const real = (path) => {
+    try {
+      return typeof path === "string" && isAbsolute(path) ? realpathSync(path) : null;
+    } catch {
+      return null;
+    }
+  };
+  const [project, cwd] = [real(resolve(dir)), real(input && input.cwd)];
+  const [projectTop, cwdTop] = [project, cwd].map((at) => at && checkoutOf(at));
+  // A `.git` that isn't a folder belongs to a linked checkout, whose local settings are kept in the main one.
+  const main = projectTop && mainCheckout(projectTop);
+  const lost = Boolean(projectTop && !main && !lstatSync(join(projectTop, ".git")).isDirectory());
+  return { project, cwd, projectTop, cwdTop, main, lost };
+}
+
+/**
+ * Does this session read `core` in the project's own files: coreInSession's
+ * answer, or undefined when no file holds a copy, or looking failed, which must
+ * never cost the session its core. Everything the answer rests on is gathered
+ * here. The hook's input is waited for only when there is a copy.
+ */
+async function copyInRepo(dir, board, core, waitForInput) {
+  try {
+    const files = { "CLAUDE.md": agentFile(dir, "CLAUDE.md"), "AGENTS.md": agentFile(dir, "AGENTS.md") };
+    if (!exportedAgentFile({ "CLAUDE.md": files["CLAUDE.md"]?.text, "AGENTS.md": files["AGENTS.md"]?.text }, board, core)) return undefined;
+    const input = waitForInput ? await waitForInput() : null;
+    const folders = foldersOf(dir, input);
+    const own = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+    const places = [dir, folders.projectTop, folders.main].filter(Boolean).flatMap((folder) => ["settings.json", "settings.local.json"].map((name) => join(folder, ".claude", name)));
+    const settings = [...new Set([...places, join(own, "settings.json")])].map((file) => readHead(file)?.text);
+    const found = coreInSession({ board, core, files, input, folders, settings, env: process.env });
+    say(`an exported copy of the core: ${found.sure ? "not printed again" : "printed all the same"} (${found.because})`);
+    return found;
+  } catch (err) {
+    say(`could not look for an exported copy (${(err && err.name) || "error"})`);
+    return undefined;
   }
 }
 
@@ -161,9 +268,16 @@ async function card(waitForInput, board, core, cli) {
   }
 }
 
-/** Print the file `out` decided on, then the card. */
-async function print(out, waitForInput, board, core, cli) {
-  // The core first and at once: the card can fail, or wait, without it.
+/**
+ * Print the file `out` decided on, then the card. For the core, `dir` is where
+ * to look for the repo's own copy of it, and `old` says why the core is the
+ * cached one (besideCopy). The gates and the card come from `core` whatever is printed.
+ */
+async function print(out, { target, dir, waitForInput, board, core, old = null, cli = false }) {
+  if (target.kind === "core" && !isEmptyHarness(core)) {
+    out = besideCopy(out, await copyInRepo(dir, board, core, waitForInput), old);
+  }
+  // The core first: the card can fail, or wait, without it.
   if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
   else say("no harness to print");
   const more = waitForInput ? await card(waitForInput, board, core, cli) : "";
@@ -178,10 +292,11 @@ async function throughCli(target, dir, mcp, waitForInput) {
   const file = cliHarness(await askCli(cli, ["harness", what, "--board", cli.board, "--json"], CLI_TIMEOUT_MS), cli.board);
   if (!file) return false;
   const now = new Date().toISOString();
-  const out = file.stale
-    ? decide({ target, cache: { etag: null, fetched_at: file.fetchedAt, markdown: file.markdown }, response: { failure: { kind: "network" } }, now })
+  const old = file.stale ? { fetchedAt: file.fetchedAt, failure: { kind: "network" } } : null;
+  const out = old
+    ? decide({ target, cache: { etag: null, fetched_at: old.fetchedAt, markdown: file.markdown }, response: { failure: old.failure }, now })
     : decide({ target, cache: null, response: { status: 200, etag: null, body: file.markdown }, now });
-  await print(out, waitForInput, cli.board, file.markdown, true);
+  await print(out, { target, dir, waitForInput, board: cli.board, core: file.markdown, old, cli: true });
   return true;
 }
 
@@ -230,7 +345,9 @@ async function main(argv) {
   const out = decide({ target, cache, response, now: new Date().toISOString() });
   if (out.remove) rmSync(file, { force: true });
   if (out.write) writeCache(file, out.write);
-  await print(out, waitForInput, where.board, coreText(response, cache), false);
+  const current = response.status === 200 || response.status === 304;
+  const old = cache && !current ? { fetchedAt: cache.fetched_at, failure: response.failure || { status: response.status } } : null;
+  await print(out, { target, dir, waitForInput, board: where.board, core: coreText(response, cache), old });
 }
 
 // Whatever happens, stop in time and exit 0.
