@@ -47,6 +47,28 @@ function parseObject(text) {
   }
 }
 
+/** The line that opens the messages Logbook puts in front of a reply: `logbook ───`. */
+const MESSAGES_OPEN = /^`logbook ─+`\s*$/;
+/** The line that closes them, never indented: `───`. Every line of a message is indented, so none can be taken for it. */
+const MESSAGES_CLOSE = /^`─+`\s*$/;
+
+/**
+ * A text block of a Logbook tool's reply, as the object it answers with, or
+ * null. When messages were waiting, Logbook puts them in front of the JSON in
+ * the same block: a line `logbook ───` in a code span, the messages (each line
+ * indented), a line `───` in a code span, a blank line, then the JSON. They
+ * are set aside, unread: other people's words are never taken for the answer.
+ */
+export function replyObject(text) {
+  if (typeof text !== "string") return null;
+  const whole = parseObject(text);
+  if (whole) return whole;
+  const lines = text.split(/\r?\n/);
+  if (!MESSAGES_OPEN.test(lines[0] ?? "")) return null;
+  const close = lines.findIndex((l, i) => i > 0 && MESSAGES_CLOSE.test(l));
+  return close > 0 ? parseObject(lines.slice(close + 1).join("\n")) : null;
+}
+
 /** A hook's input as Claude Code sends it, or null. */
 export function parseHookInput(text) {
   const v = typeof text === "string" ? parseObject(text) : null;
@@ -118,7 +140,7 @@ function shellReplies(out) {
   const whole = parseObject(out.trim());
   const found = whole ? [whole] : lines.filter((l) => l.startsWith("{")).map(parseObject).filter(Boolean);
   const inner = found.filter((r) => Array.isArray(r.content)).flatMap(replyTexts);
-  return { replies: [...found.filter((r) => !Array.isArray(r.content)), ...inner.map(parseObject).filter(Boolean)], board: replyBoard([...lines, ...inner]) };
+  return { replies: [...found.filter((r) => !Array.isArray(r.content)), ...inner.map(replyObject).filter(Boolean)], board: replyBoard([...lines, ...inner]) };
 }
 
 /** The Logbook tools a shell command calls: `logbook call <tool> '<JSON>'` as [{ tool, asked, board }]; `asked` is {} where the JSON isn't written out. */
@@ -163,7 +185,7 @@ function answered(input) {
   const tool = logbookTool(input.tool_name);
   if (!Object.hasOwn(ANSWERS, tool ?? "")) return [];
   const texts = replyTexts(input.tool_response);
-  const reply = texts.map(parseObject).find(Boolean);
+  const reply = texts.map(replyObject).find(Boolean);
   if (!reply || reply.error || !ANSWERS[tool](reply)) return [];
   return [{ tool, asked: input.tool_input, reply, board: slug(input.tool_input.board) ?? replyBoard(texts) }];
 }
@@ -189,7 +211,7 @@ export function claimsIn(input) {
   const tool = logbookTool(input.tool_name);
   if ((tool !== "pull_item" && tool !== "pull_items") || input.tool_input.claim !== true) return joined;
   const texts = replyTexts(input.tool_response);
-  const reply = texts.map(parseObject).find(Boolean);
+  const reply = texts.map(replyObject).find(Boolean);
   if (!reply || reply.error) return [];
   const board = slug(input.tool_input.board) ?? replyBoard(texts);
   return taken(reply).map((i) => claimEvent(i.ref, board));

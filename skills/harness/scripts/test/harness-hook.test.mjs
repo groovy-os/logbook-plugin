@@ -35,7 +35,7 @@ test("hooks/hooks.json: a claim is noticed on Logbook's claim tools and on the l
   const { hooks } = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
   const [tools, shell, ...rest] = hooks.PostToolUse;
   // The groups after these are the delivery and reporting hooks' (below).
-  assert.ok(rest.every((g) => g.hooks.every((h) => / (deliver|reported)$/.test(h.command))));
+  assert.ok(rest.every((g) => g.hooks.every((h) => / (deliver|reported|touched)$/.test(h.command))));
   const re = new RegExp(tools.matcher);
   for (const name of ["mcp__logbook__pull_item", "mcp__logbook__pull_items", "mcp__logbook__report_run", "mcp__logbook__report_harness_usage", "mcp__logbook__propose_harness_change", "mcp__plugin_x_logbook__pull_item", "mcp__claude_ai_Logbook__pull_item"])
     assert.ok(re.test(name), name);
@@ -66,12 +66,13 @@ test("hooks/hooks.json: before a change, only the tools that write a file, git i
   }
 });
 
-test("hooks/hooks.json: delivery between turns at prompts, after tool calls and at stops; reporting before edits and after claims and gh pr", () => {
+test("hooks/hooks.json: delivery between turns at prompts, after tool calls and at stops; reporting before edits, after shell commands, claims and gh pr", () => {
   const { hooks } = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
   const runs = (word) =>
     Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap((g) => g.hooks.filter((h) => h.command.endsWith(`/session-hook.mjs" ${word}`)).map((h) => [event, g.matcher ?? null, h.if ?? null])));
   assert.deepEqual(runs("deliver"), [["UserPromptSubmit", null, null], ["PostToolUse", "*", null], ["Stop", null, null]]);
-  assert.deepEqual(runs("touched"), [["PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", null]]);
+  // After a shell command too: the log's worktree is looked in by the flush, never by the hook.
+  assert.deepEqual(runs("touched"), [["PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", null], ["PostToolUse", "Bash", null]]);
   assert.deepEqual(runs("reported"), [
     ["PostToolUse", "^mcp__.*[Ll]ogbook.*__(pull_item|pull_items|report_run)$", null],
     ["PostToolUse", "Bash", "Bash(logbook *)"],

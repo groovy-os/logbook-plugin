@@ -1,14 +1,21 @@
 // The hooks for agents in flight, run by session-hook.mjs:
 //
 //   deliver   UserPromptSubmit, PostToolUse, Stop: put the session's waiting
-//             warnings and notes in front of the agent (deliver-rules.mjs)
+//             warnings and notes in front of the agent (deliver-rules.mjs);
+//             once that output is written, start `confirm`
+//   confirm   in a process of its own, that nobody waits for: tell Logbook
+//             which of the messages were put in front of the agent
 //   touched   PreToolUse on Edit, Write, MultiEdit, NotebookEdit: remember the
-//             path inside its repository (report-rules.mjs)
+//             path inside its repository (report-rules.mjs); PostToolUse on
+//             Bash: start `flush` when a worktree reported for a log is due a
+//             look (git runs there, never here)
 //   reported  PostToolUse on Logbook claims and reports and on `gh pr`, and
 //             Stop: remember claims, pull requests, base branches and
 //             milestones, and start `flush` when something is due
-//   flush     in a process of its own, that nobody waits for: send touches and
-//             base branches with report_run, and post milestones as statuses
+//   flush     in a process of its own, that nobody waits for: find the files
+//             changed in the worktrees reported for the session's logs, send
+//             touches and base branches with report_run, and post milestones
+//             as statuses
 //
 // Like the other hooks they exit 0 and say nothing when anything goes wrong,
 // and send nothing where no Logbook key is found (flight-io.mjs).
@@ -18,8 +25,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, fetchDue, hookOutput, isSlug, messagesIn, readDelivery, retryAfter, shownEvents, toHold } from "./deliver-rules.mjs";
-import { SEND_EVERY_MS, basesToAsk, capsDue, capsIn, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, statusText, touchesIn, withTouches } from "./report-rules.mjs";
+import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, confirmList, fetchDue, hookOutputWith, isSlug, pendingIn, readDelivery, retryAfter, shownEvents, toConfirm, toHold } from "./deliver-rules.mjs";
+import { BASELINE_MAX, SEND_EVERY_MS, basesToAsk, capsDue, capsIn, changedSince, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, scansDue, statusText, touchesIn, withTouches } from "./report-rules.mjs";
 import { mainCheckout } from "../../harness/scripts/harness-io.mjs";
 import { claimsIn, sessionId } from "./session-rules.mjs";
 import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
@@ -64,9 +71,13 @@ function knownBoards(session, state) {
 // ---------------------------------------------------------------------------
 // deliver
 
-/** The messages waiting on the session's boards: { messages, more, failure }. */
+/**
+ * The messages waiting on the session's boards: { messages, more, failure,
+ * confirming, again }. `confirming`: the boards whose answer holds them until
+ * confirmed; `again`: [{ board, id }] offered again there that were shown.
+ */
 async function fetchPending(input, session, shown) {
-  const none = { messages: [], more: false, failure: null };
+  const none = { messages: [], more: false, failure: null, confirming: new Set(), again: [] };
   const { boardOf, boardOfUrl, pending, serverFor } = await import("./flight-io.mjs");
   const dir = dirOf(input);
   const server = serverFor(dir);
@@ -83,41 +94,89 @@ async function fetchPending(input, session, shown) {
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const answers = await Promise.all(boards.slice(0, BOARDS_MAX).map(async (board) => ({ board, r: await pending(server, board, session, signal) })));
   const messages = [];
+  const confirming = new Set();
+  const again = [];
   let more = false;
   for (const { board, r } of answers) {
     if (r.failure) continue;
-    const got = messagesIn(r.body, board, shown);
-    messages.push(...got);
-    if (got.length >= READ_MAX) more = true;
+    const got = pendingIn(r.body, board, shown);
+    messages.push(...got.messages);
+    if (got.messages.length >= READ_MAX) more = true;
+    if (got.confirm) confirming.add(board);
+    again.push(...got.again.map((id) => ({ board, id })));
   }
   const failed = answers.filter((a) => a.r.failure);
-  return { messages, more, failure: failed.length === answers.length && failed.length ? failed[0].r.failure : null };
+  return { messages, more, failure: failed.length === answers.length && failed.length ? failed[0].r.failure : null, confirming, again };
 }
 
-/** What to print for this event: "" almost always. */
+/**
+ * What to print for this event, and what to do once it is written:
+ * { out, written }. `out` is "" almost always. The caller writes `out` and,
+ * only when that write has returned without error, calls `written()`; a hook
+ * that never gets there (killed, timed out, its output refused) has shown
+ * nothing and confirms nothing, so Logbook offers the messages again.
+ */
 export async function deliver(input, session) {
+  const nothing = { out: "", written: () => {} };
   // A subagent's hooks carry its parent's id: what it fetched would be the parent's.
-  if (typeof input.agent_id === "string") return "";
+  if (typeof input.agent_id === "string") return nothing;
   const event = input.hook_event_name;
   const acks = ackedIn(input);
   if (acks.length) remember(session, acks);
   const now = Date.now();
   const state = loadSession(session, undefined, readDelivery);
-  let fresh = [];
-  let more = false;
+  let got = { messages: [], more: false, confirming: new Set(), again: [] };
   if (fetchDue({ event, timers: loadTimers(session), now })) {
     // Marked before it is asked: a Logbook that can't be reached isn't asked at every tool call.
     saveTimers(session, { fetchedAt: now });
-    const got = await fetchPending(input, session, state);
+    got = await fetchPending(input, session, state);
     if (got.failure) saveTimers(session, { retryAt: retryAfter(got.failure, now) });
-    fresh = got.messages;
-    more = got.more;
-    if (fresh.length) remember(session, shownEvents(fresh));
+    // A Logbook that doesn't hold them counted them delivered when it answered: remembered now, as before.
+    const unheld = got.messages.filter((m) => !got.confirming.has(m.board));
+    if (unheld.length) remember(session, shownEvents(unheld));
   }
+  const fresh = got.messages;
   let hold = toHold({ input, state, fresh });
   // Remembered first, and only then held: it can be missed, never held twice.
   if (hold.length && !remember(session, hold.map((id) => ({ kind: "held", id })))) hold = [];
-  return hookOutput({ event, messages: fresh, more, hold });
+  const { out, ids } = hookOutputWith({ event, messages: fresh, more: got.more, hold });
+  const groups = toConfirm({ messages: fresh, ids, again: got.again, confirming: got.confirming });
+  if (!groups.length) return { out, written: () => {} };
+  return {
+    out,
+    written: () => {
+      // Shown only now that it was written: a message never written is shown when it is offered again.
+      const held = fresh.filter((m) => got.confirming.has(m.board) && ids.includes(m.id));
+      if (held.length) remember(session, shownEvents(held));
+      startConfirm(session, input, groups);
+    },
+  };
+}
+
+/** Start `confirm` for `groups` ([{ board, ids }]), in a process nobody waits for. */
+function startConfirm(session, input, groups) {
+  const env = { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_CONFIRM: JSON.stringify(groups), CLAUDE_PROJECT_DIR: dirOf(input) };
+  try {
+    // For tests only: the confirm runs before the hook returns, so nothing is left writing.
+    if (process.env.LOGBOOK_FLUSH_WAIT === "1") return void spawnSync(process.execPath, [HOOK, "confirm"], { stdio: "ignore", env, timeout: 20_000 });
+    spawn(process.execPath, [HOOK, "confirm"], { detached: true, stdio: "ignore", env }).unref();
+  } catch {}
+}
+
+/**
+ * Tell Logbook which messages were put in front of the agent: one request a
+ * board, tried once. Silent whatever it answers; a message whose confirm did
+ * not land is offered again later and confirmed then, never shown twice.
+ */
+export async function confirmShown() {
+  const session = sessionId({ env: process.env });
+  const groups = confirmList(process.env.LOGBOOK_CONFIRM);
+  if (!session || !groups.length) return;
+  const { confirm, serverFor } = await import("./flight-io.mjs");
+  const server = serverFor(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  if (!server) return;
+  const signal = AbortSignal.timeout(FLUSH_TIMEOUT_MS);
+  await Promise.all(groups.map((g) => confirm(server, g.board, session, g.ids, signal).catch(() => false)));
 }
 
 // ---------------------------------------------------------------------------
@@ -150,22 +209,42 @@ function startFlush(session, input, { urgent = false, stop = false } = {}) {
   spawn(process.execPath, [HOOK, "flush"], { detached: true, stdio: "ignore", env }).unref();
 }
 
+/** The top folders of the worktrees reported for the logs `agent` works on now. */
+function reportedTrees(reports, agent) {
+  const out = [];
+  for (const key of reports.current.get(agent) ?? []) {
+    const wt = reports.worktrees.get(key);
+    const top = wt && repoOf(join(wt.path, "x"), { cwd: wt.path });
+    if (top) out.push(realPath(top));
+  }
+  return out;
+}
+
 /** A repository as git keeps it: a linked worktree is its main checkout's. */
 const repoId = (root) => realPath(mainCheckout(root) ?? root);
 
 export function touched(input, session) {
+  // After a shell command: a look in the log's worktree, by the flush, at most once a minute.
+  if (input.hook_event_name === "PostToolUse") {
+    if (input.tool_name !== "Bash") return;
+    const reports = loadSession(session, undefined, readReports);
+    if (reports.worktrees.size && flushLogs(loadSession(session), reports).some((l) => reports.worktrees.has(`${l.board ?? ""}/${l.ref}`))) startFlush(session, input);
+    return;
+  }
   const file = editedPath(input);
   if (!file) return;
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
   const abs = realPath(resolve(cwd, file));
   const root = repoOf(abs, { cwd });
-  // Only the project's own repository: a file in another one is no part of this work.
-  const project = repoOf(join(dirOf(input), "x"), { cwd });
-  if (!root || !project || repoId(root) !== repoId(project)) return;
-  const path = keptPath(relative(realPath(root), abs));
-  if (!path) return;
+  if (!root) return;
   const agent = agentOf(input);
   const reports = loadSession(session, undefined, readReports);
+  // Only the project's own repository, or the worktree reported for the agent's log: a file in any other is no part of this work.
+  const project = repoOf(join(dirOf(input), "x"), { cwd });
+  const own = project && repoId(root) === repoId(project);
+  if (!own && !reportedTrees(reports, agent).some((wt) => wt === realPath(root))) return;
+  const path = keptPath(relative(realPath(root), abs));
+  if (!path) return;
   // Once a path for each claim of the agent's: a path changed again for another log is that log's too.
   const now = reports.current.get(agent) ?? null;
   if (!reports.touches.some((t) => t.path === path && t.agent === agent && t.logs === now)) remember(session, [{ kind: "touch", path, ...(agent ? { agent } : {}) }]);
@@ -190,7 +269,8 @@ export function reported(input, session) {
   });
   for (const e of fresh) if (e.kind === "merge-check") e.id = randomUUID();
   if (!fresh.length || !remember(session, fresh)) return;
-  startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen" || e.kind === "merge-check") });
+  // A worktree just reported is looked in at once, so what was changed there before is told apart from what comes after.
+  startFlush(session, input, { urgent: fresh.some((e) => e.kind === "milestone" || e.kind === "pr-seen" || e.kind === "merge-check" || e.kind === "worktree") });
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +302,34 @@ export async function flush() {
     const patch = { capsAt: now, capsFailed: !caps, capsTouches: caps?.touches === true, capsStatuses: caps?.statuses === true };
     saveTimers(session, patch);
     timers = { ...timers, ...patch };
+  }
+
+  // The worktrees reported for the logs: what was changed there when first
+  // looked in, then what has changed since, as each log's touches.
+  const scans = scansDue({ logs, state: reports, timers, now, stop });
+  if (scans.length) {
+    const { gitChanges, gitTree } = await import("./flight-io.mjs");
+    if (scans.some((d) => d.baseline)) saveTimers(session, { scannedAt: now });
+    for (const d of scans.slice(0, 4)) {
+      const tree = await gitTree(d.path, FLUSH_TIMEOUT_MS);
+      // A repository's main checkout is where other people's uncommitted work lives: never looked in.
+      if (!tree || !tree.linked) continue;
+      const log = { ref: d.ref, ...(d.board ? { board: d.board } : {}) };
+      const tag = d.agent ? { agent: d.agent } : {};
+      if (!d.baseline) {
+        const snap = await gitChanges(tree.top, undefined, FLUSH_TIMEOUT_MS);
+        if (!snap) continue;
+        remember(session, [{ kind: "baseline", ...log, wt: d.path, head: tree.head, dirty: snap.dirty.slice(0, BASELINE_MAX), ...(snap.dirty.length > BASELINE_MAX ? { over: true } : {}), ...tag }]);
+        continue;
+      }
+      const got = await gitChanges(tree.top, d.baseline.head, FLUSH_TIMEOUT_MS);
+      if (!got) continue;
+      const key = `${d.board ?? ""}/${d.ref}`;
+      const known = new Set(reports.touches.filter((t) => t.logs?.has(key)).map((t) => t.path));
+      const fresh = changedSince(d.baseline, got).filter((p) => !known.has(p));
+      if (fresh.length) remember(session, fresh.map((path) => ({ kind: "touch", path, ...log, ...tag })));
+    }
+    reports = loadSession(session, undefined, readReports);
   }
 
   // Every call below is quiet (report-rules.mjs, QUIET): it hands the person

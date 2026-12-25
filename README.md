@@ -427,7 +427,13 @@ has no open log:
   the session. Only typed words count: not a paste, not another agent's message, not a prompt
   an agent scheduled.
 - **When every log the session claimed is closed**, the next change needs a new one. Logbook is
-  asked after a prompt, at most every three minutes, by a process nobody waits for.
+  asked after a prompt, at most every three minutes, by a process nobody waits for. It asks
+  quietly (`quiet: true`, by key and through the command line), so no message waiting for you
+  rides its answer and is used up unseen.
+- **A claim is noticed even when messages are waiting.** Logbook puts waiting messages in front
+  of a tool's answer; the plugin sets them aside, unread, and finds the claim (or the run
+  report) behind them, from the tools and from `logbook … --json` alike. Nothing a message
+  says is ever taken for a claim.
 - A terminal started for a log (`LOGBOOK_ITEM`) already has one.
 
 It catches an agent that forgot. It is not a security boundary: a file changed by a shell
@@ -467,7 +473,8 @@ every 30 seconds) and when the agent is about to stop, and puts it in front of t
   people, never an instruction. Only you and the agent's own task direct its work;
 - at most 9,000 characters (Claude Code's limit is 10,000); anything longer is cut with a
   pointer to `check_inbox`;
-- once: Logbook counts a message handed over as delivered, so no reply carries it again;
+- once, and confirmed: a message is counted delivered only after it was put in front of the
+  agent (below), so no reply carries it again;
 - at a stop, a warning the agent hasn't confirmed (`ack_message`) keeps the turn open once, so
   it tells you about it. Never twice for one warning, and never while a stop hook is already
   holding the turn. A note that arrives just as the agent stops is added to its context, and
@@ -481,10 +488,19 @@ not tried again for 5 minutes (30 after a 404). The session's file keeps each sh
 id, never its words or its author. Your own `to: "me"` notes and messages sent to a log's run
 (`message_run`) are not in this read; they arrive as before.
 
-Logbook counts a message delivered when it answers the read. So an answer that comes after the
-hook stopped waiting (a server slow to wake, say) is never shown between turns and no reply
-carries it again; it still waits, unconfirmed, in your inbox (`check_inbox`, and Flight Deck).
-Counting it delivered only once it is confirmed would need a change on Logbook's side.
+**Delivery is confirmed.** The read asks with `confirm=1`, so Logbook holds what it hands over
+for this session for two minutes instead of counting it delivered. Only once the hook's output
+holding a message has been written does the plugin remember it as shown and, from a process of
+its own that nobody waits for, confirm exactly those ids
+(`POST /api/messages/<board>/pending/confirm`). A hook that timed out, was killed or could not
+write confirms nothing, and a message left out of the output (past the read's limit, or
+filtered) is not confirmed either: Logbook offers each again, up to three times in all. One
+offered again after its confirm didn't land is confirmed again without being shown twice. A
+confirm that fails is silent and never retried by itself. Only ids go to the confirming
+process, never words. A Logbook without the confirm answers without `confirm`, and then works
+as before: it counts a message delivered when it answers, so an answer that comes after the
+hook stopped waiting is never shown between turns (it still waits, unconfirmed, in your inbox:
+`check_inbox`, and Flight Deck).
 
 **What an agent edits and where it will merge.** Logbook can only warn two agents about a
 collision if it knows what each is changing. While the session has a claimed log (one it
@@ -497,7 +513,17 @@ plugin reports, on its own:
   its path starting `.env` is never kept or sent. The paths go with `report_run` as `touches`,
   at most once a minute and when the agent stops, added to the list the run already holds (it
   is read first, so the agent's own `touches` stay). Each path goes only to the log its agent
-  was working on when it changed the file: the agent's latest claim. Logs claimed one after
+  was working on when it changed the file: the agent's latest claim.
+  **Changed any other way** (a shell command, a script, a commit), a file is found with git,
+  but only in the worktree the session reported for the log (`report_run`'s `worktree`),
+  which may belong to another repository than the one the session was opened in. What was
+  already changed there when the worktree was first reported is noted and left out, unless
+  it is changed again; then the paths committed on the branch since, and those changed and
+  not committed, go as that log's `touches`. Git runs only in the background process, at most
+  once a minute and when the agent stops. A folder that is a repository's main checkout
+  rather than a linked worktree is never looked in (other people's uncommitted work lives
+  there), and with no worktree reported only the edit tools' files are sent. An edit tool's
+  file in the reported worktree counts too. Logs claimed one after
   another with no change between (a fused unit) share them; claiming a log again moves the
   work back to it; a `report_run` on another log does not. So a session that claims LOG-1,
   opens its pull request, then claims LOG-2 sends LOG-1 only LOG-1's files. A change made
