@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AFTER_TOOL_EVERY_MS, GONE_RETRY_AFTER_MS, OUTPUT_MAX, RETRY_AFTER_MS, ackedIn, fetchDue, holdReason, hookOutput, messagesIn, plainText, readDelivery, render, retryAfter, shownEvents, toHold } from "../deliver-rules.mjs";
+import { CONFIRM_MAX, confirmList, hookOutputWith, pendingIn, toConfirm, AFTER_TOOL_EVERY_MS, GONE_RETRY_AFTER_MS, OUTPUT_MAX, RETRY_AFTER_MS, ackedIn, fetchDue, holdReason, hookOutput, messagesIn, plainText, readDelivery, render, retryAfter, shownEvents, toHold } from "../deliver-rules.mjs";
 
 const ID1 = "8f2c41a0-1111-4222-8333-444444444444";
 const ID2 = "1d07b9c3-1111-4222-8333-444444444444";
@@ -115,4 +115,43 @@ test("an ack is noticed from Logbook's ack_message, and from nothing else", () =
   assert.deepEqual(ackedIn(post("mcp__plugin_logbook_logbook__ack_message", { id: " 8f2c " })), [{ kind: "acked", id: "8f2c" }]);
   for (const input of [post("mcp__logbook__ack_message", { id: "8f" }), post("mcp__logbook__send_message", { id: "8f2c41a0" }), post("mcp__other__ack_message", { id: "8f2c41a0" }), post("Bash", { command: "ack" }), { hook_event_name: "PreToolUse", tool_name: "mcp__logbook__ack_message", tool_input: { id: "8f2c41a0" } }])
     assert.deepEqual(ackedIn(input), []);
+});
+
+// ---------------------------------------------------------------------------
+// Confirmed delivery (LOG-755)
+
+test("the read's answer says whether it holds the messages, and which shown ones it offered again", () => {
+  const shown = readDelivery(lines({ kind: "shown", id: ID1 }));
+  const held = JSON.stringify({ board: "acme", messages: [msg(ID1), msg(ID2)], confirm: true, lease_seconds: 120 });
+  assert.deepEqual(pendingIn(held, "acme", shown).again, [ID1]);
+  assert.deepEqual(pendingIn(held, "acme", shown).messages.map((m) => m.id), [ID2]);
+  assert.equal(pendingIn(held, "acme", shown).confirm, true);
+  // An older Logbook: no `confirm`, nothing offered again to confirm.
+  const old = pendingIn(body(msg(ID1), msg(ID2)), "acme", shown);
+  assert.deepEqual([old.confirm, old.again, old.messages.map((m) => m.id)], [false, [], [ID2]]);
+  assert.deepEqual(pendingIn("not json", "acme"), { messages: [], confirm: false, again: [] });
+});
+
+test("only what the output holds whole is confirmed, for the boards that hold their messages", () => {
+  const ms = messagesIn(body(msg(ID1), msg(ID2), msg(ID3)), "acme");
+  const { out, ids } = hookOutputWith({ event: "UserPromptSubmit", messages: ms });
+  assert.ok(out && ids.length === 3);
+  assert.deepEqual(toConfirm({ messages: ms, ids, confirming: new Set(["acme"]) }), [{ board: "acme", ids: [ID1, ID2, ID3] }]);
+  assert.deepEqual(toConfirm({ messages: ms, ids, confirming: new Set() }), [], "an older Logbook");
+  // One the output cut is not confirmed.
+  const big = messagesIn(body(msg(ID1, { text: "x".repeat(1_990) }), msg(ID2, { text: "y".repeat(1_990) }), msg(ID3, { text: "z".repeat(1_990) })), "acme");
+  const stopped = hookOutputWith({ event: "Stop", messages: big, hold: [ID1] });
+  assert.ok(stopped.ids.length >= 1 && stopped.ids.every((id) => stopped.out.includes(`\`${id.slice(0, 8)}\``)));
+  // Nothing printed for an event that prints nothing: nothing to confirm.
+  assert.deepEqual(hookOutputWith({ event: "SessionStart", messages: ms }), { out: "", ids: [] });
+  // Offered again, shown before: confirmed without being in the output.
+  assert.deepEqual(toConfirm({ again: [{ board: "acme", id: ID1 }, { board: "other", id: ID2 }], confirming: new Set(["acme"]) }), [{ board: "acme", ids: [ID1] }]);
+});
+
+test("what the confirming process is handed is cleaned, and at most twenty ids a request", () => {
+  const many = Array.from({ length: 25 }, (_, i) => `${String(i).padStart(8, "0")}-1111-4222-8333-444444444444`);
+  const groups = toConfirm({ again: many.map((id) => ({ board: "acme", id })), confirming: new Set(["acme"]) });
+  assert.deepEqual(groups.map((g) => g.ids.length), [CONFIRM_MAX, 5]);
+  assert.deepEqual(confirmList(JSON.stringify([{ board: "acme", ids: [ID1, "x", ID1, 5] }, { board: "Bad Board", ids: [ID2] }, { board: "b", ids: [] }])), [{ board: "acme", ids: [ID1] }]);
+  for (const text of [undefined, "", "{}", "nope", "[1]"]) assert.deepEqual(confirmList(text), []);
 });

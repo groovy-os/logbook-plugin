@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEND_EVERY_MS, TOUCHES_MAX, MILESTONE_FRESH_MS, TRIES_MAX, TRY_LEASE_MS, basesToAsk, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
+import { SEND_EVERY_MS, TOUCHES_MAX, MILESTONE_FRESH_MS, TRIES_MAX, TRY_LEASE_MS, baselineKey, basesToAsk, changedSince, scanKey, scansDue, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
 
 const AT = Date.parse("2026-12-23T10:00:00Z");
 const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, at: "2026-12-23T10:00:00Z", ...e })}\n`).join("");
@@ -215,6 +215,18 @@ test("milestones: each once, only for the session's open logs, in one line peopl
   assert.deepEqual(basesToAsk(readReports(lines({ kind: "pr-seen", url: PR7, ref: "LOG-12" }, { kind: "pr-seen", url: PR8, ref: "LOG-12" }, { kind: "try", key: `base|${PR8}`, by: "f" })), AT).map((p) => p.url), [PR7]);
 });
 
+test("a log past the most paths a report takes still sends its newest", () => {
+  const took = { kind: "took", ref: "LOG-12", board: "acme", claim: true };
+  const touches = Array.from({ length: TOUCHES_MAX + 1 }, (_, i) => ({ kind: "touch", path: `src/f${i}.ts`, ref: "LOG-12", board: "acme" }));
+  const state = readReports(lines(took, ...touches, { kind: "sent", ref: "LOG-12", board: "acme", n: TOUCHES_MAX }));
+  const [due] = reportsDue({ logs: LOGS, state, now: AT, stop: true });
+  assert.equal(due.touches.length, TOUCHES_MAX);
+  assert.equal(due.touches.at(-1), `src/f${TOUCHES_MAX}.ts`);
+  assert.equal(due.n, TOUCHES_MAX + 1);
+  const after = readReports(lines(took, ...touches, { kind: "sent", ref: "LOG-12", board: "acme", n: TOUCHES_MAX + 1 }));
+  assert.deepEqual(reportsDue({ logs: LOGS, state: after, now: AT, stop: true }), [], "sent once");
+});
+
 test("sent only to a Logbook whose tools take it, quiet calls included", () => {
   const Q = { type: "boolean" };
   const tools = (reportProps, kinds, sendQuiet = Q) => ({ tools: [{ name: "report_run", inputSchema: { properties: reportProps } }, { name: "send_message", inputSchema: { properties: { kind: kinds ? { enum: kinds } : undefined, ...(sendQuiet ? { quiet: sendQuiet } : {}) } } }] });
@@ -304,4 +316,81 @@ test("a status for something long past is not posted; a log refused TRIES_MAX ti
   const tools = (quiet) => ({ tools: [{ name: "report_run", inputSchema: { properties: { base_branch: {}, quiet } } }, { name: "send_message", inputSchema: { properties: { kind: { enum: ["status"] }, quiet } } }] });
   assert.deepEqual(capsIn(tools({})), { touches: false, statuses: false });
   assert.deepEqual(capsIn(tools({ type: "boolean" })), { touches: true, statuses: true });
+});
+
+// ---------------------------------------------------------------------------
+// The worktree reported for a log (LOG-607)
+
+const WT = "/w/trees/log-12";
+const HEAD = "a".repeat(40);
+
+test("a worktree, its baseline and the touches found there are read back, each with its log", () => {
+  const state = readReports(
+    lines(
+      { kind: "took", ref: "LOG-12", board: "acme", claim: true },
+      { kind: "worktree", ref: "LOG-12", board: "acme", path: WT },
+      { kind: "worktree", ref: "LOG-13", board: "acme", path: "relative/no" },
+      { kind: "baseline", ref: "LOG-12", board: "acme", wt: WT, head: HEAD, dirty: [["b.txt", "1:1"], ["../x", "1:1"], [".env", "1:1"]] },
+      { kind: "baseline", ref: "LOG-12", board: "acme", wt: WT, head: null, dirty: [] },
+      { kind: "touch", path: "src/a.ts", ref: "LOG-12", board: "acme" },
+      { kind: "touch", path: "src/a.ts", ref: "LOG-12", board: "acme" },
+      { kind: "took", ref: "LOG-14", board: "acme", claim: true },
+      { kind: "touch", path: "src/b.ts", ref: "LOG-12", board: "acme" },
+    ),
+  );
+  assert.deepEqual([...state.worktrees], [["acme/LOG-12", { path: WT, agent: "" }]]);
+  const base = state.baselines.get(baselineKey("acme", "LOG-12", WT));
+  assert.deepEqual([base.head, [...base.dirty], base.over], [HEAD, [["b.txt", "1:1"]], false], "the first baseline stands");
+  // A touch found with git is its log's, whatever was claimed since.
+  assert.deepEqual(state.touches.map((t) => [t.path, [...t.logs]]), [["src/a.ts", ["acme/LOG-12"]], ["src/b.ts", ["acme/LOG-12"]]]);
+  assert.deepEqual(reportsDue({ logs: LOGS, state, now: AT })[0].touches, ["src/a.ts", "src/b.ts"]);
+});
+
+test("a worktree is looked in at once the first time, then once a minute or at a stop, and only once Logbook takes touches", () => {
+  const reported = lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "worktree", ref: "LOG-12", board: "acme", path: WT });
+  const fresh = readReports(reported);
+  assert.deepEqual(scansDue({ logs: LOGS, state: fresh, timers: {}, now: AT }), [{ ref: "LOG-12", board: "acme", path: WT, agent: "", baseline: null }]);
+  assert.equal(flushDue({ logs: LOGS, state: fresh, timers: { capsAt: AT }, now: AT }), true);
+  const looked = readReports(reported + lines({ kind: "baseline", ref: "LOG-12", board: "acme", wt: WT, head: HEAD, dirty: [] }));
+  const caps = { capsAt: AT, capsTouches: true };
+  assert.equal(scansDue({ logs: LOGS, state: looked, timers: { ...caps, [scanKey(WT)]: AT - 1_000 }, now: AT }).length, 0);
+  assert.equal(scansDue({ logs: LOGS, state: looked, timers: { ...caps, [scanKey(WT)]: AT - 1_000 }, now: AT, stop: true }).length, 1);
+  assert.equal(scansDue({ logs: LOGS, state: looked, timers: { ...caps, [scanKey(WT)]: AT - SEND_EVERY_MS }, now: AT }).length, 1);
+  assert.equal(scansDue({ logs: LOGS, state: looked, timers: { ...caps, [scanKey("/elsewhere")]: AT - 1_000 }, now: AT }).length, 1, "another folder's look keeps this one waiting for nothing");
+  assert.equal(scansDue({ logs: LOGS, state: looked, timers: { capsAt: AT, [scanKey(WT)]: 0 }, now: AT, stop: true }).length, 0, "nothing to send it to");
+  // No worktree, a merged log, or one the session isn't on: never.
+  assert.equal(scansDue({ logs: LOGS, state: readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true })), timers: caps, now: AT, stop: true }).length, 0);
+  const merged = readReports(reported + lines({ kind: "milestone", what: "merged", ref: "LOG-12", board: "acme", url: PR7 }));
+  assert.equal(scansDue({ logs: LOGS, state: merged, timers: caps, now: AT }).length, 0);
+  // Found to be a main checkout: asked once, then never again, and no flush is due for it.
+  const unlinked = readReports(reported + lines({ kind: "baseline", ref: "LOG-12", board: "acme", wt: WT, head: null, dirty: [], unlinked: true }));
+  assert.equal(scansDue({ logs: LOGS, state: unlinked, timers: caps, now: AT, stop: true }).length, 0);
+  assert.equal(flushDue({ logs: LOGS, state: unlinked, timers: { ...caps, sentAt: AT }, now: AT }), false);
+});
+
+test("what changed since the baseline: commits since, and changes not there then or changed again; never .git or .env", () => {
+  const baseline = { head: HEAD, dirty: new Map([["b.txt", "1:1"], ["a.txt", "1:1"], ["gone.txt", "gone"]]), over: false };
+  const got = changedSince(baseline, { committed: ["src/c.ts", ".env", "src/c.ts"], dirty: [["b.txt", "1:1"], ["a.txt", "2:5"], ["gone.txt", "gone"], ["new.ts", "3:1"], [".git/x", "1:1"], ["apps/.env.local", "1:1"]] });
+  assert.deepEqual(got, ["src/c.ts", "a.txt", "new.ts"]);
+  assert.deepEqual(changedSince({ ...baseline, over: true }, { committed: ["src/c.ts"], dirty: [["new.ts", "3:1"]] }), ["src/c.ts"], "too much changed before: only commits");
+  // What was sent already is left out before the cap, so a change past it still goes.
+  const many = Array.from({ length: TOUCHES_MAX + 10 }, (_, i) => `src/c${i}.ts`);
+  const sentBefore = new Set(many);
+  assert.deepEqual(changedSince(baseline, { committed: many, dirty: [["late.ts", "9:1"]] }, sentBefore), ["late.ts"]);
+  assert.equal(changedSince(baseline, { committed: many, dirty: [] }).length, TOUCHES_MAX);
+});
+
+test("a report_run that names a worktree remembers it for the logs it reported on, never a lead's, a refused one's or an odd one", () => {
+  const state = readReports("");
+  const input = (more = {}) => ({ hook_event_name: "PostToolUse", tool_name: "mcp__logbook__report_run", tool_input: { ref: "LOG-12", worktree: WT, ...more }, tool_response: [] });
+  const claims = [{ kind: "claim", ref: "LOG-12", board: "acme", role: "unnamed" }];
+  const kinds = (events) => events.filter((e) => e.kind === "worktree");
+  assert.deepEqual(kinds(reportsIn({ input: input(), claims, logs: LOGS, state })), [{ kind: "worktree", ref: "LOG-12", board: "acme", path: WT }]);
+  assert.deepEqual(kinds(reportsIn({ input: input(), claims, logs: LOGS, state, agent: "0123456789ab" })), [{ kind: "worktree", ref: "LOG-12", board: "acme", path: WT, agent: "0123456789ab" }]);
+  assert.deepEqual(kinds(reportsIn({ input: input({ role: "lead" }), claims: [{ ...claims[0], role: "lead" }], logs: LOGS, state })), []);
+  assert.deepEqual(kinds(reportsIn({ input: input(), claims: [], logs: LOGS, state })), [], "refused: no claim came of it");
+  for (const worktree of ["relative/path", `/x\nrm`, "/" + "x".repeat(300)]) assert.deepEqual(kinds(reportsIn({ input: input({ worktree }), claims, logs: LOGS, state })), [], worktree);
+  // The same again: nothing new.
+  const known = readReports(lines({ kind: "worktree", ref: "LOG-12", board: "acme", path: WT }));
+  assert.deepEqual(kinds(reportsIn({ input: input(), claims, logs: LOGS, state: known })), []);
 });
