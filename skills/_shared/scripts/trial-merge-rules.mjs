@@ -24,20 +24,23 @@ export const LIST_MAX = 10;
 export const MESSAGE_MAX = 200;
 
 export const USAGE =
-  "usage: node trial-merge.mjs (--pr <number or URL> | --branch <name>) [--base <branch>] [--remote <name>] [--json]";
+  "usage: node trial-merge.mjs (--pr <number or URL> [--expect-branch <name>] | --branch <name>) [--base <branch>] [--remote <name>] [--json]";
 
-const OPTIONS = { "--pr": "pr", "--branch": "branch", "--base": "base", "--remote": "remote" };
+const OPTIONS = { "--pr": "pr", "--branch": "branch", "--base": "base", "--remote": "remote", "--expect-branch": "expectBranch" };
 
 // ---------------------------------------------------------------------------
 // The arguments
 
 /**
- * The options, each once. Returns { pr, branch, base, remote, json } (pr and
- * branch: exactly one of them; base null when not given; remote "origin"
- * unless named), or { usage: <what is wrong> }.
+ * The options, each once. Returns { pr, branch, base, remote, expectBranch,
+ * json } (pr and branch: exactly one of them; base and expectBranch null when
+ * not given; remote "origin" unless named), or { usage: <what is wrong> }.
+ * expectBranch, with --pr only, is the head branch the warning names for the
+ * pull request (its `other_branch`): a pull request gh finds on another
+ * branch is refused, since a warning can name another repository's.
  */
 export function parseArgs(argv) {
-  const out = { pr: null, branch: null, base: null, remote: null, json: false };
+  const out = { pr: null, branch: null, base: null, remote: null, expectBranch: null, json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") {
@@ -55,9 +58,10 @@ export function parseArgs(argv) {
   }
   if ((out.pr === null) === (out.branch === null)) return { usage: "give one of --pr or --branch" };
   if (out.pr !== null && !parsePr(out.pr)) return { usage: "--pr takes a number or a GitHub pull request URL" };
-  for (const k of ["branch", "base", "remote"]) {
+  if (out.expectBranch !== null && out.pr === null) return { usage: "--expect-branch goes with --pr" };
+  for (const [k, flag] of [["branch", "--branch"], ["base", "--base"], ["remote", "--remote"], ["expectBranch", "--expect-branch"]]) {
     // Never a value git could take for an option of its own.
-    if (out[k] !== null && (out[k].startsWith("-") || /[\s\0]/.test(out[k]))) return { usage: `--${k} is not a name git takes` };
+    if (out[k] !== null && (out[k].startsWith("-") || /[\s\0]/.test(out[k]))) return { usage: `${flag} is not a name git takes` };
   }
   out.remote ??= "origin";
   return out;
@@ -165,9 +169,16 @@ export const CAVEAT = "A clean merge does not prove the two work together: nothi
 /**
  * The lines for the person, first the answer, then what it leaves out. `other`
  * is { pr, branch }; `baseName` the base branch's name; `dirty` whether this
- * folder has changes not committed (a trial merge takes commits only).
+ * folder has changes not committed (a trial merge takes commits only);
+ * `assumedRepo` the repository a pull request named by number only was looked
+ * up in (null when it was named by URL, or is a branch).
+ *
+ * "already conflicts with <baseName>" is measured against the merge base this
+ * branch carries (where it last took in <baseName>), not <baseName>'s tip: a
+ * conflict the base brought in later is not seen, and when the other pull
+ * request targets another base the line still names this branch's.
  */
-export function describe({ result, work, base }, other, { baseName, dirty }) {
+export function describe({ result, work, base }, other, { baseName, dirty, assumedRepo = null }) {
   const who = otherLabel(other);
   const lines = [];
   const already = (lead) => `${lead} already conflicts with ${baseName} in ${count(base.length)}, not because of this work: ${files(base)}.`;
@@ -180,6 +191,7 @@ export function describe({ result, work, base }, other, { baseName, dirty }) {
     lines.push(`Trial merge with ${who}: no conflict because of this work.`, already("It"), CAVEAT);
   }
   if (dirty) lines.push("Only committed work was tried: the changes not yet committed here are not in it.");
+  if (assumedRepo && other.pr) lines.push(`This assumes pull request #${other.pr} is in ${assumedRepo}: it was named by number only.`);
   return lines;
 }
 

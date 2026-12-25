@@ -78,6 +78,10 @@ test("a shared-file warning naming a pull request or a branch is trial-merged be
   // The script it names is the one beside the skill, from the skill's directory.
   const cmds = [...build.matchAll(/node "<skill dir>\/(\.\.\/_shared\/scripts\/trial-merge\.mjs)" (--pr|--branch) /g)];
   assert.deepEqual(cmds.map((m) => m[2]), ["--pr", "--branch"]);
+  assert.match(build, /trial-merge\.mjs" --pr <the pull request's URL> --expect-branch <its branch>\n/);
+  // A warning can name another repository's pull request: the URL first, a bare number only with its assumption said.
+  assert.match(text, /Pass the pull request's URL \(`other_pr`\) whenever the payload has it, and its branch \(`other_branch`\) as `--expect-branch` whenever the warning gives one: a warning can name a pull request in another repository on the board, and a number alone is looked up in this one\./);
+  assert.match(text, /Use a bare number only when the warning gives nothing else\. The answer then ends with the repository it assumed \("This assumes pull request #318 is in acme\/app"\): pass that line on with it\./);
   assert.ok(existsSync(resolve(SKILLS, "build", cmds[0][1])));
   assert.match(text, /changes nothing: no file, no index, no branch/);
   assert.match(text, /\*\*merges cleanly\*\*; - \*\*conflicts in these files because of this work\*\*; - \*\*no conflict because of this work\*\*, with the files the other side already conflicts in with its base\. Those are listed apart/);
@@ -90,7 +94,7 @@ test("a shared-file warning naming a pull request or a branch is trial-merged be
 
 test("when the trial merge can't run, one line and the warning as it came", () => {
   const text = section(TRIAL);
-  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository, a branch it cannot find\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
+  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository or on another branch than the warning names, a branch it cannot find, a shallow clone\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
   assert.ok(cannotRun("x").startsWith("trial-merge: can't run: "), "the line the skill names is the script's");
   assert.match(text, /resolving a conflict it finds, or updating anyone's branch for it, is not yours to do here/);
 });

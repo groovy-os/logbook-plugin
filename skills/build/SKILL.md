@@ -89,9 +89,11 @@ Naming the files you are about to change when you claim lets Logbook tell you at
 **Only for a warning that names a pull request or a branch.** A collision warning about shared files (a run message, or a message put in front of you between turns, of kind `warning`, saying another log "touches files your run touches too" or "shares files with your run") says that two runs share files, not that they will conflict. When it names the other run's pull request (`LOG-15's pull request is #318`, or `other_pr` in its payload) or its branch (`other_branch`), find out before you pass it on. From your worktree:
 
 ```bash
-node "<skill dir>/../_shared/scripts/trial-merge.mjs" --pr <the number or URL>
+node "<skill dir>/../_shared/scripts/trial-merge.mjs" --pr <the pull request's URL> --expect-branch <its branch>
 node "<skill dir>/../_shared/scripts/trial-merge.mjs" --branch <the branch>
 ```
+
+Pass the pull request's URL (`other_pr`) whenever the payload has it, and its branch (`other_branch`) as `--expect-branch` whenever the warning gives one: a warning can name a pull request in another repository on the board, and a number alone is looked up in this one. With `--expect-branch`, a pull request found on another branch is refused. Use a bare number only when the warning gives nothing else. The answer then ends with the repository it assumed ("This assumes pull request #318 is in acme/app"): pass that line on with it.
 
 Add `--base <branch>` when your work merges into another branch than your pull request's base (or, before there is one, the remote's default branch). It trial-merges your branch's committed work with theirs and changes nothing: no file, no index, no branch. It answers with one of:
 
@@ -101,7 +103,7 @@ Add `--base <branch>` when your work merges into another branch than your pull r
 
 **Tell your person the warning and the answer together, in a line or two**: what the warning said, and what the trial merge found. With a clean merge, add that a clean merge does not prove the two work together: nothing has built or tested them as one. The script's own lines say all of this; pass them on as they are. It tries only what is committed, and says so when there are changes here that are not: commit first when you can.
 
-**When it can't run** (no `gh` for a pull request, git older than 2.38, a pull request in another repository, a branch it cannot find), it prints one line, `trial-merge: can't run: <why>`, and exits 1. Say that line, and pass the warning on exactly as it came. Either way, resolving a conflict it finds, or updating anyone's branch for it, is not yours to do here: it is information for your person, and confirming the warning with `ack_message` still follows.
+**When it can't run** (no `gh` for a pull request, git older than 2.38, a pull request in another repository or on another branch than the warning names, a branch it cannot find, a shallow clone), it prints one line, `trial-merge: can't run: <why>`, and exits 1. Say that line, and pass the warning on exactly as it came. Either way, resolving a conflict it finds, or updating anyone's branch for it, is not yours to do here: it is information for your person, and confirming the warning with `ack_message` still follows.
 
 ## Screenshots for a UI log
 

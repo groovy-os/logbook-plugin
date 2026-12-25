@@ -35,8 +35,8 @@ const REAL_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8"
 // The rules
 
 test("arguments: one of --pr or --branch, names git cannot take as options refused", () => {
-  assert.deepEqual(parseArgs(["--pr", "318"]), { pr: "318", branch: null, base: null, remote: "origin", json: false });
-  assert.deepEqual(parseArgs(["--branch=log-15", "--base", "develop", "--json"]), { pr: null, branch: "log-15", base: "develop", remote: "origin", json: true });
+  assert.deepEqual(parseArgs(["--pr", "318"]), { pr: "318", branch: null, base: null, remote: "origin", expectBranch: null, json: false });
+  assert.deepEqual(parseArgs(["--branch=log-15", "--base", "develop", "--json"]), { pr: null, branch: "log-15", base: "develop", remote: "origin", expectBranch: null, json: true });
   assert.match(parseArgs([]).usage, /one of --pr or --branch/);
   assert.match(parseArgs(["--pr", "1", "--branch", "x"]).usage, /one of --pr or --branch/);
   assert.match(parseArgs(["--pr", "abc"]).usage, /number or a GitHub pull request URL/);
@@ -46,6 +46,9 @@ test("arguments: one of --pr or --branch, names git cannot take as options refus
   assert.match(parseArgs(["--base", "main", "--base", "dev", "--pr", "2"]).usage, /given twice/);
   assert.match(parseArgs(["--pr"]).usage, /needs a value/);
   assert.match(parseArgs(["--what", "1"]).usage, /unknown argument/);
+  assert.equal(parseArgs(["--pr", "7", "--expect-branch", "log-15"]).expectBranch, "log-15");
+  assert.match(parseArgs(["--branch", "x", "--expect-branch", "y"]).usage, /--expect-branch goes with --pr/);
+  assert.match(parseArgs(["--pr", "7", "--expect-branch", "-x"]).usage, /not a name git takes/);
 });
 
 test("a pull request by number or by URL; the URL says its repository", () => {
@@ -108,10 +111,23 @@ test("the lines: the answer first, the caveat on a clean merge, the base's confl
   const [line] = describe({ result: "conflicts", work: many, base: [] }, pr, { baseName: "main", dirty: false });
   assert.match(line, new RegExp(`conflicts in ${LIST_MAX + 3} files because of this work: f0, .*f${LIST_MAX - 1} and 3 more\\.$`));
   assert.equal(cannotRun("gh is not installed here."), "trial-merge: can't run: gh is not installed here.");
+  // A pull request named by number only: the answer says which repository it assumed, last.
+  const assumed = describe({ result: "clean", work: [], base: [] }, pr, { baseName: "main", dirty: true, assumedRepo: "acme/app" });
+  assert.equal(assumed.at(-1), "This assumes pull request #318 is in acme/app: it was named by number only.");
+  assert.equal(assumed.length, 4);
 });
 
 // ---------------------------------------------------------------------------
 // End to end
+
+/** One line on stderr, `trial-merge: can't run: …`, nothing on stdout, exit 1. */
+const oneLine = (r, re) => {
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr.split("\n").filter(Boolean).length, 1, r.stderr);
+  assert.match(r.stderr, /^trial-merge: can't run: /);
+  assert.match(r.stderr, re);
+};
 
 function world(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "trial-merge-")));
@@ -204,16 +220,16 @@ test("a new conflict, with a pull request: the files this work conflicts in, and
   w.git(w.peer, "checkout", "-q", "-b", "log-15");
   w.commit(w.peer, { "f.txt": "one\nPEER\nthree\n" });
   w.pushPr(7, "log-15");
-  w.gh({ "pr view 7": { stdout: JSON.stringify({ number: 7, url: "https://github.com/acme/app/pull/7", headRefName: "log-15" }) }, "pr view --json baseRefName": { stdout: "main\n" } });
+  w.gh({ "pr view 7": { stdout: JSON.stringify({ number: 7, url: "https://github.com/acme/app/pull/7", headRefName: "log-15", headRefOid: w.git(w.peer, "rev-parse", "log-15") }) }, "pr view --json baseRefName": { stdout: "main\n" } });
   w.git(w.work, "checkout", "-q", "-b", "mine");
   w.commit(w.work, { "f.txt": "one\nMINE\nthree\n" });
   const before = snapshot(w.work);
   const r = w.trial(["--pr", "7"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "Trial merge with pull request #7 (log-15): conflicts in 1 file because of this work: f.txt.\n");
+  assert.equal(r.stdout, "Trial merge with pull request #7 (log-15): conflicts in 1 file because of this work: f.txt.\nThis assumes pull request #7 is in acme/app: it was named by number only.\n");
   assert.deepEqual(snapshot(w.work), before);
   const j = JSON.parse(w.trial(["--pr", "#7", "--json"]).stdout);
-  assert.deepEqual({ ...j, other: { ...j.other, sha: undefined } }, { result: "conflicts", other: { pr: 7, branch: "log-15", sha: undefined, label: "pull request #7 (log-15)" }, base: "main", work: ["f.txt"], base_conflicts: [], dirty: false });
+  assert.deepEqual({ ...j, other: { ...j.other, sha: undefined } }, { result: "conflicts", other: { pr: 7, branch: "log-15", sha: undefined, label: "pull request #7 (log-15)" }, base: "main", work: ["f.txt"], base_conflicts: [], dirty: false, assumed_repo: "acme/app" });
   assert.equal(j.other.sha, w.git(w.peer, "rev-parse", "log-15"));
 });
 
@@ -226,7 +242,7 @@ function staleBase(t) {
   w.git(w.peer, "checkout", "-q", "main");
   w.commit(w.peer, { "f.txt": "one\nNEWER MAIN\nthree\n" });
   w.git(w.peer, "push", "-q", "origin", "main");
-  const pr8 = { stdout: JSON.stringify({ number: 8, url: "https://github.com/acme/app/pull/8", headRefName: "old" }) };
+  const pr8 = { stdout: JSON.stringify({ number: 8, url: "https://github.com/acme/app/pull/8", headRefName: "old", headRefOid: w.git(w.peer, "rev-parse", "old") }) };
   w.gh({ "pr view 8": pr8, "pr view https://github.com/acme/app/pull/8": pr8, "pr view --json baseRefName": { stdout: "main\n" } });
   w.git(w.work, "pull", "-q", "--ff-only", "origin", "main");
   w.git(w.work, "checkout", "-q", "-b", "mine");
@@ -248,7 +264,34 @@ test("both at once: this work's conflict first, the base's listed apart", (t) =>
   w.commit(w.work, { "k.txt": "k1\nMINE\nk3\n" });
   const r = w.trial(["--pr", "8", "--base", "main"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, ["Trial merge with pull request #8 (old): conflicts in 1 file because of this work: k.txt.", "Apart from these, it already conflicts with main in 1 file, not because of this work: f.txt.", ""].join("\n"));
+  assert.equal(r.stdout, ["Trial merge with pull request #8 (old): conflicts in 1 file because of this work: k.txt.", "Apart from these, it already conflicts with main in 1 file, not because of this work: f.txt.", "This assumes pull request #8 is in acme/app: it was named by number only.", ""].join("\n"));
+});
+
+test("a pull request by number with the warning's branch: tried when gh's branch is that one, refused in one line when not", (t) => {
+  const w = staleBase(t);
+  w.commit(w.work, { "g.txt": "mine\n" });
+  const r = w.trial(["--pr", "8", "--expect-branch", "old"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Trial merge with pull request #8 \(old\): no conflict because of this work\./);
+  // Another repository's #8 on the board: this repository's #8 is on another branch.
+  oneLine(w.trial(["--pr", "8", "--expect-branch", "log-15-inbox"]), /pull request #8 in acme\/app is on branch old, not on log-15-inbox as the warning says: the warning's pull request may be in another repository/);
+});
+
+test("the commit gh names must be the one the remote has: a fork whose gh default is upstream is refused", (t) => {
+  const w = staleBase(t);
+  w.commit(w.work, { "g.txt": "mine\n" });
+  const elsewhere = "e".repeat(40);
+  w.gh({ "pr view 8": { stdout: JSON.stringify({ number: 8, url: "https://github.com/acme/app/pull/8", headRefName: "old", headRefOid: elsewhere }) }, "pr view --json baseRefName": { stdout: "main\n" } });
+  oneLine(w.trial(["--pr", "8"]), /gh says pull request #8 is at eeeeeee, but origin has [0-9a-f]{7}: gh's repository may not be origin's, or the pull request just moved/);
+});
+
+test("can't run: a shallow clone says it is shallow", (t) => {
+  const w = staleBase(t);
+  const shallow = join(w.root, "shallow");
+  w.git(w.root, "clone", "-q", "--depth", "1", `file://${w.origin}`, shallow);
+  w.git(shallow, "checkout", "-q", "-b", "mine");
+  w.commit(shallow, { "g.txt": "mine\n" });
+  oneLine(w.trial(["--pr", "8", "--base", "main"], { cwd: shallow }), /this clone is shallow, so git cannot find where the two branches meet: fetch its whole history first \(git fetch --unshallow\)/);
 });
 
 test("only committed work is tried, and the answer says so; the uncommitted change stays as it was", (t) => {
@@ -269,13 +312,6 @@ test("only committed work is tried, and the answer says so; the uncommitted chan
 // ---------------------------------------------------------------------------
 // When it cannot run: one line, exit 1, nothing on stdout
 
-const oneLine = (r, re) => {
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.equal(r.stdout, "");
-  assert.equal(r.stderr.split("\n").filter(Boolean).length, 1, r.stderr);
-  assert.match(r.stderr, /^trial-merge: can't run: /);
-  assert.match(r.stderr, re);
-};
 
 test("can't run: git older than 2.38", (t) => {
   const w = world(t);
