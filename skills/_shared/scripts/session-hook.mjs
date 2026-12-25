@@ -16,12 +16,16 @@
 //   node session-hook.mjs closed   ask Logbook which of the logs are closed
 //   node session-hook.mjs deliver  UserPromptSubmit, PostToolUse, Stop: the
 //                                  warnings and notes waiting for the session
+//   node session-hook.mjs confirm  say which of them were shown, in a process
+//                                  of its own
 //   node session-hook.mjs touched  PreToolUse: the path of a file about to be
-//                                  changed, inside its repository
+//                                  changed, inside its repository; PostToolUse
+//                                  on Bash: let the flush look in the log's
+//                                  worktree
 //   node session-hook.mjs reported PostToolUse, Stop: claims, pull requests,
 //                                  base branches and milestones to report
 //   node session-hook.mjs flush    send them, in a process of its own
-//                                  (the last four: flight-hook.mjs)
+//                                  (the last five: flight-hook.mjs)
 //
 // A hook's input comes on standard input. Of it are read: the tool's name; a
 // Logbook call's refs, board and role, and the refs in its reply; the path of a
@@ -32,9 +36,10 @@
 // `closed`, `deliver` and `flush` use the network, and send the person's key
 // only where the harness loader does; `closed` alone asks through their
 // `logbook` command line (harness-io.mjs) when there is no key. What
-// `deliver`, `touched`, `reported` and `flush` read and keep is said in
-// deliver-rules.mjs and report-rules.mjs: among it, a changed file's path
-// inside its repository, never what is in it. The card at a session's start is
+// `deliver`, `confirm`, `touched`, `reported` and `flush` read and keep is
+// said in deliver-rules.mjs and report-rules.mjs: among it, a changed file's
+// path inside its repository (never what is in it), the folder reported as a
+// log's worktree, and the ids of messages shown. The card at a session's start is
 // printed by harness-load.mjs, after the core.
 
 import { spawn } from "node:child_process";
@@ -123,6 +128,10 @@ async function main(what) {
     setTimeout(() => process.exit(0), 60_000).unref();
     return (await import("./flight-hook.mjs")).flush();
   }
+  if (what === "confirm") {
+    setTimeout(() => process.exit(0), 20_000).unref();
+    return (await import("./flight-hook.mjs")).confirmShown();
+  }
   // Whatever happens, the agent is not kept waiting past 1.5 seconds, and is told nothing.
   if (what === "deliver") setTimeout(() => process.exit(0), DELIVER_MAX_MS).unref();
   const input = parseHookInput(readFileSync(0, "utf8"));
@@ -133,8 +142,11 @@ async function main(what) {
   else if (what === "said") said(input, session);
   else if (what === "stopping") stopping(input, session);
   else if (what === "deliver") {
-    const out = await (await import("./flight-hook.mjs")).deliver(input, session);
-    if (out) process.stdout.write(out);
+    const { out, written } = await (await import("./flight-hook.mjs")).deliver(input, session);
+    // Confirmed only once the output holding the messages was written: a write that failed shows nothing.
+    if (!out) return written();
+    process.stdout.on("error", () => {});
+    await new Promise((resolve) => process.stdout.write(out, (err) => resolve(err ? null : written())));
   } else if (what === "touched") (await import("./flight-hook.mjs")).touched(input, session);
   else if (what === "reported") (await import("./flight-hook.mjs")).reported(input, session);
 }

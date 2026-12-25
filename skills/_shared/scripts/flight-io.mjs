@@ -11,6 +11,8 @@
 // could quote a header).
 
 import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { BOARD_SH, readMcpConfig, run } from "../../harness/scripts/harness-io.mjs";
 import { MAX_REDIRECTS, boardFromMcpUrl, parseBoardSh, resolveBoard, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
 import { rpcResult } from "./session-status.mjs";
@@ -62,14 +64,28 @@ async function send(url, server, { method = "GET", body, accept = "application/j
  * The between-turns read for one board: { body } (the answer's text) or
  * { failure: "timeout" | "network" | "gone" | "refused" | "redirect" }.
  * `gone`: 404, a server without the read or a board the key can't reach.
+ * Asked with `confirm=1`: a Logbook that takes it holds what it hands over
+ * until `confirm` below says it was shown; an older one ignores it.
  */
 export async function pending(server, board, session, signal) {
   const url = new URL(`/api/messages/${encodeURIComponent(board)}/pending`, server.origin);
   url.searchParams.set("session", session);
+  url.searchParams.set("confirm", "1");
   const r = await send(url.href, server, { signal });
   if (r.failure) return r;
   if (r.status === 200) return { body: r.body };
   return { failure: r.status === 404 ? "gone" : r.status === 401 || r.status === 402 || r.status === 403 ? "refused" : "network" };
+}
+
+/**
+ * Confirm that the messages `ids` (1 to 20) of the read were put in front of
+ * the agent: true when Logbook took it. Asked once: whatever goes wrong, the
+ * messages are offered again later, and that read confirms them.
+ */
+export async function confirm(server, board, session, ids, signal) {
+  const url = new URL(`/api/messages/${encodeURIComponent(board)}/pending/confirm`, server.origin);
+  const r = await send(url.href, server, { method: "POST", body: JSON.stringify({ session, ids }), signal });
+  return r.status === 200;
 }
 
 /** One JSON-RPC call to the board's MCP endpoint: its result, or null. */
@@ -117,4 +133,77 @@ export function ghField(url, field, ms) {
       resolve(null);
     }
   });
+}
+
+/** git's answer in `dir`, as text, or null. Never takes a lock: `status` may not refresh the index. */
+function git(dir, args, ms) {
+  return new Promise((done) => {
+    try {
+      execFile("git", ["-C", dir, ...args], { timeout: ms, maxBuffer: 8 << 20, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } }, (err, stdout) => done(err ? null : stdout));
+    } catch {
+      done(null);
+    }
+  });
+}
+
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/**
+ * The git worktree `dir` is in: { top, head, linked }, or null. `head` is the
+ * commit checked out (null before the first); `linked` whether it is a linked
+ * worktree (`git worktree add`) rather than a repository's main checkout.
+ */
+export async function gitTree(dir, ms) {
+  const out = await git(dir, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], ms);
+  const [top, gitDir, common] = (out ?? "").split("\n");
+  if (!top || !gitDir || !common) return null;
+  const head = ((await git(top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], ms)) ?? "").trim() || null;
+  return { top, head, linked: real(gitDir) !== real(resolve(dir, common)) };
+}
+
+/** What a file is now, as a baseline keeps it: its modification time and size, or "gone". */
+function stamp(path) {
+  try {
+    const s = lstatSync(path);
+    return `${Math.floor(s.mtimeMs)}:${s.size}`;
+  } catch {
+    return "gone";
+  }
+}
+
+/**
+ * What git says changed in the worktree at `top`: { committed, dirty }, or null.
+ * `committed`: the paths of the commits after `base` on the branch (first
+ * parent, no merges; every commit when `base` is null) that no other branch,
+ * local or remote, holds. A rebase or a reset onto a base branch that moved
+ * puts other people's commits after `base`; they are on that branch, so they
+ * are left out. The branch's own copies on a remote (`origin/<branch>`, once
+ * it is pushed) still count as its own. `dirty`: [[path, stamp]] of what is
+ * changed and not committed, untracked files included, ignored ones not.
+ * Paths only: no file is read.
+ */
+export async function gitChanges(top, base, ms) {
+  const status = await git(top, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], ms);
+  if (status === null) return null;
+  const dirty = [];
+  for (const entry of status.split("\0")) {
+    if (entry.length < 4 || entry.startsWith("!!")) continue;
+    const path = entry.slice(3);
+    dirty.push([path, stamp(join(top, path))]);
+  }
+  let committed = [];
+  if (base !== undefined) {
+    const range = base ? [`${base}..HEAD`] : ["HEAD"];
+    const branch = ((await git(top, ["symbolic-ref", "-q", "--short", "HEAD"], ms)) ?? "").trim();
+    const own = branch ? [`--exclude=${branch}`, "--branches", `--exclude=*/${branch}`, "--remotes"] : ["--branches", "--remotes"];
+    const log = await git(top, ["log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z", ...range, "--not", ...own, "--"], ms);
+    committed = log ? [...new Set(log.split(/[\0\n]/).filter(Boolean))] : [];
+  }
+  return { committed, dirty };
 }

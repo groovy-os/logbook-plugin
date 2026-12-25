@@ -16,6 +16,27 @@
 //     changed: the agent's latest claim (logs claimed one after another with
 //     no edit between are worked together, as a fused unit is). A report_run
 //     on another log does not move it; claiming a log again does;
+//   - files changed any other way (a shell command, a script, a commit) are
+//     found with git, but only in the worktree the session reported for the
+//     log (report_run's `worktree`), never in the folder it was opened in.
+//     That folder is remembered with the log. The first flush after it is
+//     reported notes what was already changed there (`baseline`: the commit
+//     checked out, and each changed path with its modification time and
+//     size); later flushes send, as that log's touches, the paths committed
+//     on the branch since (first parent, no merges: a merge of the base
+//     branch brings nobody's work in) and those changed now that were not
+//     changed then, or have changed again since. A commit that another
+//     branch, local or remote, also holds is not the agent's: a rebase or a
+//     reset onto a base branch that moved brings such commits in, and they are
+//     left out (the branch's own copy on a remote still counts). A folder that is a
+//     repository's main checkout rather than a linked worktree is never
+//     looked in: other people's uncommitted work lives there. With no
+//     worktree reported, only the edit tools' paths are sent, as before. An
+//     edit tool's file in another repository counts when that repository's
+//     worktree is the one reported for the agent's log. git runs only in the
+//     flush, which nobody waits for, at most once a minute for each folder
+//     and at a stop; a folder git gives no answer for (not there yet, say) is
+//     remembered as nothing and asked again at the next flush;
 //   - the paths go with report_run as `touches`, at most once a minute and
 //     when the agent stops, each log getting only its own, added to the list
 //     the run already holds, so the agent's own `touches` are kept;
@@ -56,6 +77,10 @@ export const TOUCHES_MAX = 500;
 const PATH_MAX = 300;
 /** report_run's base_branch: at most 255 characters. */
 const BRANCH_MAX = 255;
+/** report_run's worktree: at most 300 characters. */
+const WORKTREE_MAX = 300;
+/** The most changed paths a baseline keeps; past it, only what is committed after is sent. */
+export const BASELINE_MAX = 2_000;
 /** How long Logbook's answer about what it takes is trusted. */
 export const CAPS_FOR_MS = 6 * 60 * 60_000;
 /** How long one flush holds a try before another may take it: a flush lives at most a minute. */
@@ -78,6 +103,9 @@ const isRef = (v) => typeof v === "string" && REF_RE.test(v);
 const slug = (v) => (typeof v === "string" && SLUG_RE.test(v) ? v : null);
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 export const isBranch = (v) => typeof v === "string" && v.length <= BRANCH_MAX && BRANCH_RE.test(v);
+/** A worktree as report_run takes it: an absolute path, no control characters. */
+export const isWorktree = (v) => typeof v === "string" && v.length <= WORKTREE_MAX && (v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v)) && !/[\u0000-\u001f\u007f]/.test(v);
+const COMMIT_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 export const prNumber = (url) => (typeof url === "string" && PR_RE.exec(url)?.[1]) || null;
 
 function parseObject(text) {
@@ -141,6 +169,14 @@ const agentOf = (e) => (typeof e.agent === "string" && AGENT_RE.test(e.agent) ? 
  *             (a base asked of gh, a merge checked, a status posted)
  *   checks    [{ id, url, ref, board }]: merges to confirm with gh, each its
  *             own attempt, not yet answered or given up
+ *   worktrees Map logKey → { path, agent }: the folder last reported as the
+ *             log's worktree
+ *   baselines Map baselineKey → { head, dirty: Map path → stamp, over,
+ *             unlinked }: what was already changed there when it was first
+ *             looked in; `unlinked` when it was no linked worktree, so it is
+ *             never looked in again
+ * A touch found with git names its log (`ref`, `board`) and is that log's,
+ * whatever the agent claimed since.
  */
 export function readReports(text) {
   const touches = [];
@@ -156,11 +192,30 @@ export function readReports(text) {
   const sent = new Map();
   const tries = new Map();
   const checks = new Map();
+  const worktrees = new Map();
+  const baselines = new Map();
   for (const line of String(text ?? "").split("\n")) {
     const e = line.trim() ? parseObject(line) : null;
     if (!e || e.v !== 1) continue;
     const board = slug(e.board);
-    if (e.kind === "touch") {
+    if (e.kind === "touch" && isRef(e.ref)) {
+      // Found with git, for a log named: not a change the agent's claims are worked out from.
+      const path = keptPath(e.path);
+      const key = logKey(board, e.ref);
+      const agent = agentOf(e);
+      if (path && !seen.has(`${agent}\n${path}\nlog:${key}`)) {
+        seen.add(`${agent}\n${path}\nlog:${key}`);
+        touches.push({ path, agent, logs: new Set([key]) });
+      }
+    } else if (e.kind === "worktree" && isRef(e.ref) && isWorktree(e.path)) {
+      worktrees.set(logKey(board, e.ref), { path: e.path, agent: agentOf(e) });
+    } else if (e.kind === "baseline" && isRef(e.ref) && isWorktree(e.wt) && (e.head === null || COMMIT_RE.test(e.head ?? "")) && Array.isArray(e.dirty)) {
+      const key = baselineKey(board, e.ref, e.wt);
+      if (baselines.has(key)) continue;
+      const dirty = new Map();
+      for (const d of e.dirty.slice(0, BASELINE_MAX)) if (Array.isArray(d) && keptPath(d[0]) && typeof d[1] === "string") dirty.set(keptPath(d[0]), d[1]);
+      baselines.set(key, { head: e.head ?? null, dirty, over: e.over === true, unlinked: e.unlinked === true });
+    } else if (e.kind === "touch") {
       const path = keptPath(e.path);
       const agent = agentOf(e);
       const w = work.get(agent) ?? null;
@@ -210,12 +265,14 @@ export function readReports(text) {
     }
   }
   const current = new Map([...work].map(([agent, w]) => [agent, w.logs]));
-  const state = { touches, current, took, led, prs: [...prs.values()], milestones: [...milestones.values()], sent, unsent, tries, checks: [] };
+  const state = { touches, current, took, led, prs: [...prs.values()], milestones: [...milestones.values()], sent, unsent, tries, checks: [], worktrees, baselines };
   state.checks = [...checks.values()].filter((c) => !["done", "spent"].includes(tryState(state, checkKey(c))) && !milestones.has(milestoneKey("merged", c.board, c.ref, c.url)));
   return state;
 }
 
 export const milestoneKey = (what, board, ref, url) => `${what}|${board ?? ""}|${ref}|${prNumber(url) ?? ""}`;
+/** A baseline is the log's in one folder: a worktree reported anew gets one of its own. */
+export const baselineKey = (board, ref, wt) => `${board ?? ""}/${ref}\n${wt}`;
 
 /** The try keys: a status posted, a base asked of gh, one merge checked with gh. */
 export const postKey = (m) => `post|${m.key}`;
@@ -368,8 +425,18 @@ export function reportsIn({ input, claims = [], logs = [], state, agent = "" }) 
     return events;
   }
 
-  // report_run with a pull request, the tool itself.
   const m = /^mcp__(.*logbook.*)__([a-z_]+)$/i.exec(typeof input.tool_name === "string" ? input.tool_name : "");
+  // The folder an agent building the log says it works in: where its other changes are looked for.
+  // Only from a report Logbook answered (`claims` has its logs), by one who builds (not a lead).
+  if (m && m[2] === "report_run" && isWorktree(input.tool_input.worktree)) {
+    for (const c of claims) {
+      const was = state.worktrees?.get(logKey(c.board ?? null, c.ref));
+      if (was?.path === input.tool_input.worktree && was.agent === agent) continue;
+      events.push({ kind: "worktree", ref: c.ref, ...(c.board ? { board: c.board } : {}), path: input.tool_input.worktree, ...tag });
+    }
+  }
+
+  // report_run with a pull request, the tool itself.
   if (m && m[2] === "report_run" && prNumber(input.tool_input.pr) && !["reviewer", "observer"].includes(input.tool_input.role)) {
     const ref = typeof input.tool_input.ref === "string" ? input.tool_input.ref.trim().toUpperCase() : null;
     const log = all.find((l) => l.ref === ref || l.ref.endsWith(`-${ref}`));
@@ -405,14 +472,63 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
     // Only this log's own paths: changed while an agent was working on it. A
     // change made while its agent had claimed nothing goes with no log.
     const own = state.touches.filter((t) => t.logs?.has(key));
-    const paths = [...new Set(own.map((t) => t.path))].slice(-TOUCHES_MAX);
+    const all = [...new Set(own.map((t) => t.path))];
+    const paths = all.slice(-TOUCHES_MAX);
     const base = state.prs.filter((p) => p.ref === l.ref && (p.board ?? null) === (l.board ?? null) && p.base).at(-1)?.base ?? null;
     const was = state.sent.get(key) ?? { n: 0, base: null };
     // A new base is sent at once: it changes rarely, and it is what others merge against.
-    const fresh = waited && paths.length > was.n;
-    if (fresh || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: fresh ? paths : null, base, n: fresh ? paths.length : was.n });
+    // Counted before the cap: a log past TOUCHES_MAX paths still sends its newest.
+    const fresh = waited && all.length > was.n;
+    if (fresh || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: fresh ? paths : null, base, n: fresh ? all.length : was.n });
   }
   return due;
+}
+
+/** The most folders one flush looks in; the rest are looked in at the next, longest waiting first. */
+export const SCAN_PATHS_MAX = 8;
+
+/** The timer that says when a worktree's folder was last looked in. */
+export const scanKey = (path) => `scannedAt:${path}`;
+
+/**
+ * The worktrees to look in now, for the session's open logs: [{ ref, board,
+ * path, agent, baseline }], `baseline` null when it was never looked in (that
+ * is due at once). Looked in again once a minute has passed since the last
+ * time, or at `stop`, and only once Logbook takes touches (`timers.capsTouches`).
+ */
+export function scansDue({ logs, state, timers = {}, now, stop = false }) {
+  const due = [];
+  // Each folder keeps its own time, so one looked in doesn't keep another waiting.
+  const waited = (path) => stop || now - (timers[scanKey(path)] ?? 0) >= SEND_EVERY_MS;
+  for (const l of logs) {
+    const key = logKey(l.board, l.ref);
+    const wt = state.worktrees?.get(key);
+    if (!wt || mergedLog(state, l.ref, l.board ?? null) || !onRun(state, key)) continue;
+    const baseline = state.baselines.get(baselineKey(l.board ?? null, l.ref, wt.path)) ?? null;
+    // Found to be no linked worktree (a main checkout): never looked in again.
+    if (baseline?.unlinked) continue;
+    if (!baseline || (timers.capsTouches && waited(wt.path))) due.push({ ref: l.ref, board: l.board ?? null, path: wt.path, agent: wt.agent, baseline });
+  }
+  return due;
+}
+
+/**
+ * The paths changed in a worktree since its baseline, as they may be sent:
+ * `committed` (paths of the commits since the baseline's), and of `dirty`
+ * ([[path, stamp]], what git says is changed now) those that were not changed
+ * then or whose stamp moved since. A baseline that was too big to keep whole
+ * lets only the committed ones through.
+ */
+export function changedSince(baseline, { committed = [], dirty = [] }, sent = new Set()) {
+  const out = new Set();
+  for (const p of committed) if (keptPath(p)) out.add(keptPath(p));
+  for (const [p, stamp] of dirty) {
+    const path = keptPath(p);
+    if (!path || baseline.over) continue;
+    if (baseline.dirty.get(path) !== stamp) out.add(path);
+  }
+  // What was sent already is left out first: the cap is never filled by it.
+  return [...out].filter((p) => !sent.has(p)).slice(0, TOUCHES_MAX);
 }
 
 /** The milestones not yet posted, for the session's open logs. */
@@ -436,6 +552,7 @@ export const mergedLog = (state, ref, board) => state.milestones.some((m) => m.w
 export function flushDue({ logs, state, timers = {}, now, stop = false }) {
   if (!logs.length) return false;
   if (capsDue(timers, now)) return true;
+  if (scansDue({ logs, state, timers, now, stop }).length) return true;
   if (timers.capsTouches && (reportsDue({ logs, state, timers, now, stop }).length || basesToAsk(state, now).length)) return true;
   return Boolean(timers.capsStatuses && (milestonesDue({ logs, state, now }).length || checksDue(state, now).length));
 }
