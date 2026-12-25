@@ -58,6 +58,9 @@ const MESSAGES_CLOSE = /^`─+`\s*$/;
  * the same block: a line `logbook ───` in a code span, the messages (each line
  * indented), a line `───` in a code span, a blank line, then the JSON. They
  * are set aside, unread: other people's words are never taken for the answer.
+ * That no message can close them early also rests on Logbook keeping newlines
+ * out of what it writes unindented on a message's header line: the sender
+ * (`from`), its session (`fromSession`) and the board's name.
  */
 export function replyObject(text) {
   if (typeof text !== "string") return null;

@@ -535,10 +535,12 @@ plugin reports, on its own:
   it is changed again; then the paths committed on the branch since, and those changed and
   not committed, go as that log's `touches`. A commit that another branch, local or remote,
   also holds is not the agent's, so a rebase, merge or reset onto a base branch that moved
-  sends nobody else's work (the branch's own pushed commits still count). Git runs only in the background process, at most
-  once a minute and when the agent stops. A folder that is a repository's main checkout
-  rather than a linked worktree is never looked in (other people's uncommitted work lives
-  there), and with no worktree reported only the edit tools' files are sent. An edit tool's
+  sends nobody else's work (the branch's own pushed commits still count). Git runs only in
+  the background process, at most once a minute for each folder and when the agent stops;
+  a folder not there yet is looked for again at the next minute. A folder that is a
+  repository's main checkout rather than a linked worktree is never looked in (other
+  people's uncommitted work lives there), and with no worktree reported only the edit
+  tools' files are sent. An edit tool's
   file in the reported worktree counts too. Logs claimed one after
   another with no change between (a fused unit) share them; claiming a log again moves the
   work back to it; a `report_run` on another log does not. So a session that claims LOG-1,

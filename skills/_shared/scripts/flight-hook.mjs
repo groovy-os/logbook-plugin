@@ -26,7 +26,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, confirmList, fetchDue, hookOutputWith, isSlug, pendingIn, readDelivery, retryAfter, shownEvents, toConfirm, toHold } from "./deliver-rules.mjs";
-import { BASELINE_MAX, SEND_EVERY_MS, basesToAsk, capsDue, capsIn, changedSince, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, scansDue, statusText, touchesIn, withTouches } from "./report-rules.mjs";
+import { BASELINE_MAX, SCAN_PATHS_MAX, SEND_EVERY_MS, basesToAsk, capsDue, capsIn, changedSince, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, scanKey, scansDue, statusText, touchesIn, withTouches } from "./report-rules.mjs";
 import { mainCheckout } from "../../harness/scripts/harness-io.mjs";
 import { claimsIn, sessionId } from "./session-rules.mjs";
 import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
@@ -137,8 +137,13 @@ export async function deliver(input, session) {
   }
   const fresh = got.messages;
   let hold = toHold({ input, state, fresh });
-  // Remembered first, and only then held: it can be missed, never held twice.
-  if (hold.length && !remember(session, hold.map((id) => ({ kind: "held", id })))) hold = [];
+  // A message Logbook holds until it is confirmed is offered again when this
+  // hook never writes: its hold is remembered with it, once written. Any other
+  // is remembered first, and only then held: it can be missed, never held twice.
+  const confirmed = (id) => got.confirming.has(fresh.find((m) => m.id === id)?.board);
+  const holdNow = hold.filter((id) => !confirmed(id));
+  if (holdNow.length && !remember(session, holdNow.map((id) => ({ kind: "held", id })))) hold = hold.filter(confirmed);
+  const holdLater = hold.filter(confirmed);
   const { out, ids } = hookOutputWith({ event, messages: fresh, more: got.more, hold });
   const groups = toConfirm({ messages: fresh, ids, again: got.again, confirming: got.confirming });
   if (!groups.length) return { out, written: () => {} };
@@ -146,8 +151,9 @@ export async function deliver(input, session) {
     out,
     written: () => {
       // Shown only now that it was written: a message never written is shown when it is offered again.
-      const held = fresh.filter((m) => got.confirming.has(m.board) && ids.includes(m.id));
-      if (held.length) remember(session, shownEvents(held));
+      const shown = fresh.filter((m) => got.confirming.has(m.board) && ids.includes(m.id));
+      const events = [...holdLater.map((id) => ({ kind: "held", id })), ...shownEvents(shown)];
+      if (events.length) remember(session, events);
       startConfirm(session, input, groups);
     },
   };
@@ -309,30 +315,51 @@ export async function flush() {
   const scans = scansDue({ logs, state: reports, timers, now, stop });
   if (scans.length) {
     const { gitChanges, gitTree } = await import("./flight-io.mjs");
-    if (scans.some((d) => d.baseline)) saveTimers(session, { scannedAt: now });
-    for (const d of scans.slice(0, 4)) {
-      const tree = await gitTree(d.path, FLUSH_TIMEOUT_MS);
-      const log = { ref: d.ref, ...(d.board ? { board: d.board } : {}) };
-      const tag = d.agent ? { agent: d.agent } : {};
-      // A repository's main checkout is where other people's uncommitted work lives: never looked in.
-      // Remembered, so it is asked once, not at every flush (a folder that is no worktree at all too).
-      if (!tree || !tree.linked) {
-        if (!d.baseline) remember(session, [{ kind: "baseline", ...log, wt: d.path, head: null, dirty: [], unlinked: true, ...tag }]);
+    // Each folder is looked in once, for every log that has it; the ones
+    // looked in longest ago go first, so none waits behind the others.
+    const paths = [...new Set(scans.map((d) => d.path))]
+      .sort((a, b) => (timers[scanKey(a)] ?? 0) - (timers[scanKey(b)] ?? 0))
+      .slice(0, SCAN_PATHS_MAX);
+    const looked = {};
+    for (const path of paths) {
+      const tree = await gitTree(path, FLUSH_TIMEOUT_MS);
+      // Not answered (no folder there yet, git busy or slow): nothing is
+      // remembered for its logs, and the next flush asks again, after the
+      // folders waiting longer.
+      if (!tree) {
+        looked[scanKey(path)] = now;
         continue;
       }
-      if (!d.baseline) {
-        const snap = await gitChanges(tree.top, undefined, FLUSH_TIMEOUT_MS);
-        if (!snap) continue;
-        remember(session, [{ kind: "baseline", ...log, wt: d.path, head: tree.head, dirty: snap.dirty.slice(0, BASELINE_MAX), ...(snap.dirty.length > BASELINE_MAX ? { over: true } : {}), ...tag }]);
-        continue;
+      const changes = new Map();
+      const changesSince = async (base) => {
+        if (!changes.has(base)) changes.set(base, await gitChanges(tree.top, base, FLUSH_TIMEOUT_MS));
+        return changes.get(base);
+      };
+      for (const d of scans.filter((s) => s.path === path)) {
+        const log = { ref: d.ref, ...(d.board ? { board: d.board } : {}) };
+        const tag = d.agent ? { agent: d.agent } : {};
+        // A repository's main checkout is where other people's uncommitted work lives: never looked in.
+        // Remembered, so it is asked once, not at every flush.
+        if (!tree.linked) {
+          if (!d.baseline) remember(session, [{ kind: "baseline", ...log, wt: d.path, head: null, dirty: [], unlinked: true, ...tag }]);
+          continue;
+        }
+        if (!d.baseline) {
+          const snap = await changesSince(undefined);
+          if (!snap) continue;
+          remember(session, [{ kind: "baseline", ...log, wt: d.path, head: tree.head, dirty: snap.dirty.slice(0, BASELINE_MAX), ...(snap.dirty.length > BASELINE_MAX ? { over: true } : {}), ...tag }]);
+          continue;
+        }
+        looked[scanKey(path)] = now;
+        const got = await changesSince(d.baseline.head);
+        if (!got) continue;
+        const key = `${d.board ?? ""}/${d.ref}`;
+        const known = new Set(reports.touches.filter((t) => t.logs?.has(key)).map((t) => t.path));
+        const fresh = changedSince(d.baseline, got, known);
+        if (fresh.length) remember(session, fresh.map((p) => ({ kind: "touch", path: p, ...log, ...tag })));
       }
-      const got = await gitChanges(tree.top, d.baseline.head, FLUSH_TIMEOUT_MS);
-      if (!got) continue;
-      const key = `${d.board ?? ""}/${d.ref}`;
-      const known = new Set(reports.touches.filter((t) => t.logs?.has(key)).map((t) => t.path));
-      const fresh = changedSince(d.baseline, got).filter((p) => !known.has(p));
-      if (fresh.length) remember(session, fresh.map((path) => ({ kind: "touch", path, ...log, ...tag })));
     }
+    if (Object.keys(looked).length) saveTimers(session, looked);
     reports = loadSession(session, undefined, readReports);
   }
 

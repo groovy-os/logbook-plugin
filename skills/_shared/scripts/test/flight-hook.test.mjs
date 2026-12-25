@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { forgetOld, loadTimers, remember, saveTimers, sessionFile, sessionsDir, timersFile } from "../session-store.mjs";
+import { scanKey } from "../report-rules.mjs";
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "session-hook.mjs");
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -302,6 +303,26 @@ test("a warning held at a stop is confirmed with the stop's output", async (t) =
   assert.equal(held.decision, "block");
   assert.match(held.reason, /> Merged #212/);
   assert.deepEqual(confirms(lb).map((s) => s.body.ids), [[W1]]);
+});
+
+test("a stop hook stopped before its write leaves the stop's one hold for the warning offered again", async (t) => {
+  let waiting = [msg(W1, "warning")];
+  const lb = await logbook(t, {
+    pending: () => ({ confirm: true, messages: waiting }),
+    confirmed: (board, body) => ((waiting = waiting.filter((m) => !body.ids.includes(m.id))), 200),
+  });
+  const env = place(t, lb.url, CLAIMED);
+  const driver = `import { deliver } from ${JSON.stringify(join(dirname(HOOK), "flight-hook.mjs"))}; const r = await deliver(JSON.parse(process.argv[1]), ${JSON.stringify(ID)}); process.exit(r.out ? 0 : 3);`;
+  const killed = await new Promise((resolve) => {
+    const p = spawn(process.execPath, ["--input-type=module", "-e", driver, JSON.stringify(stop())], { env: { PATH: "/usr/bin:/bin", ...env } });
+    p.on("close", resolve);
+  });
+  assert.equal(killed, 0, "it would have held the stop");
+  assert.ok(!readFileSync(sessionFile(ID, env.HOME), "utf8").includes('"kind":"held"'), "the hold is not used up");
+  const held = JSON.parse((await run("deliver", stop(), env)).stdout);
+  assert.equal(held.decision, "block");
+  assert.match(readFileSync(sessionFile(ID, env.HOME), "utf8"), /"kind":"held"/);
+  assert.equal((await run("deliver", stop(), env)).stdout, "", "never twice");
 });
 
 test("a confirm that did not land: the message offered again is confirmed again, never shown twice", async (t) => {
@@ -763,7 +784,7 @@ test("after a shell command the worktree is looked in by the flush, at most once
   writeFileSync(join(bin, "git"), `#!/bin/sh\nsleep 1\nexec "${real}" "$@"\n`);
   chmodSync(join(bin, "git"), 0o755);
   const { LOGBOOK_FLUSH_WAIT, ...env } = { ...env0, PATH: `${bin}:/usr/bin:/bin` };
-  saveTimers(ID, { flushAt: 0, scannedAt: 0, sentAt: 0 }, env.HOME);
+  saveTimers(ID, { flushAt: 0, [scanKey(wt)]: 0, sentAt: 0 }, env.HOME);
   const r = await run("touched", bashed(), env);
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.ok(r.ms < 900, `took ${r.ms} ms`);
@@ -831,6 +852,60 @@ test("after a rebase or a merge onto a base branch that moved, nobody else's com
   gitIn(wt, "reset", "-q", "--hard", "main");
   await run("reported", stop(), env);
   assert.deepEqual(lastTouches(lb), ["mine.txt"]);
+});
+
+test("a worktree reported before it exists is looked in once it does: a failed look is tried again, never taken for a main checkout", async (t) => {
+  const lb = await logbook(t);
+  const env = place(t, lb.url);
+  const main = join(env.HOME, "other");
+  mkdirSync(main);
+  gitIn(main, "init", "-q");
+  writeFileSync(join(main, "a.txt"), "a");
+  gitIn(main, "add", "-A");
+  gitIn(main, "commit", "-q", "-m", "start");
+  const wt = join(env.HOME, "other-wt");
+  await run("reported", claimed(), env);
+  await run("reported", reportsTree(wt), env);
+  await run("reported", stop(), env);
+  assert.ok(!readFileSync(sessionFile(ID, env.HOME), "utf8").includes('"kind":"baseline"'), "nothing there yet: nothing remembered");
+  gitIn(main, "worktree", "add", "-q", wt, "-b", "work");
+  await run("reported", stop(), env);
+  assert.match(readFileSync(sessionFile(ID, env.HOME), "utf8"), /"kind":"baseline"[^\n]*"head":"[0-9a-f]{40}"/);
+  writeFileSync(join(wt, "late.ts"), "x");
+  await run("reported", stop(), env);
+  assert.deepEqual(lastTouches(lb), ["late.ts"]);
+});
+
+test("every log with a worktree gets its look, however many the session has: one git pass for a folder they share", async (t) => {
+  const lb = await logbook(t);
+  const env = place(t, lb.url);
+  const refs = ["LOG-1", "LOG-2", "LOG-3", "LOG-4", "LOG-5", "LOG-6"];
+  const claimOf = (ref) => ({ ...claimed(ref), tool_response: [{ type: "text", text: JSON.stringify({ ref, claimed: true }) }] });
+  // Five worktrees, the last shared by two logs (a fused unit).
+  const trees = refs.slice(0, 5).map((ref, i) => repoWithTree(env, `r${i}`).wt);
+  trees.push(trees[4]);
+  for (const [i, ref] of refs.entries()) {
+    await run("reported", claimOf(ref), env);
+    await run("reported", reportsTree(trees[i], ref), env);
+  }
+  for (const [i, wt] of trees.entries()) if (i < 5) writeFileSync(join(wt, "src", `f${i}.ts`), "x");
+  await run("reported", stop(), env);
+  for (const [i, ref] of refs.entries()) assert.deepEqual(lastTouches(lb, ref), [`src/f${Math.min(i, 4)}.ts`], ref);
+});
+
+test("with more committed paths than a report takes, a change not yet sent still goes", async (t) => {
+  const lb = await logbook(t);
+  const env = place(t, lb.url);
+  const { wt } = repoWithTree(env, "other");
+  await run("reported", claimed(), env);
+  await run("reported", reportsTree(wt), env);
+  for (let i = 0; i < 510; i++) writeFileSync(join(wt, "src", `c${String(i).padStart(3, "0")}.ts`), "x");
+  gitIn(wt, "add", "-A");
+  gitIn(wt, "commit", "-q", "-m", "many");
+  await run("reported", stop(), env);
+  writeFileSync(join(wt, "late.ts"), "x");
+  await run("reported", stop(), env);
+  assert.ok(lastTouches(lb).includes("late.ts"), "the newest change is sent");
 });
 
 test("each log is sent only its own worktree's files, and a lead's worktree is never looked in", async (t) => {

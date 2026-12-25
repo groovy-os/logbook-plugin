@@ -34,7 +34,9 @@
 //     worktree reported, only the edit tools' paths are sent, as before. An
 //     edit tool's file in another repository counts when that repository's
 //     worktree is the one reported for the agent's log. git runs only in the
-//     flush, which nobody waits for, at most once a minute and at a stop;
+//     flush, which nobody waits for, at most once a minute for each folder
+//     and at a stop; a folder git gives no answer for (not there yet, say) is
+//     remembered as nothing and asked again at the next flush;
 //   - the paths go with report_run as `touches`, at most once a minute and
 //     when the agent stops, each log getting only its own, added to the list
 //     the run already holds, so the agent's own `touches` are kept;
@@ -470,15 +472,23 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
     // Only this log's own paths: changed while an agent was working on it. A
     // change made while its agent had claimed nothing goes with no log.
     const own = state.touches.filter((t) => t.logs?.has(key));
-    const paths = [...new Set(own.map((t) => t.path))].slice(-TOUCHES_MAX);
+    const all = [...new Set(own.map((t) => t.path))];
+    const paths = all.slice(-TOUCHES_MAX);
     const base = state.prs.filter((p) => p.ref === l.ref && (p.board ?? null) === (l.board ?? null) && p.base).at(-1)?.base ?? null;
     const was = state.sent.get(key) ?? { n: 0, base: null };
     // A new base is sent at once: it changes rarely, and it is what others merge against.
-    const fresh = waited && paths.length > was.n;
-    if (fresh || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: fresh ? paths : null, base, n: fresh ? paths.length : was.n });
+    // Counted before the cap: a log past TOUCHES_MAX paths still sends its newest.
+    const fresh = waited && all.length > was.n;
+    if (fresh || (base && base !== was.base)) due.push({ ref: l.ref, board: l.board ?? null, touches: fresh ? paths : null, base, n: fresh ? all.length : was.n });
   }
   return due;
 }
+
+/** The most folders one flush looks in; the rest are looked in at the next, longest waiting first. */
+export const SCAN_PATHS_MAX = 8;
+
+/** The timer that says when a worktree's folder was last looked in. */
+export const scanKey = (path) => `scannedAt:${path}`;
 
 /**
  * The worktrees to look in now, for the session's open logs: [{ ref, board,
@@ -488,7 +498,8 @@ export function reportsDue({ logs, state, timers = {}, now, stop = false }) {
  */
 export function scansDue({ logs, state, timers = {}, now, stop = false }) {
   const due = [];
-  const waited = stop || now - (timers.scannedAt ?? 0) >= SEND_EVERY_MS;
+  // Each folder keeps its own time, so one looked in doesn't keep another waiting.
+  const waited = (path) => stop || now - (timers[scanKey(path)] ?? 0) >= SEND_EVERY_MS;
   for (const l of logs) {
     const key = logKey(l.board, l.ref);
     const wt = state.worktrees?.get(key);
@@ -496,7 +507,7 @@ export function scansDue({ logs, state, timers = {}, now, stop = false }) {
     const baseline = state.baselines.get(baselineKey(l.board ?? null, l.ref, wt.path)) ?? null;
     // Found to be no linked worktree (a main checkout): never looked in again.
     if (baseline?.unlinked) continue;
-    if (!baseline || (timers.capsTouches && waited)) due.push({ ref: l.ref, board: l.board ?? null, path: wt.path, agent: wt.agent, baseline });
+    if (!baseline || (timers.capsTouches && waited(wt.path))) due.push({ ref: l.ref, board: l.board ?? null, path: wt.path, agent: wt.agent, baseline });
   }
   return due;
 }
@@ -508,7 +519,7 @@ export function scansDue({ logs, state, timers = {}, now, stop = false }) {
  * then or whose stamp moved since. A baseline that was too big to keep whole
  * lets only the committed ones through.
  */
-export function changedSince(baseline, { committed = [], dirty = [] }) {
+export function changedSince(baseline, { committed = [], dirty = [] }, sent = new Set()) {
   const out = new Set();
   for (const p of committed) if (keptPath(p)) out.add(keptPath(p));
   for (const [p, stamp] of dirty) {
@@ -516,7 +527,8 @@ export function changedSince(baseline, { committed = [], dirty = [] }) {
     if (!path || baseline.over) continue;
     if (baseline.dirty.get(path) !== stamp) out.add(path);
   }
-  return [...out].slice(0, TOUCHES_MAX);
+  // What was sent already is left out first: the cap is never filled by it.
+  return [...out].filter((p) => !sent.has(p)).slice(0, TOUCHES_MAX);
 }
 
 /** The milestones not yet posted, for the session's open logs. */
