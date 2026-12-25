@@ -321,10 +321,10 @@ it twice. It still fetches the core, keeps its gates and prints the card, and it
 the exported copy with the live one (or with the cached one when Logbook can't be reached).
 The same text: one line says the core is in the file, with the date it was exported. Not
 the same, because the harness changed since or the file was edited: one line says so and the
-live core follows. The core is left out only when it is sure that this session reads that
-very text, in the project's CLAUDE.md or in an AGENTS.md it really imports. Every doubt
-prints it: a session that has moved into another worktree, a setting that may keep
-CLAUDE.md from loading, a run by hand. What counts, and the few cases a hook can't see, are
+live core follows. It leaves the text out only when everything it can check says the session
+reads that very text from the repo; any doubt it can see prints it: a session that has moved
+into another worktree, a setting or a deny rule that may keep CLAUDE.md from loading, a run
+by hand. What counts, the cases that still print it twice, and the few a hook can't see are
 in `skills/harness/SKILL.md`.
 
 Each stage loads when its work starts:

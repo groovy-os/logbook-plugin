@@ -7,12 +7,12 @@
 //
 // A repo may hold a copy of the core, written by `/logbook:harness export`. The
 // core is fetched and its gates are read all the same; only its text is left
-// out, for one line, and only at a session's start where it is sure that the
-// session reads that very text (the core that was fetched, or the cached one when
-// Logbook can't be reached) in the project's CLAUDE.md, or in an AGENTS.md it
-// really imports. A copy that differs gets one line too, before the core. Every
-// doubt prints the core as if there were no copy: twice is the safe side
-// (coreInSession in harness-rules.mjs).
+// out, for one line, and only at a session's start where everything it can check
+// says the session reads that very text (the core that was fetched, or the cached
+// one when Logbook can't be reached) in the project's CLAUDE.md, or in an AGENTS.md
+// it really imports. A copy that differs gets one line too, before the core. Any
+// doubt it can see prints the core as if there were no copy: twice is the safe
+// side (coreInSession in harness-rules.mjs).
 //
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
@@ -64,9 +64,11 @@
 //                        the project, its checkout and that one's main checkout:
 //                        only whether one may keep the session from reading
 //                        CLAUDE.md, so that a copy of the core there doesn't count
-//   the hook's `cwd`     the folder the session is in now, which decides whose
-//                        CLAUDE.md it reads: CLAUDE_PROJECT_DIR stays where the
-//                        session started
+//   the hook's `cwd` and `transcript_path`
+//                        where the session's shell is, and the folder the session
+//                        itself is in, by the name its transcript is kept under
+//                        (the transcript isn't read). They decide whose CLAUDE.md
+//                        it reads: CLAUDE_PROJECT_DIR stays where it started
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -138,7 +140,7 @@ function readHead(path) {
 }
 
 /**
- * One of the project's agent files, as { text, size, link }, or null. A link is
+ * One of the project's agent files, as { text, size, link, path }, or null. A link is
  * followed inside the project only: Claude Code asks before it reads elsewhere.
  * One that names a place elsewhere isn't looked up at all, since on a network
  * path that could hold the session up.
@@ -152,7 +154,7 @@ function agentFile(dir, name) {
     if (link && !inside(resolve(dir, readlinkSync(at)))) return null;
     const path = realpathSync(at);
     const head = path.startsWith(root + sep) ? readHead(path) : null;
-    return head && { ...head, link };
+    return head && { ...head, link, path };
   } catch {
     return null;
   }

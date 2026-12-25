@@ -6,7 +6,7 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFileSync, execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ import {
   splitFrontmatter,
 } from "../harness-export-rules.mjs";
 import { exportHarness } from "../harness-export.mjs";
+import { projectDirName } from "../harness-rules.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "harness-export.mjs");
 const LOADER = join(dirname(SCRIPT), "harness-load.mjs");
@@ -801,7 +802,9 @@ describe("harness-export.mjs over HTTP", () => {
     requests = [];
     files = FIXTURE;
     const { worktree } = JSON.parse((await runScript(repo, ["--date", DATE, "--json"])).stdout);
-    const starts = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "5e551011-0000-4000-8000-000000000001", cwd: worktree });
+    const session_id = "5e551011-0000-4000-8000-000000000001";
+    const transcript_path = join(scratch, "projects", projectDirName(realpathSync(worktree)), `${session_id}.jsonl`);
+    const starts = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id, transcript_path, cwd: worktree });
     const load = async () => (await runScript("core", [], { CLAUDE_PROJECT_DIR: worktree }, LOADER, starts)).stdout;
     assert.match(await load(), /^> \*\*Harness core not loaded twice\.\*\* This repo's CLAUDE\.md, exported on 2026-12-06, [^\n]+\n\n# This session\n/);
     const changed = CORE.replace("Flight Deck writes it.", "Flight Deck writes it, and nobody else.");

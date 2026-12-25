@@ -223,12 +223,21 @@ export function serverProjects({ claudeJson = null, name = MCP_NAME }) {
 /**
  * Claude Code's name for a folder under <config dir>/projects/, where it
  * keeps that folder's session transcripts: every character that is not a
- * letter or a digit becomes `-`. One way only, and many folders share a name
+ * letter or a digit becomes `-`, and a name over 200 characters is cut there and
+ * ends in a hash of the whole path (an accent is one character, however the disk
+ * spells it). One way only, and many folders share a name
  * (`/w/app-v2`, `/w/app_v2`, `/w/app.v2` and `/w/app/v2` are all `-w-app-v2`):
  * the name says where to look for a transcript, never which folder a session
  * was started in. That is the transcript's own record (transcriptCwd).
  */
-export const projectDirName = (dir) => String(dir).replace(/[^a-zA-Z0-9]/g, "-");
+export function projectDirName(dir) {
+  const path = String(dir).normalize("NFC");
+  const name = path.replace(/[^a-zA-Z0-9]/g, "-");
+  if (name.length <= 200) return name;
+  let hash = 0;
+  for (let i = 0; i < path.length; i++) hash = (hash * 31 + path.charCodeAt(i)) | 0;
+  return `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`;
+}
 
 /**
  * The folder a session was started in, from the head of its transcript: the
@@ -373,8 +382,9 @@ export function mismatchNote(fileServer, origin) {
 //
 // The export writes the core into CLAUDE.md and AGENTS.md, so a session there
 // would get it twice: from the file, and from the loader. The loader leaves its
-// own copy out only when it is sure that this session reads this very text from
-// the file; every doubt prints it. Twice costs a few words, left out costs the
+// own copy out only when everything it can check says that this session reads
+// this very text from the file; any doubt it can see prints it, and SKILL.md names
+// what it can't see. Twice costs a few words, left out costs the
 // team's rules. coreInSession below is the one place that is decided. What a
 // file says about itself (a notice, a date, a heading) settles nothing, and the
 // gates and the card never come from the file.
@@ -518,18 +528,56 @@ export function importsAgentsFile(text) {
   return false;
 }
 
+/** Could `part`, one step of a gitignore pattern, name `name`? A `*` is any run of characters, a `?` any one. Walked by hand: a rule full of stars must not hold a session's start up. */
+function partNames(part, name) {
+  let [p, n, star, from] = [0, 0, -1, 0];
+  while (n < name.length) {
+    if (part[p] === "*") [star, from] = [p++, n];
+    else if (p < part.length && (part[p] === "?" || part[p] === name[n])) [p, n] = [p + 1, n + 1];
+    else if (star >= 0) [p, n] = [star + 1, ++from];
+    else return false;
+  }
+  while (part[p] === "*") p++;
+  return p === part.length;
+}
+
+/**
+ * Could this deny rule cover a `Read` of the file at `path` (a real path)? Claude
+ * Code doesn't load a CLAUDE.md that one covers. A rule is a tool's name, which
+ * may hold a `*`, alone or with a gitignore pattern: anchored in one of four ways,
+ * and covering a folder's files with the folder. None of that is worked out: it
+ * could, when the pattern's steps are found in this order among the path's own.
+ * So `Read(./.env)` and `Read(secrets/**)` don't, and `Read(**\/*.md)` does.
+ */
+function mayCoverRead(rule, path) {
+  const [, tool, inside = ""] = (typeof rule === "string" && /^([^()]+)(?:\((.*)\))?$/s.exec(rule.trim())) || [];
+  if (!tool || !partNames(tool, "Read")) return false;
+  const pattern = inside.trim().toLowerCase().replaceAll(":", ""); // a Windows drive is /c in a rule
+  const steps = pattern.split("/");
+  const wanted = steps
+    .slice(steps.lastIndexOf("..") + 1)
+    .filter((step) => !["", ".", "~", "**"].includes(step))
+    .map((step) => (/[[\\]/.test(step) ? "*" : step)); // a [class] or an escape: not worked out either
+  let found = 0;
+  for (const name of partsOf(path.replaceAll(":", ""))) if (name && found < wanted.length && partNames(wanted[found], name)) found++;
+  return found === wanted.length;
+}
+
 /**
  * Do these Claude Code settings (a settings.json's text, or null for no file)
  * leave a doubt that the session reads the project's CLAUDE.md at all?
  * `claudeMdExcludes` skips files by pattern, "managed-only" project
  * instructions skip them all, and so does CLAUDE_CODE_DISABLE_CLAUDE_MDS, which
  * a settings file can set too. Which files a pattern skips is not worked out:
- * any is doubt, and so is a file that isn't JSON.
+ * any is doubt, and so is a file that isn't JSON. A deny rule is doubt when it
+ * could cover a `Read` of one of `paths`, the files' real paths.
  */
-export function mayLeaveOutAgentFiles(settings) {
+export function mayLeaveOutAgentFiles(settings, paths = []) {
   if (typeof settings !== "string") return false;
   try {
-    return /"claudeMdExcludes":(?!\[\]|null)|"managed-only"|"CLAUDE_CODE_DISABLE_CLAUDE_MDS"/.test(JSON.stringify(JSON.parse(settings)));
+    const value = JSON.parse(settings);
+    if (/"claudeMdExcludes":(?!\[\]|null)|"managed-only"|"CLAUDE_CODE_DISABLE_CLAUDE_MDS"/.test(JSON.stringify(value))) return true;
+    return [value?.permissions?.deny].flat().some((rule) => paths.some((path) => mayCoverRead(rule, path)));
   } catch {
     return true;
   }
@@ -564,14 +612,29 @@ const partsOf = (path) => (typeof path === "string" ? path.toLowerCase().split(/
 const isIn = (path, folder) => path === folder || path.startsWith(/[\\/]$/.test(folder) ? folder : folder + (folder.includes("\\") ? "\\" : "/"));
 
 /**
- * Is it sure that this session reads `core`, this very text, from the project's
- * own files, so that the loader may leave it out? Every check goes through here,
- * and every doubt answers no (the owner's decision, LOG-250: twice is the safe
- * side, a session with no rules is the failure).
+ * Is `path`, a hook's transcript_path, where Claude Code keeps the sessions of the
+ * folder `project`: …/projects/<projectDirName>/<id>.jsonl? The transcript moves
+ * with the session, into a worktree or by /cd, and not with a `cd` in its shell.
+ * Only the path is looked at: at a start the file may not be written yet.
+ * Many folders share a name, so a yes counts only beside the check of `cwd`.
+ */
+function isTranscriptOf(path, project) {
+  if (typeof path !== "string" || !/^(?:[a-z]:)?[\\/]/i.test(path)) return false;
+  const [projects, folder, file = ""] = path.split(/[\\/]/).slice(-3);
+  return projects === "projects" && folder === projectDirName(project) && file.endsWith(".jsonl");
+}
+
+/**
+ * Does everything that can be checked say that this session reads `core`, this
+ * very text, from the project's own files, so that the loader may leave it out?
+ * Every check goes through here, and any doubt answers no (the owner's decision,
+ * LOG-250: twice is the safe side, a session with no rules is the failure).
+ * SKILL.md names what can't be seen from here.
  *
  * Given
  *   board, core  the session's board, and the core as Logbook (or the cache) has it, uncut
- *   files        { "CLAUDE.md", "AGENTS.md" }: each { text, size, link }, `link` when it is one, or null
+ *   files        { "CLAUDE.md", "AGENTS.md" }: each { text, size, link, path } (`link` when it
+ *                is one, `path` its real path), or null
  *   input        the SessionStart hook's input; null when it wasn't one (a run by hand)
  *   folders      real paths: `project` (where `files` are) and `cwd` (the input's), and the top
  *                folder of the checkout each is in (`projectTop`, `cwdTop`; null for none).
@@ -590,11 +653,15 @@ export function coreInSession({ board = null, core = null, files = {}, input = n
 
   // Which folder's files this session reads: those of the folder it is in now,
   // and above. It may have moved since it started (into a worktree, or by /cd).
+  // `cwd` is where its shell is, which a `cd` can bring back here while the session
+  // stays there; its transcript is kept by the folder it is in. Both must say here.
   const { project, cwd, projectTop = null, cwdTop = null } = folders;
   if (!input) return print("not a session's start, so which folder's files are read isn't known");
   if (!project || !cwd) return print("the session's folder isn't known");
   if (cwdTop !== projectTop || !isIn(cwd, project)) return print("the session is in another checkout, or out of the project's folder");
   if (/[\\/]\.claude[\\/]worktrees[\\/]/.test(cwd.slice(project.length))) return print("the session is in a worktree inside the project");
+  if (env.CLAUDE_CODE_PROJECT_DIR_NAME) return print("the environment names the transcripts' folder, so it doesn't say where the session is");
+  if (!isTranscriptOf(input.transcript_path, project)) return print("the session's transcript isn't kept under this folder's name");
   // A file that is not simply there is read only from the folder it is in.
   const imported = copy.name !== "CLAUDE.md";
   if ((imported || claude.link) && cwd !== project) return print("a linked or imported file, and the session is in a folder below it");
@@ -604,7 +671,8 @@ export function coreInSession({ board = null, core = null, files = {}, input = n
   if ([...partsOf(cwd), ...partsOf(input.cwd)].some((part) => UNREAD_FOLDERS.includes(part))) return print("a folder whose CLAUDE.md isn't loaded");
   if (env.CLAUDE_CODE_DISABLE_CLAUDE_MDS) return print("CLAUDE.md is turned off in the environment");
   if (folders.lost) return print("where this checkout's local settings are isn't known");
-  if (settings.some(mayLeaveOutAgentFiles)) return print("a setting may leave CLAUDE.md out");
+  const paths = ["CLAUDE.md", copy.name].flatMap((name) => [`${project}/${name}`, files[name].path]).filter(Boolean);
+  if (settings.some((text) => mayLeaveOutAgentFiles(text, paths))) return print("a setting may leave CLAUDE.md out");
   if ([claude, files[copy.name]].some((f) => !(f.size <= AGENT_FILE_MAX))) return print("a file over the size that is read");
 
   // Whether what it reads is this text.

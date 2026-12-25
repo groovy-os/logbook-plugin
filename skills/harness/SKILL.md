@@ -255,9 +255,10 @@ keeps its gates and prints the session's card, and compares the exported copy wi
 one. While they are the same, it says so in one line and doesn't print the core a second
 time. Once the harness changes, or someone edits the copy, it says in one line that the
 copy differs and prints the live core. So an old export never holds back a changed rule; a
-new export makes the two the same again. It leaves the core out only when it is sure that
-the session reads that very text; what counts as doubt is under **Loading the harness into
-sessions**.
+new export makes the two the same again. It leaves the text out only when everything it can
+check says the session reads that very text from the repo; any doubt it can see prints it.
+What counts as doubt, what prints it twice and what it can't see are under **Loading the
+harness into sessions**.
 
 | File | Holds |
 |---|---|
@@ -371,29 +372,47 @@ exits `0`:
 | no key, and a `logbook` command line signed in | what it answers: the file, or its cached copy marked stale |
 | no key, and that isn't installed, isn't signed in, fails or takes 5 seconds | nothing |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
-| `core` at a session's start, and it is sure that the session reads an exported copy of it in the project's files (below) | fetched or cached as above, then compared. The same text, line endings and blanks at a line's end aside: one line, "Harness core not loaded twice. …", with the export's date, in place of the core. Another text: one line, "Exported copy differs. …", then the core as above |
-| `core`, and any doubt about that; or nothing served and nothing cached | what it prints with no copy there: a core printed twice is the safe side |
+| `core` at a session's start, and everything it can check says the session reads an exported copy of it in the project's files (below) | fetched or cached as above, then compared. The same text, line endings and blanks at a line's end aside: one line, "Harness core not loaded twice. …", with the export's date, in place of the core. Another text: one line, "Exported copy differs. …", then the core as above |
+| `core`, and any doubt about that it can see; or nothing served and nothing cached | what it prints with no copy there: a core printed twice is the safe side |
 
 - **When an exported copy counts.** The project's CLAUDE.md opens with this board's notice,
   the core and the export's `# The rest of this harness` heading, or it really imports an
   AGENTS.md that does (an `@AGENTS.md` line of its own, not in code, a comment or an HTML
   block). Each of these is doubt, and prints the core:
   - **The session may read another folder's CLAUDE.md**: it has gone into another checkout (a
-    worktree, `/cd`), or out of the project's folder; the hook wasn't told where it is; or it
-    is a run by hand. In a folder below the project's, a linked or imported copy doesn't count.
+    worktree, `/cd`), or out of the project's folder. Two things the hook is told must both
+    say it hasn't: the folder its shell is in (`cwd`), and the folder its transcript is kept
+    under (`transcript_path`), which stays with the session when a `cd` takes the shell back.
+    One that is missing or odd is doubt, and so are a transcripts' folder named by hand
+    (`CLAUDE_CODE_PROJECT_DIR_NAME`) and a run by hand. In a folder below the project's, a
+    linked or imported copy doesn't count.
   - **Claude Code may not load the file**: `claudeMdExcludes`, `managed-only` or
     `CLAUDE_CODE_DISABLE_CLAUDE_MDS` in the environment, in your own settings, or in the
-    settings of the project, its checkout or the main checkout of its worktree; settings that
-    aren't JSON; a file over 4 MiB; a link out of the project; a project inside a session's
+    settings of the project, its checkout or the main checkout of its worktree; a
+    `permissions.deny` rule there that could cover a `Read` of the file (`Read`,
+    `Read(./CLAUDE.md)`, `Read(**/*.md)`; not `Read(./.env)`); settings that aren't JSON; a file over 4 MiB; a link out of the project; a project inside a session's
     scratchpad or a folder named `.artifact-work`.
   - **Claude Code may drop part of it**: a core with an HTML comment in it, which it takes out
     of a CLAUDE.md.
   - An exported AGENTS.md alone, another board's export, or a pointer is no copy.
+- **What still prints it twice.** The export is current and the session does read it, and yet
+  the core is printed too, because the check can't tell:
+  - a session started in a subfolder of the repo;
+  - a worktree of a bare repo, and a submodule;
+  - any `claudeMdExcludes` entry, even one about another folder;
+  - after a compaction, a session that went into a worktree, even one that holds the current
+    export;
+  - by Claude Code's documentation, a worktree session of the desktop app, from its first
+    start (not tried).
 - **What it can't see.** A session started with `--setting-sources` (or an Agent SDK
   `settingSources`) that leaves out `project`, or with one of the settings above in
-  `--settings` or in an organization's managed settings, doesn't load the project's CLAUDE.md, and no hook is
-  told. On a repo that holds a current export, such a session gets the one line and not the
-  core. Its gates and card are as always. Run the loader by hand there, or don't export.
+  `--settings`, in `--disallowedTools` or in an organization's managed settings, or with a
+  deny rule that names the project through a linked folder, doesn't load the project's
+  CLAUDE.md, and no hook is told. On a repo that holds a current export, such a
+  session gets the one line and not the core. So does one that went into a worktree whose
+  path differs from the project's only in marks (`app_v2` beside `app-v2`: their transcripts
+  share a folder) and whose shell went back. Its gates and card are as always. Run the loader
+  by hand there, or don't export.
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.
   - The key is `LOGBOOK_API_KEY`, or the `Authorization: Bearer` header of the `logbook`
