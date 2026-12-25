@@ -59,7 +59,7 @@ const DESCRIPTION_MAX = 300;
 // ---------------------------------------------------------------------------
 // Reading the served files
 
-// How the server renders an entry (lib/harness/delivery.ts renderEntry):
+// How the server renders an entry:
 //   ## <title>
 //
 //   *<kind> #<n> · v<version>[ · tier: <tier>]*

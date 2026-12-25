@@ -8,10 +8,11 @@
 //   - the key and the server come only from the person: LOGBOOK_API_KEY, or
 //     the `logbook` MCP server in their own Claude Code config (local scope,
 //     then user scope; from a linked git worktree, the local scope of the
-//     repo's main checkout too; and, for a command an agent runs that finds
-//     none there, the one filed under the folder its session was started in,
-//     sessionServer). A repo's .mcp.json is never read and nothing is
-//     ${VAR}-expanded (see mcpFromConfig and resolveServer in
+//     repo's main checkout too; and, where none of these gives one, for a
+//     command an agent runs the one filed under the folder its session was
+//     started in, sessionServer, then the one filed under the top folder of
+//     the repo the work is in, topServer). A repo's .mcp.json is never read
+//     and nothing is ${VAR}-expanded (see mcpFromConfig and resolveServer in
 //     harness-rules.mjs);
 //   - a repo file supplies only a board, through the shared board resolver;
 //   - a request carrying the key follows a redirect only to the same host,
@@ -158,11 +159,36 @@ export function checkoutOf(at) {
 }
 
 /**
+ * The top folder of the repository that encloses `dir`, as a real path, or
+ * null: in none, or in one that is the home folder, which some people keep
+ * their settings in and which is nobody's project. The nearest `.git` above
+ * the folder ends the walk whatever it is (a submodule's, one that leads
+ * nowhere), so what lies around that repository is never reached.
+ */
+function repoTop(dir) {
+  const at = real(dir);
+  const top = at && checkoutOf(at);
+  return top && top !== real(homedir()) ? top : null;
+}
+
+/**
  * The `logbook` MCP server's URL and key from the person's own Claude Code
  * config, read here and never echoed. CLAUDE_CONFIG_DIR moves the file, as it
- * does for Claude Code. A local-scope entry is kept under the folder it was
- * added in, so from a linked git worktree the repo's main checkout is tried
- * after the folder itself: the same repo, the same person's entry.
+ * does for Claude Code.
+ *
+ * Where Claude Code keeps a local-scope entry (seen with 2.1.358; its
+ * documentation only says "that project's path"): under the top folder of the
+ * repository, whichever folder it was added from; in a linked git worktree,
+ * under the main checkout, not the worktree; in no repository, under the folder
+ * itself. A submodule, or a repository inside another, is its own.
+ *
+ * Answers { local, user, top }:
+ *   local  the entry filed under `dir` itself, else, from a linked worktree,
+ *          under the main checkout: the same repo, the same person's entry
+ *   user   the user-scope entry
+ *   top    with no `local` one, the entry filed under the top folder of the
+ *          repository `dir` is in (repoTop). Kept apart because it is asked for
+ *          last, by topServer: what was found without it stays what is used
  */
 export function readMcpConfig(dir) {
   const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
@@ -180,7 +206,23 @@ export function readMcpConfig(dir) {
       add(realpathSync(main));
     } catch {}
   }
-  return mcpFromConfig({ claudeJson: readText(join(configDir, ".claude.json")), projectDirs: dirs });
+  const claudeJson = readText(join(configDir, ".claude.json"));
+  const mcp = mcpFromConfig({ claudeJson, projectDirs: dirs });
+  const top = mcp.local ? null : repoTop(dir);
+  return { ...mcp, top: top && mcpFromConfig({ claudeJson, projectDirs: [top] }).local };
+}
+
+/**
+ * What to use where nothing else gave a key: the entry filed under the top
+ * folder of the repository the work is in (readMcpConfig's `top`), as
+ * resolveServer answers for it, or null. For a session, or a command, in a
+ * folder further down. Ask after everything a script asks (resolveServer, the
+ * command line, sessionServer): a setup that has an answer without this keeps
+ * it, though Claude Code itself puts this entry before a user-scope one.
+ */
+export function topServer({ top = null } = {}) {
+  const server = resolveServer({ mcp: { local: top } });
+  return server.skip ? null : server;
 }
 
 /** How much of a transcript is read to find where its session started. */

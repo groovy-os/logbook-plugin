@@ -37,7 +37,7 @@ export const DEFAULT_ORIGIN = "https://www.logbk.dev";
 /** The Logbook MCP server's name in Claude Code's MCP config. */
 export const MCP_NAME = "logbook";
 
-/** The default stages (logbook lib/harness/rules.ts) and the skills that load each. */
+/** The default stages, as the server has them, and the skills that load each. */
 export const STAGE_SKILLS = {
   plan: ["ideate", "plan", "add"],
   build: ["build"],
@@ -868,7 +868,7 @@ export function decide({ target, cache, response, now }) {
 // evidence, and what to say about a rule that contradicts something. The words
 // of a new or edited rule are the agent's. With no harness, all of it is empty.
 
-/** What the tool takes (logbook lib/harness/rules.ts). */
+/** What the tool takes, as the server checks it. */
 const EVIDENCE_MIN = 2;
 const EVIDENCE_MAX = 10;
 const QUOTE_MAX = 1_000;
