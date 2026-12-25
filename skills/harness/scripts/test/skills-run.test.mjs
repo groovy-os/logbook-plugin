@@ -201,12 +201,11 @@ test("an agent never handles the key", () => {
   assert.match(text, /`LOGBOOK_API_KEY`, else the `logbook` MCP server in their own Claude Code config/);
   assert.match(text, /sends it only to that server, and never prints it/);
   assert.match(text, /Never look for the key yourself: do not read a config file for it, run `claude mcp get` \(it prints the key\), put a key on a command line, or send the request by hand with `curl`/);
-  // From a worktree the script finds the key itself: the skill names no folder to pass.
-  assert.match(text, /It finds it from a worktree too, wherever the worktree is: there is nothing to pass/);
-  assert.doesNotMatch(text, /--dir/);
-  // No key is a picture that did not upload, never a key hunt.
-  assert.match(text, /If it finds none, the session has no key it can use: that is a picture that did not upload \(below\), not something to go and fix/);
-  assert.match(text, /After a line saying no key was found, stop uploading too/);
+  assert.match(text, /send without `--dir` first/);
+  assert.match(text, /When it says no key was found, add `--dir <the folder the session was started in>`: a session that was started in a worktree, or moved to one, needs it/);
+  // No key even then is a picture that did not upload, never a key hunt.
+  assert.match(text, /If it still finds none, the session has no key it can use: that is a picture that did not upload \(below\), not something to go and fix/);
+  assert.match(text, /After a line saying no key was found, try once more with `--dir`, then stop uploading too/);
 });
 
 test("a screenshot that does not upload never fails the build, and is reported", () => {

@@ -295,7 +295,7 @@ test("no key: one clear line, and nothing is sent", () =>
     assert.equal(r.stdout, "");
     assert.equal(
       r.stderr,
-      "run-screenshot: not uploaded: no Logbook key was found from this folder, the folder the session was started in or the worktree's main checkout. This session has no key the script can use (--dir <folder> names another folder to look under), so report this line and carry on.\n",
+      "run-screenshot: not uploaded: no Logbook key was found from this folder. Pass --dir <the folder the session was started in>; if that was given, this session has no key the script can use, so report this line and carry on.\n",
     );
     // It never sends an agent after a key.
     assert.doesNotMatch(r.stderr, /LOGBOOK_API_KEY|\.claude\.json|\bset\b/i);
@@ -372,6 +372,64 @@ test("from a git worktree somewhere else, the key is found without --dir (LOG-32
     assert.equal(requests.length, 2);
     assert.equal(evilRequests.length, 0);
     quiet(sb, r);
+  }));
+
+test("a session started in a worktree, at work in another repository: the line says --dir, and with it the picture goes up", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const git = (cwd, ...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe", env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
+    const [mine, other] = ["mine", "other"].map((name) => {
+      const [main, worktree] = [join(sb.root, name), join(sb.root, `${name}-wt`)];
+      mkdirSync(main);
+      git(main, "init", "-q");
+      git(main, "commit", "-q", "--allow-empty", "-m", "first");
+      git(main, "worktree", "add", "-q", worktree, "-b", "work");
+      return { main: realpathSync(main), worktree: realpathSync(worktree) };
+    });
+    // The entry is filed under the main checkout; the session is a worktree's, and its transcript says so.
+    writeConfig(sb, `${origin}/api/mcp/logbook`, KEY, mine.main);
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const filed = join(sb.config, "projects", mine.worktree.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(filed, { recursive: true });
+    writeFileSync(join(filed, `${session}.jsonl`), `${JSON.stringify({ type: "user", cwd: mine.worktree })}\n`);
+    const file = sb.file("empty-state.png");
+    const from = (...args) =>
+      new Promise((resolve) => {
+        const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+        execFile(process.execPath, [SCRIPT, RUN, file, ...args], { env, cwd: other.worktree, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+    let r = await from();
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /Pass --dir <the folder the session was started in>/);
+    assert.equal(requests.length, 0);
+    r = await from("--dir", mine.worktree);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(requests.map((q) => q.auth), [`Bearer ${KEY}`]);
+    quiet(sb, r);
+  }));
+
+test("a session started in a folder with its own entry still uploads with a working user-scope key", () =>
+  each(async (sb) => {
+    handler = reply(201, stored());
+    const outside = join(sb.root, "outside");
+    mkdirSync(outside);
+    const entry = (key, board) => ({ type: "http", url: `${origin}/api/mcp/${board}`, headers: { Authorization: `Bearer ${key}` } });
+    const session = "0a1b2c3d-1111-4222-8333-444455556666";
+    const folder = join(sb.config, "projects", sb.project.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${session}.jsonl`), `${JSON.stringify({ type: "user", cwd: sb.project })}\n`);
+    const file = sb.file("empty-state.png");
+    for (const [user, sent] of [[entry("lgbk_user", "user"), "lgbk_user"], [null, "lgbk_mine"]]) {
+      requests = [];
+      writeFileSync(join(sb.config, ".claude.json"), JSON.stringify({ ...(user ? { mcpServers: { logbook: user } } : {}), projects: { [sb.project]: { mcpServers: { logbook: entry("lgbk_mine", "mine") } } } }));
+      const r = await new Promise((resolve) => {
+        const env = { PATH: `${sb.bin}:${process.env.PATH}`, HOME: sb.home, CLAUDE_CONFIG_DIR: sb.config, CLAUDE_CODE_SESSION_ID: session };
+        execFile(process.execPath, [SCRIPT, RUN, file], { env, cwd: outside, timeout: 20_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+      });
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(requests.map((q) => q.auth), [`Bearer ${sent}`]);
+    }
   }));
 
 for (const [shape, twinName] of [["_", "app_v2"], [".", "app.v2"], ["/", "app/v2"]])
