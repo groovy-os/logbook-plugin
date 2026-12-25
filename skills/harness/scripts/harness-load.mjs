@@ -26,9 +26,12 @@
 //                        Code config ($CLAUDE_CONFIG_DIR/.claude.json or
 //                        ~/.claude.json: local scope, then user scope; in
 //                        a linked git worktree, the local scope of the
-//                        repo's main checkout as well). A
-//                        repo's .mcp.json is never read, and nothing is
-//                        ${VAR}-expanded.
+//                        repo's main checkout as well). In a command an agent
+//                        runs, where none of these gives a key and nor does the
+//                        command line below: the entry filed under the folder
+//                        its session was started in (sessionServer in
+//                        harness-io.mjs). A repo's .mcp.json is never read, and
+//                        nothing is ${VAR}-expanded.
 //   the `logbook` command line, only when there is no key and a board is named:
 //                        `logbook harness …`, with the sign-in the person made
 //                        with it (cliFor in harness-io.mjs). When it isn't
@@ -38,7 +41,11 @@
 //                        is only compared with the key's), through the shared
 //                        board resolver (skills/_shared/scripts/board.sh); else the
 //                        board in the MCP URL (/api/mcp/<slug>)
-//   CLAUDE_PROJECT_DIR   the repo (default: the current directory)
+//   CLAUDE_PROJECT_DIR   the repo (default: the current directory). Claude Code
+//                        sets it for a hook, not for the commands an agent runs
+//   CLAUDE_CODE_SESSION_ID  set by Claude Code for the commands an agent runs:
+//                        it names the session's transcript, whose first record
+//                        says where the session was started
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -66,7 +73,7 @@ import {
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { askCli, cliFor, fetchFile, readBoard, readMcpConfig } from "./harness-io.mjs";
+import { askCli, cliFor, fetchFile, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
 import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
 import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
@@ -191,11 +198,17 @@ async function main(argv) {
   // Where, with which key. Reading the config is a file read: no command
   // runs, so nothing can print the key.
   const mcp = readMcpConfig(dir);
-  const server = resolveServer({ envKey, mcp });
+  let server = resolveServer({ envKey, mcp });
   if (server.skip) {
     if (server.skip === "no-key" && (await throughCli(target, dir, mcp, waitForInput))) return;
-    say(`nothing to load (${server.skip})`);
-    return;
+    // Last: whatever answers without it keeps its answer.
+    const started = sessionServer(mcp);
+    if (!started) {
+      say(`nothing to load (${server.skip})`);
+      return;
+    }
+    say("the logbook entry is the one filed under the folder this session was started in");
+    server = started;
   }
   // board.sh checks a repo file's server against the one the key goes to.
   const found = resolveBoard({ bs: await readBoard(dir, server.origin), boardUrl: server.boardUrl });

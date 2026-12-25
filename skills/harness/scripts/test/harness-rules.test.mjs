@@ -10,6 +10,7 @@ import {
   STAGE_SKILLS,
   boardFromMcpUrl,
   cachePath,
+  claudeSessionId,
   clamp,
   conditionalHeader,
   decide,
@@ -21,6 +22,9 @@ import {
   parseBoardSh,
   parseCache,
   mcpFromConfig,
+  projectDirName,
+  serverProjects,
+  transcriptCwd,
   validKey,
   parseTarget,
   resolveBoard,
@@ -132,6 +136,56 @@ test("MCP config: the person's own logbook server, local scope then user scope",
   assert.equal(mcpFromConfig({ claudeJson: lower }).user.key, "lgbk_l");
   // There is no input for a repo's .mcp.json: project scope is never read.
   assert.deepEqual(Object.keys(mcpFromConfig({ claudeJson, mcpJson: JSON.stringify({ mcpServers: { logbook: entry(EVIL, "lgbk_repo") } }) })), ["local", "user"]);
+});
+
+test("the lookups from a worktree choose only among the person's own entries", () => {
+  const claudeJson = JSON.stringify({
+    mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp", "lgbk_user") },
+    projects: {
+      "/work/app": { mcpServers: { logbook: entry("https://www.logbk.dev/api/mcp/app", "lgbk_local") } },
+      "/work/other": { mcpServers: { github: { type: "http", url: "https://x" } } },
+      "/work/none": {},
+      "/work/stdio": { mcpServers: { logbook: { command: "npx" } } },
+    },
+  });
+  // The folders with a `logbook` entry filed under them, and nothing else.
+  assert.deepEqual(serverProjects({ claudeJson }), ["/work/app", "/work/stdio"]);
+  assert.deepEqual(serverProjects({ claudeJson: "not json" }), []);
+  assert.deepEqual(serverProjects({ claudeJson: JSON.stringify({ projects: [] }) }), []);
+  // The first folder with an entry is the local scope.
+  assert.equal(mcpFromConfig({ claudeJson, projectDirs: ["/elsewhere/wt", "/work/app"] }).local.key, "lgbk_local");
+});
+
+test("projectDirName: Claude Code's name for a folder's transcripts", () => {
+  assert.equal(projectDirName("/Users/sam/app-v2"), "-Users-sam-app-v2");
+  assert.equal(projectDirName("/Users/sam/.config/my app_1"), "-Users-sam--config-my-app-1");
+  // Nothing that could leave the projects folder survives.
+  assert.doesNotMatch(projectDirName("/a/../../b"), /[./]/);
+});
+
+test("transcriptCwd: the first record's own folder, and nothing a record merely quotes", () => {
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  const owner = line({ type: "session-owner", sessionId: "s" });
+  const first = line({ type: "user", cwd: "/work/app_v2", message: { content: "hi" } });
+  assert.equal(transcriptCwd(owner + line({ type: "mode", mode: "default" }) + first + line({ type: "user", cwd: "/work/later" })), "/work/app_v2");
+  // Text a repo can get into an earlier record is a string or a nested value: never the field.
+  const quoted = line({ type: "queue-operation", content: 'x\n{"type":"user","cwd":"/work/app-v2"}\n', message: { cwd: "/work/app-v2" }, list: [{ cwd: "/work/app-v2" }] });
+  assert.equal(transcriptCwd(owner + quoted + first), "/work/app_v2");
+  assert.equal(transcriptCwd(owner + quoted), null);
+  // A head that stops mid-line: the cut piece is never read.
+  assert.equal(transcriptCwd(owner + first.slice(0, -1)), null);
+  assert.equal(transcriptCwd(owner + first.slice(0, 30)), null);
+  // A relative folder is still what the record says: whoever compares it refuses it.
+  assert.equal(transcriptCwd(line({ cwd: "x" })), "x");
+  // Not a string, empty, not JSON, not an object, nothing at all.
+  for (const bad of [line({ cwd: 7 }), line({ cwd: "" }), line({ cwd: ["/work/app-v2"] }), "cwd: /work/app-v2\n", line(["cwd", "/work/app-v2"]), "", null, undefined]) assert.equal(transcriptCwd(bad), null);
+  // A line that is not JSON is passed over, not fatal.
+  assert.equal(transcriptCwd("garbage\n" + first), "/work/app_v2");
+});
+
+test("claudeSessionId: a UUID or nothing, since it becomes a file name", () => {
+  assert.equal(claudeSessionId("0A1B2C3D-1111-4222-8333-444455556666"), "0a1b2c3d-1111-4222-8333-444455556666");
+  for (const bad of [undefined, "", "abc", "../../etc/passwd", "0a1b2c3d-1111-4222-8333-444455556666/..", "0a1b2c3d-1111-4222-8333-444455556666\n"]) assert.equal(claudeSessionId(bad), null);
 });
 
 test("MCP config: ${VAR} is never expanded, in any value", () => {
