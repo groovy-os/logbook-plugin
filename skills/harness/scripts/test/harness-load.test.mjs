@@ -1305,6 +1305,7 @@ const LAYOUTS = [
   ["a real @./AGENTS.md import, AGENTS.md exported", { "CLAUDE.md": "# Ours\n\n@./AGENTS.md\n", "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
   ["the export with Windows line endings", { "CLAUDE.md": EXPORTED.replace(/\n/g, "\r\n") }, "same:CLAUDE.md"],
   ["the export with blanks at its lines' ends", { "CLAUDE.md": EXPORTED.replace(/\n/g, " \n") }, "same:CLAUDE.md"],
+  ["the import right under a heading", { "CLAUDE.md": "# Ours\n@AGENTS.md\n", "AGENTS.md": EXPORTED }, "same:AGENTS.md"],
   ["the export with the team's own notes under it", { "CLAUDE.md": `${EXPORTED}\n# Ours\n\n- Be careful.\n` }, "same:CLAUDE.md"],
   ["the export, and settings that say nothing of agent files", { "CLAUDE.md": EXPORTED, ".claude/settings.json": '{"model":"x","claudeMdExcludes":[]}' }, "same:CLAUDE.md"],
 
@@ -1328,6 +1329,14 @@ const LAYOUTS = [
   ["the person's own settings that leave agent files out", { "CLAUDE.md": EXPORTED, "../claude-config/settings.json": '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}' }, "load"],
   ["settings that can't be read as JSON", { "CLAUDE.md": EXPORTED, ".claude/settings.json": "{ // ours\n" }, "load"],
   ["agent files turned off in the environment", { "CLAUDE.md": EXPORTED }, "load", { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }],
+  ["CLAUDE.md is a link out of the project that comes back into it", { "AGENTS.md": EXPORTED, "../outside/back.md": { link: "../project/AGENTS.md" }, "CLAUDE.md": { link: "../outside/back.md" } }, "load"],
+  ["settings that turn agent files off in the environment", { "CLAUDE.md": EXPORTED, ".claude/settings.json": '{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}' }, "load"],
+  ["an export in a file over the size that is read", { "CLAUDE.md": `${EXPORTED}\n${" ".repeat(4 * 1024 * 1024)}` }, "load"],
+  ["the import in a file over the size that is read", { "CLAUDE.md": `${IMPORT}\n${" ".repeat(4 * 1024 * 1024)}`, "AGENTS.md": EXPORTED }, "load"],
+  ["the import of a file over the size that is read", { "CLAUDE.md": IMPORT, "AGENTS.md": `${EXPORTED}\n${" ".repeat(4 * 1024 * 1024)}` }, "load"],
+  ["the import inside an HTML block", { "CLAUDE.md": fence("<details>", "</details>"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import inside a code span over three lines", { "CLAUDE.md": fence("`one", "two`"), "AGENTS.md": EXPORTED }, "load"],
+  ["the import in a CLAUDE.md that links to another folder's file", { "docs/ours.md": IMPORT, "CLAUDE.md": { link: "docs/ours.md" }, "AGENTS.md": EXPORTED }, "load"],
   ["the import inside a ``` fence", { "CLAUDE.md": fence("```"), "AGENTS.md": EXPORTED }, "load"],
   ["the import inside a ~~~ fence", { "CLAUDE.md": fence("~~~"), "AGENTS.md": EXPORTED }, "load"],
   ["the import inside a single-line HTML comment", { "CLAUDE.md": "# Ours\n\n<!-- @AGENTS.md -->\n", "AGENTS.md": EXPORTED }, "load"],
@@ -1357,10 +1366,10 @@ const LAYOUTS = [
   ["a hand-written CLAUDE.md", { "CLAUDE.md": "# Our rules\n\n- Be careful.\n" }, "load"],
 ];
 
-/** A session's start in a sandbox: what it printed, and the gates it left behind. */
-async function startIn(sb, env) {
+/** A session's start in a sandbox: what it printed, and the gates it left behind. `input` says what else than a start in the project folder the hook was told. */
+async function startIn(sb, env, input = {}) {
   const t0 = Date.now();
-  const r = await start(sb, starting("startup"), env);
+  const r = await start(sb, { ...starting("startup"), cwd: sb.project, ...input }, env);
   assert.equal(r.code, 0);
   assert.ok(Date.now() - t0 < 6_000, "the session was held up");
   return { text: r.stdout, gates: loadSession(SESSION, sb.home).gates };
@@ -1489,12 +1498,126 @@ describe("the core and the copy an export left in the repo", () => {
       }
   });
 
-  test("run by hand it is the same one line, and a stage still loads from Logbook", async (t) => {
+  // Which folder's CLAUDE.md the session reads: the hook's `cwd` says, and CLAUDE_PROJECT_DIR stays where it started.
+  const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { stdio: ["ignore", "pipe", "ignore"] });
+  /** The sandbox's project as a repo whose main checkout holds the current export, and a worktree of it at `at`. */
+  const withWorktree = (sb, at, files = {}) => {
+    git(sb.project, "init", "-q", "-b", "main");
+    git(sb.project, "commit", "-q", "--allow-empty", "-m", "before the export");
+    git(sb.project, "worktree", "add", "-q", "--detach", at);
+    layOut(sb, { "CLAUDE.md": EXPORTED, ...files });
+    return at;
+  };
+  const both = async (t, prepare, env = mcpEnv()) => {
+    const [sb, other] = [sandbox(), sandbox()];
+    t.after(sb.cleanup);
+    t.after(other.cleanup);
+    handler = serve(200, GATED, { ETag: '"c1"' });
+    // `project`: the folder the session is started in, when that isn't the sandbox's own.
+    const { input, project = sb.project } = prepare(sb) ?? {};
+    const box = { ...sb, project };
+    return { sb, got: await startIn(box, env, input), plain: await startIn(other, env), again: (more) => startIn(box, env, more) };
+  };
+
+  for (const where of ["inside the project, under .claude/worktrees", "beside the project"])
+    test(`a session that went into a worktree ${where}, cut before the export: the core; back in the project: one line`, async (t) => {
+      const { sb, got, plain, again } = await both(t, (box) => ({
+        input: { source: "compact", cwd: withWorktree(box, where.startsWith("inside") ? join(box.project, ".claude", "worktrees", "a") : join(box.root, "a")) },
+      }));
+      compare(got, plain, "load");
+      compare(await again({ source: "compact" }), plain, "same:CLAUDE.md");
+      mkdirSync(join(sb.project, "src"));
+      compare(await again({ source: "compact", cwd: join(sb.project, "src") }), plain, "same:CLAUDE.md");
+    });
+
+  test("a session in another repo inside the project, above it, or in a worktree git doesn't know: the core", async (t) => {
+    for (const at of ["vendor/theirs", ".claude/worktrees/by-a-hook", ".."]) {
+      const { got, plain } = await both(t, (sb) => {
+        layOut(sb, { "CLAUDE.md": EXPORTED });
+        const cwd = join(sb.project, at);
+        mkdirSync(cwd, { recursive: true });
+        if (at.startsWith("vendor")) git(cwd, "init", "-q");
+        return { input: { cwd } };
+      });
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a hook's input with no folder in it, or one that isn't there: the core", async (t) => {
+    for (const cwd of [undefined, null, 7, "", "project", "/no/such/folder"]) {
+      const { got, plain } = await both(t, (sb) => (layOut(sb, { "CLAUDE.md": EXPORTED }), { input: { cwd } }));
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a linked CLAUDE.md, or an import, while the session is in a folder below: the core", async (t) => {
+    for (const files of [{ "AGENTS.md": EXPORTED, "CLAUDE.md": { link: "AGENTS.md" } }, { "CLAUDE.md": IMPORT, "AGENTS.md": EXPORTED }]) {
+      const { got, plain } = await both(t, (sb) => (layOut(sb, { ...files, "src/a.js": "" }), { input: { cwd: join(sb.project, "src") } }));
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a session started in a worktree that holds the export: one line, unless the main checkout's local settings may leave it out", async (t) => {
+    for (const [files, want] of [
+      [{ ".claude/settings.local.json": '{"model":"x"}' }, "same:CLAUDE.md"],
+      [{ ".claude/settings.local.json": excludes(["**/CLAUDE.md"]) }, "load"],
+    ]) {
+      const { got, plain } = await both(t, (sb) => {
+        const at = withWorktree(sb, join(sb.root, "a"), files);
+        writeFileSync(join(at, "CLAUDE.md"), EXPORTED);
+        return { project: at };
+      });
+      compare(got, plain, want);
+    }
+  });
+
+  test("a session started in a folder of a checkout: the local settings at the checkout's top count too", async (t) => {
+    for (const [value, want] of [[[], "same:CLAUDE.md"], [["**/CLAUDE.md"], "load"]]) {
+      const { got, plain } = await both(t, (sb) => {
+        git(sb.project, "init", "-q");
+        layOut(sb, { "app/CLAUDE.md": EXPORTED, ".claude/settings.local.json": excludes(value) });
+        const at = join(sb.project, "app");
+        return { project: at };
+      });
+      compare(got, plain, want);
+    }
+  });
+
+  test("a linked checkout whose main one can't be found: where its local settings are isn't known, so the core", async (t) => {
+    const { got, plain } = await both(t, (sb) => layOut(sb, { "CLAUDE.md": EXPORTED, ".git": "gitdir: /no/such/repo/.git/worktrees/a\n" }));
+    compare(got, plain, "load");
+  });
+
+  test("a project in a session's scratchpad, or under .artifact-work: the core", async (t) => {
+    for (const name of ["scratchpad", ".artifact-work"]) {
+      const { got, plain } = await both(t, (sb) => {
+        const at = join(sb.root, name, "repo");
+        mkdirSync(at, { recursive: true });
+        writeFileSync(join(at, "CLAUDE.md"), EXPORTED);
+        return { project: at };
+      });
+      compare(got, plain, "load");
+    }
+  });
+
+  test("a core with an HTML comment in it: Claude Code drops one from a CLAUDE.md, so the core", async (t) => {
+    const noted = GATED.replace("Flight Deck writes it.\n", "Flight Deck writes it.\n\n<!-- And nobody else. -->\n");
+    const { sb } = await both(t, () => {});
+    layOut(sb, { "CLAUDE.md": exportedFor("logbook", noted) });
+    handler = serve(200, noted);
+    const { text, gates } = await startIn(sb, mcpEnv());
+    assert.ok(text.startsWith(`${noted}\n# This session\n`), text);
+    assert.deepEqual(gates, ["log-first", "closing-check"]);
+  });
+
+  test("run by hand it is the core, whatever folder that is in, and a stage still loads from Logbook", async (t) => {
     const sb = sandbox();
     t.after(sb.cleanup);
     layOut(sb, { "CLAUDE.md": EXPORTED });
     handler = serve(200, GATED);
-    assert.equal((await load(sb, "core", mcpEnv())).stdout, SAME("CLAUDE.md"));
+    assert.equal((await load(sb, "core", mcpEnv())).stdout, GATED);
+    // Another event's input is no start either.
+    assert.equal((await start(sb, { ...starting("startup"), cwd: sb.project, hook_event_name: "PreToolUse" }, mcpEnv())).stdout, GATED);
     requests = [];
     handler = serve(200, BUILD, { ETag: '"b1"' });
     assert.equal((await load(sb, "build", mcpEnv())).stdout, BUILD);

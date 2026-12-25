@@ -239,7 +239,8 @@ team wrote is retired the same way (LOG-250): replaced, in the same commit, with
 pointer that opens with the notice and says the rules now live in the harness, exported to
 the root CLAUDE.md. It holds no copy of the core, so a session doesn't load it twice
 (`retired` in the result). A pointer an earlier export wrote is left as it is, and a
-`.claude/CLAUDE.md` that is a link is never written through. When CLAUDE.md or AGENTS.md
+`.claude/CLAUDE.md` that is a link is never written through: it stays, sessions still load
+it, and the report says so (`claude_dir_md` in the result). When CLAUDE.md or AGENTS.md
 on the base is a link to `.claude/CLAUDE.md`, the export stops (dry run included) with
 "CLAUDE.md is a link on the base branch: the export won't write through it": a pointer
 there would leave sessions with no core.
@@ -254,7 +255,9 @@ keeps its gates and prints the session's card, and compares the exported copy wi
 one. While they are the same, it says so in one line and doesn't print the core a second
 time. Once the harness changes, or someone edits the copy, it says in one line that the
 copy differs and prints the live core. So an old export never holds back a changed rule; a
-new export makes the two the same again.
+new export makes the two the same again. It leaves the core out only when it is sure that
+the session reads that very text; what counts as doubt is under **Loading the harness into
+sessions**.
 
 | File | Holds |
 |---|---|
@@ -367,9 +370,29 @@ exits `0`:
 | no key, and a `logbook` command line signed in | what it answers: the file, or its cached copy marked stale |
 | no key, and that isn't installed, isn't signed in, fails or takes 5 seconds | nothing |
 | `.logbook/logbook.json` names another server than the key's | one line, "Harness not loaded. …", without a request |
-| `core`, and the project's CLAUDE.md (a link inside the project followed) holds an exported copy of it: this board's notice on line 1, then the core, then the export's `# The rest of this harness` heading. Or CLAUDE.md really imports AGENTS.md (an `@AGENTS.md` line outside code fences and HTML comments) and AGENTS.md holds it | fetched or cached as above, then compared. The same text, line endings and blanks at a line's end aside: one line, "Harness core not loaded twice. …", with the export's date, in place of the core. Another text: one line, "Exported copy differs. …", then the core as above |
-| `core`, and a copy that doesn't count: an exported AGENTS.md alone, another board's export, a pointer, a notice over other text, a fenced or commented import, a link out of the project, settings that may keep Claude Code from reading CLAUDE.md (`claudeMdExcludes`, `managed-only`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`), nothing served and nothing cached | what it prints with no copy there: a core printed twice is the safe side |
+| `core` at a session's start, and it is sure that the session reads an exported copy of it in the project's files (below) | fetched or cached as above, then compared. The same text, line endings and blanks at a line's end aside: one line, "Harness core not loaded twice. …", with the export's date, in place of the core. Another text: one line, "Exported copy differs. …", then the core as above |
+| `core`, and any doubt about that; or nothing served and nothing cached | what it prints with no copy there: a core printed twice is the safe side |
 
+- **When an exported copy counts.** The project's CLAUDE.md opens with this board's notice,
+  the core and the export's `# The rest of this harness` heading, or it really imports an
+  AGENTS.md that does (an `@AGENTS.md` line of its own, not in code, a comment or an HTML
+  block). Each of these is doubt, and prints the core:
+  - **The session may read another folder's CLAUDE.md**: it has gone into another checkout (a
+    worktree, `/cd`), or out of the project's folder; the hook wasn't told where it is; or it
+    is a run by hand. In a folder below the project's, a linked or imported copy doesn't count.
+  - **Claude Code may not load the file**: `claudeMdExcludes`, `managed-only` or
+    `CLAUDE_CODE_DISABLE_CLAUDE_MDS` in the environment, in your own settings, or in the
+    settings of the project, its checkout or the main checkout of its worktree; settings that
+    aren't JSON; a file over 4 MiB; a link out of the project; a project inside a session's
+    scratchpad or a folder named `.artifact-work`.
+  - **Claude Code may drop part of it**: a core with an HTML comment in it, which it takes out
+    of a CLAUDE.md.
+  - An exported AGENTS.md alone, another board's export, or a pointer is no copy.
+- **What it can't see.** A session started with `--setting-sources` (or an Agent SDK
+  `settingSources`) that leaves out `project`, or with one of the settings above in
+  `--settings` or in an organization's managed settings, doesn't load the project's CLAUDE.md, and no hook is
+  told. On a repo that holds a current export, such a session gets the one line and not the
+  core. Its gates and card are as always. Run the loader by hand there, or don't export.
 - **The key, and where it may go.** The key and the server come only from you, never from
   a file in the repo.
   - The key is `LOGBOOK_API_KEY`, or the `Authorization: Bearer` header of the `logbook`

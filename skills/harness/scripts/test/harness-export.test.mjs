@@ -624,6 +624,8 @@ describe("exportHarness (stub board client)", () => {
   // loads as CLAUDE.md or AGENTS.md), and the dry run says so too, before anything is planned
   // as "the always-on core". A .claude/CLAUDE.md that links to a root file is left alone.
   const OWN = "# Our rules, kept under .claude/\n\n- Be careful.\n";
+  // Said of one that is there and not retired, since a session goes on loading it; not of a pointer.
+  const STAYS = "`.claude/CLAUDE.md` is not touched, and still loads in sessions.";
   const LINK_LAYOUTS = [
     ["CLAUDE.md links to .claude/CLAUDE.md", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": ".claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
     ["CLAUDE.md links to ./.claude/CLAUDE.md", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": "./.claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
@@ -631,6 +633,7 @@ describe("exportHarness (stub board client)", () => {
     ["CLAUDE.md links to a pointer in .claude/CLAUDE.md", { ".claude/CLAUDE.md": "POINTER" }, { "CLAUDE.md": ".claude/CLAUDE.md" }, "refuse:CLAUDE.md"],
     [".claude/CLAUDE.md links to ../CLAUDE.md", {}, { ".claude/CLAUDE.md": "../CLAUDE.md" }, "keep-link"],
     [".claude/CLAUDE.md links to ../AGENTS.md", {}, { ".claude/CLAUDE.md": "../AGENTS.md" }, "keep-link"],
+    [".claude/CLAUDE.md links to the team's docs/rules.md", { "docs/rules.md": OWN }, { ".claude/CLAUDE.md": "../docs/rules.md" }, "keep-link"],
     ["CLAUDE.md links to AGENTS.md beside a .claude/CLAUDE.md of the team's", { ".claude/CLAUDE.md": OWN }, { "CLAUDE.md": "AGENTS.md" }, "pointer"],
   ];
 
@@ -655,7 +658,9 @@ describe("exportHarness (stub board client)", () => {
         assert.equal(git(repo, "show", "origin/main:.claude/CLAUDE.md") + "\n", files[".claude/CLAUDE.md"] === "POINTER" ? pointer : OWN);
         return;
       }
-      const { result } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+      const { result, report } = await exportHarness({ repo, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+      assert.equal(result.claude_dir_md, want === "keep-link");
+      assert.equal(report.includes(STAYS), want === "keep-link", report);
       if (want === "keep-link") {
         assert.deepEqual(result.retired, []);
         assert.equal(git(repo, "ls-tree", result.branch, ".claude/CLAUDE.md").split(/\s+/)[0], "120000", "still a link");
@@ -668,6 +673,20 @@ describe("exportHarness (stub board client)", () => {
       }
     });
   }
+
+  test("the export says when a .claude/CLAUDE.md stays and still loads, by a name in another case too, and not of an earlier export's pointer", async (t) => {
+    const pointer = planExport({ board: "pantry", date: "2026-11-01", ...FIXTURE, retire: [".claude/CLAUDE.md"] }).files.find((f) => f.path === ".claude/CLAUDE.md").text;
+    const repo = newRepo({ ".claude/claude.md": OWN });
+    const said = async (r) => {
+      const { result, report } = await exportHarness({ repo: r, client: stubClient(FIXTURE), board: "pantry", date: DATE });
+      assert.equal(result.claude_dir_md, report.includes(STAYS));
+      return result.claude_dir_md;
+    };
+    assert.equal(await said(newRepo({ ".claude/CLAUDE.md": pointer })), false);
+    assert.equal(await said(newRepo()), false);
+    // On a disk that tells the two names apart, nothing loads as .claude/CLAUDE.md.
+    assert.equal(await said(repo), existsSync(join(repo, ".claude", "CLAUDE.md")));
+  });
 
   test("an earlier export's skill folder is rewritten in place", async () => {
     const plan = planExport({ board: "pantry", date: "2026-11-01", ...FIXTURE });
@@ -736,7 +755,7 @@ describe("harness-export.mjs over HTTP", () => {
     server.close();
   });
 
-  function runScript(repo, args, env = {}, script = SCRIPT) {
+  function runScript(repo, args, env = {}, script = SCRIPT, input = "") {
     const home = mkdtempSync(join(scratch, "home-"));
     const config = mkdtempSync(join(scratch, "config-"));
     writeFileSync(
@@ -745,12 +764,14 @@ describe("harness-export.mjs over HTTP", () => {
     );
     const { LOGBOOK_API_KEY, LOGBOOK_BOARD, ...rest } = GIT_ENV;
     return new Promise((resolve) => {
-      execFile(
+      const p = execFile(
         process.execPath,
         [script, repo, ...args],
         { env: { ...rest, HOME: home, CLAUDE_CONFIG_DIR: config, ...env }, timeout: 30_000 },
         (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }),
       );
+      p.stdin.on("error", () => {});
+      p.stdin.end(input);
     });
   }
 
@@ -780,13 +801,14 @@ describe("harness-export.mjs over HTTP", () => {
     requests = [];
     files = FIXTURE;
     const { worktree } = JSON.parse((await runScript(repo, ["--date", DATE, "--json"])).stdout);
-    const load = async () => (await runScript("core", [], { CLAUDE_PROJECT_DIR: worktree }, LOADER)).stdout;
-    assert.match(await load(), /^> \*\*Harness core not loaded twice\.\*\* This repo's CLAUDE\.md, exported on 2026-12-06, [^\n]+\n$/);
+    const starts = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "5e551011-0000-4000-8000-000000000001", cwd: worktree });
+    const load = async () => (await runScript("core", [], { CLAUDE_PROJECT_DIR: worktree }, LOADER, starts)).stdout;
+    assert.match(await load(), /^> \*\*Harness core not loaded twice\.\*\* This repo's CLAUDE\.md, exported on 2026-12-06, [^\n]+\n\n# This session\n/);
     const changed = CORE.replace("Flight Deck writes it.", "Flight Deck writes it, and nobody else.");
     files = { ...FIXTURE, core: { markdown: changed, headers: {} } };
     const now = await load();
     assert.match(now, /^> \*\*Exported copy differs\.\*\* [^\n]+\n\n# Harness core: Pantry\n/);
-    assert.ok(now.endsWith(changed));
+    assert.ok(now.includes(`\n${changed}\n# This session\n`));
   });
 
   test("no harness on the board: exit 0, says so, writes nothing", async () => {

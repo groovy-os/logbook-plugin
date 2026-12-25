@@ -7,11 +7,12 @@
 //
 // A repo may hold a copy of the core, written by `/logbook:harness export`. The
 // core is fetched and its gates are read all the same; only its text is left
-// out, for one line, and only when the file the session reads (the project's
-// CLAUDE.md, or an AGENTS.md it really imports) holds the very core that was
-// fetched, or the cached one when Logbook can't be reached. A copy that
-// differs gets one line too, before the core. In any case of doubt the core
-// prints as if there were no copy: twice is the safe side.
+// out, for one line, and only at a session's start where it is sure that the
+// session reads that very text (the core that was fetched, or the cached one when
+// Logbook can't be reached) in the project's CLAUDE.md, or in an AGENTS.md it
+// really imports. A copy that differs gets one line too, before the core. Every
+// doubt prints the core as if there were no copy: twice is the safe side
+// (coreInSession in harness-rules.mjs).
 //
 // Prints the file as markdown; the cached copy marked stale when Logbook can't
 // be reached; one "Harness unavailable" line when it can't and there is no
@@ -55,9 +56,13 @@
 //                        it names the session's transcript, whose first record
 //                        says where the session was started
 //   CLAUDE_CODE_DISABLE_CLAUDE_MDS, and settings.json in the person's Claude
-//                        Code config and the project's .claude/ (settings.local.json
-//                        too): only whether one may keep the session from reading
+//                        Code config and in .claude/ (settings.local.json too) of
+//                        the project, its checkout and that one's main checkout:
+//                        only whether one may keep the session from reading
 //                        CLAUDE.md, so that a copy of the core there doesn't count
+//   the hook's `cwd`     the folder the session is in now, which decides whose
+//                        CLAUDE.md it reads: CLAUDE_PROJECT_DIR stays where the
+//                        session started
 //   LOGBOOK_HARNESS_DEBUG=1  say on stderr why nothing was printed
 //
 // The cache is ~/.logbook/harness/<server host>/<board>/. It holds the files
@@ -68,9 +73,9 @@
 // the fetch are harness-io.mjs's, shared with harness-export.mjs); every
 // decision is in harness-rules.mjs.
 
-import { closeSync, constants, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   CLI_TIMEOUT_MS,
   TOTAL_BUDGET_MS,
@@ -78,18 +83,18 @@ import {
   cachePath,
   cliHarness,
   conditionalHeader,
+  coreInSession,
   decide,
   exportedAgentFile,
   harnessUrl,
   isEmptyHarness,
-  mayLeaveOutAgentFiles,
   mismatchNote,
   parseCache,
   parseTarget,
   resolveBoard,
   resolveServer,
 } from "./harness-rules.mjs";
-import { askCli, cliFor, fetchFile, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
+import { askCli, checkoutOf, cliFor, fetchFile, mainCheckout, readBoard, readMcpConfig, sessionServer } from "./harness-io.mjs";
 import { gatesIn, parseHookInput, sessionId, startCard, startedFor } from "../../_shared/scripts/session-rules.mjs";
 import { forgetOld, loadSession, remember } from "../../_shared/scripts/session-store.mjs";
 
@@ -110,9 +115,9 @@ function readCache(file) {
 const HEAD_BYTES = 64 * 1024;
 
 /**
- * The first HEAD_BYTES of the plain file at `path`, as text, or null. It is
- * opened without blocking, so a FIFO or a folder by that name can't hold the
- * session up.
+ * The first HEAD_BYTES of the plain file at `path`, and the size of the whole:
+ * { text, size }, or null. It is opened without blocking, so a FIFO or a folder
+ * by that name can't hold the session up.
  */
 function readHead(path) {
   let fd = null;
@@ -120,7 +125,7 @@ function readHead(path) {
     if (!statSync(path).isFile()) return null;
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0));
     const buf = Buffer.alloc(HEAD_BYTES);
-    return buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
+    return { text: buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0)), size: fstatSync(fd).size };
   } catch {
     return null;
   } finally {
@@ -128,31 +133,65 @@ function readHead(path) {
   }
 }
 
-/** One of the project's agent files, a link followed, but not out of the project: Claude Code asks before it reads there. */
+/**
+ * One of the project's agent files, as { text, size, link }, or null. A link is
+ * followed inside the project only: Claude Code asks before it reads elsewhere.
+ * One that names a place elsewhere isn't looked up at all, since on a network
+ * path that could hold the session up.
+ */
 function agentFile(dir, name) {
   try {
-    const path = realpathSync(join(dir, name));
-    return path.startsWith(realpathSync(dir) + sep) ? readHead(path) : null;
+    const at = join(dir, name);
+    const root = realpathSync(dir);
+    const inside = (path) => [dir, root].some((folder) => path.startsWith(folder + sep));
+    const link = lstatSync(at).isSymbolicLink();
+    if (link && !inside(resolve(dir, readlinkSync(at)))) return null;
+    const path = realpathSync(at);
+    const head = path.startsWith(root + sep) ? readHead(path) : null;
+    return head && { ...head, link };
   } catch {
     return null;
   }
 }
 
+/** Where the session is, for coreInSession: the project's folder and the hook's `cwd`, as real paths, and the checkout each is in. */
+function foldersOf(dir, input) {
+  const real = (path) => {
+    try {
+      return typeof path === "string" && isAbsolute(path) ? realpathSync(path) : null;
+    } catch {
+      return null;
+    }
+  };
+  const [project, cwd] = [real(resolve(dir)), real(input && input.cwd)];
+  const [projectTop, cwdTop] = [project, cwd].map((at) => at && checkoutOf(at));
+  // A `.git` that isn't a folder belongs to a linked checkout, whose local settings are kept in the main one.
+  const main = projectTop && mainCheckout(projectTop);
+  const lost = Boolean(projectTop && !main && !lstatSync(join(projectTop, ".git")).isDirectory());
+  return { project, cwd, projectTop, cwdTop, main, lost };
+}
+
 /**
- * The copy of `core` this session gets from the project's own files
- * (exportedAgentFile), or null: also when a setting may keep Claude Code from
- * reading them, and when looking fails, which must never cost the session its core.
+ * Does this session read `core` in the project's own files: coreInSession's
+ * answer, or undefined when no file holds a copy, or looking failed, which must
+ * never cost the session its core. Everything the answer rests on is gathered
+ * here. The hook's input is waited for only when there is a copy.
  */
-function copyInRepo(dir, board, core) {
+async function copyInRepo(dir, board, core, waitForInput) {
   try {
-    if (process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS) return null;
+    const files = { "CLAUDE.md": agentFile(dir, "CLAUDE.md"), "AGENTS.md": agentFile(dir, "AGENTS.md") };
+    if (!exportedAgentFile({ "CLAUDE.md": files["CLAUDE.md"]?.text, "AGENTS.md": files["AGENTS.md"]?.text }, board, core)) return undefined;
+    const input = waitForInput ? await waitForInput() : null;
+    const folders = foldersOf(dir, input);
     const own = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-    const settings = [join(dir, ".claude", "settings.json"), join(dir, ".claude", "settings.local.json"), join(own, "settings.json")];
-    if (settings.some((file) => mayLeaveOutAgentFiles(readHead(file)))) return null;
-    return exportedAgentFile({ "CLAUDE.md": agentFile(dir, "CLAUDE.md"), "AGENTS.md": agentFile(dir, "AGENTS.md") }, board, core);
+    const places = [dir, folders.projectTop, folders.main].filter(Boolean).flatMap((folder) => ["settings.json", "settings.local.json"].map((name) => join(folder, ".claude", name)));
+    const settings = [...new Set([...places, join(own, "settings.json")])].map((file) => readHead(file)?.text);
+    const found = coreInSession({ board, core, files, input, folders, settings, env: process.env });
+    say(`an exported copy of the core: ${found.sure ? "not printed again" : "printed all the same"} (${found.because})`);
+    return found;
   } catch (err) {
     say(`could not look for an exported copy (${(err && err.name) || "error"})`);
-    return null;
+    return undefined;
   }
 }
 
@@ -234,11 +273,9 @@ async function card(waitForInput, board, core, cli) {
  */
 async function print(out, { target, dir, waitForInput, board, core, old = null, cli = false }) {
   if (target.kind === "core" && !isEmptyHarness(core)) {
-    const copy = copyInRepo(dir, board, core);
-    if (copy) say(`${copy.name} holds an exported copy of the core: ${copy.same ? "the same, so not printed again" : "not the same"}`);
-    out = besideCopy(out, copy, old);
+    out = besideCopy(out, await copyInRepo(dir, board, core, waitForInput), old);
   }
-  // The core first and at once: the card can fail, or wait, without it.
+  // The core first: the card can fail, or wait, without it.
   if (out.print) process.stdout.write(out.print.endsWith("\n") ? out.print : `${out.print}\n`);
   else say("no harness to print");
   const more = waitForInput ? await card(waitForInput, board, core, cli) : "";

@@ -281,6 +281,18 @@ function retiredFiles(top, ref) {
   });
 }
 
+/**
+ * Does the exported tree hold a .claude/CLAUDE.md that this export left as it
+ * was, so that sessions go on loading it beside the harness? A link (never
+ * written through), or a file by that name in another case on a disk that
+ * ignores it. An earlier export's pointer holds no rules, so it isn't one.
+ */
+function staysLoaded(folder, path) {
+  const at = join(folder, path);
+  if (!existsSync(at)) return false;
+  return !(lstatSync(at).isFile() && isSnapshot(readFileSync(at, "utf8")));
+}
+
 function cleanup(top, folder, branch) {
   tryGit(top, ["worktree", "remove", "--force", folder]);
   tryGit(top, ["branch", "-D", branch]);
@@ -372,6 +384,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       links,
       removed,
       retired,
+      claude_dir_md: RETIRED_FILES.some((p) => staysLoaded(folder, p)),
     };
     const report = [
       plan.report,
@@ -379,6 +392,7 @@ export async function exportHarness({ repo = ".", client, board, secrets = {}, b
       `Committed on \`${branch}\` in ${folder} (from origin/${from}), one commit.`,
       ...(links.length ? links.map((l) => `- \`${l.path}\` stays a link to \`${l.to}\`.`) : []),
       ...(removed.length ? [`Removed, written by an earlier export and not this one: ${removed.map((p) => `\`${p}\``).join(", ")}.`] : []),
+      ...(result.claude_dir_md ? ["`.claude/CLAUDE.md` is not touched, and still loads in sessions."] : []),
       "",
       `Nothing is pushed. Push with \`git -C ${folder} push -u origin refs/heads/${branch}:refs/heads/${branch}\`.`,
     ].join("\n");

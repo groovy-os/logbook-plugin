@@ -373,9 +373,11 @@ export function mismatchNote(fileServer, origin) {
 //
 // The export writes the core into CLAUDE.md and AGENTS.md, so a session there
 // would get it twice: from the file, and from the loader. The loader leaves its
-// own copy out only when the file's is the same text as the core Logbook has.
-// What a file says about itself (a notice, a date, a heading) settles nothing.
-// The gates and the card never come from the file.
+// own copy out only when it is sure that this session reads this very text from
+// the file; every doubt prints it. Twice costs a few words, left out costs the
+// team's rules. coreInSession below is the one place that is decided. What a
+// file says about itself (a notice, a date, a heading) settles nothing, and the
+// gates and the card never come from the file.
 
 /**
  * The words every file `/logbook:harness export` writes opens with (a
@@ -401,7 +403,7 @@ export function snapshotNotice({ board, date }) {
 
 const NOTICE_RE = /^> \*\*Harness snapshot\.\*\* Exported from the `([^`\n]+)` board's Logbook harness on (\d{4}-\d{2}-\d{2})\./;
 
-/** The heading the served core opens with (logbook lib/harness/delivery.ts). */
+/** The heading the core opens with, as the server writes it. */
 export const CORE_HEADING = "# Harness core: ";
 /** The heading the export writes after the core in CLAUDE.md / AGENTS.md. */
 export const EXPORT_REST_HEADING = "# The rest of this harness";
@@ -466,15 +468,19 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 /**
  * Does CLAUDE.md really import AGENTS.md? Only a line that is exactly
  * `@AGENTS.md` or `@./AGENTS.md` (up to three spaces around it; four is code)
- * counts, and only outside fenced code (``` and ~~~, an unclosed fence runs
- * to the end) and outside HTML comments, on one line or several (an unclosed
- * comment runs to the end). Inline code can't be such a line. Anything else
- * is doubt, and doubt doesn't count: the core then loads.
+ * counts, and only where nothing above it can hold it: outside fenced code
+ * (``` and ~~~, an unclosed fence runs to the end) and HTML comments (the same),
+ * and with a blank line, the file's start, a heading, a comment or another such
+ * import right above. A code span can run over several lines, and an HTML block
+ * such as <details> to the next blank line, so a line of text above is doubt;
+ * so is all that follows a <pre>, whose end a blank line isn't. Doubt doesn't
+ * count: the core then prints.
  */
 export function importsAgentsFile(text) {
   if (typeof text !== "string") return false;
   let fence = null;
   let comment = false;
+  let clear = true; // nothing that began above can hold the next line
   for (const line of linesOf(text)) {
     if (fence) {
       const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
@@ -487,7 +493,10 @@ export function importsAgentsFile(text) {
         fence = open[1];
         continue;
       }
-      if (/^ {0,3}@(?:\.\/)?AGENTS\.md {0,3}$/.test(line)) return true;
+      if (/^ {0,3}<(?:pre|script|style|textarea)\b/i.test(line)) return false;
+      if (clear && /^ {0,3}@(?:\.\/)?AGENTS\.md {0,3}$/.test(line)) return true;
+      if (line === "") clear = true;
+      else if (!/^ {0,3}(?:#{1,6}(?: |$)|<!--|@[^\s`<]+$)/.test(line)) clear = false;
     }
     // Walk the line's comment markers to know whether the next line starts inside one.
     let rest = line;
@@ -497,6 +506,7 @@ export function importsAgentsFile(text) {
         if (end < 0) break;
         comment = false;
         rest = rest.slice(end + 3);
+        if (rest.trim() !== "") clear = false;
       } else {
         const start = rest.indexOf("<!--");
         if (start < 0) break;
@@ -511,28 +521,26 @@ export function importsAgentsFile(text) {
 /**
  * Do these Claude Code settings (a settings.json's text, or null for no file)
  * leave a doubt that the session reads the project's CLAUDE.md at all?
- * `claudeMdExcludes` skips files by pattern, and "managed-only" project
- * instructions skip them all. Which files a pattern skips is not worked out:
+ * `claudeMdExcludes` skips files by pattern, "managed-only" project
+ * instructions skip them all, and so does CLAUDE_CODE_DISABLE_CLAUDE_MDS, which
+ * a settings file can set too. Which files a pattern skips is not worked out:
  * any is doubt, and so is a file that isn't JSON.
  */
 export function mayLeaveOutAgentFiles(settings) {
   if (typeof settings !== "string") return false;
   try {
-    return /"claudeMdExcludes":(?!\[\]|null)|"managed-only"/.test(JSON.stringify(JSON.parse(settings)));
+    return /"claudeMdExcludes":(?!\[\]|null)|"managed-only"|"CLAUDE_CODE_DISABLE_CLAUDE_MDS"/.test(JSON.stringify(JSON.parse(settings)));
   } catch {
     return true;
   }
 }
 
 /**
- * The copy of this board's core that the session gets from the repo's own
- * files, or null when it gets none, or that is in doubt: twice is the safe
- * side, a session with no rules is the failure (the owner's decision,
- * LOG-250). Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (as the session
- * would read them: a link followed; a file that isn't there, or can't be read,
- * as null), the session's board and the core as Logbook has it, returns
- * { name, board, date, same }: the file that holds the copy, what its notice
- * says, and whether it is that core (holdsCore).
+ * The copy of this board's core in the repo's own agent files, or null.
+ * Given `{ "CLAUDE.md": text, "AGENTS.md": text }` (null for one that isn't
+ * there or can't be read), the session's board and the core as Logbook has it,
+ * returns { name, board, date, same }: the file that holds the copy, what its
+ * notice says, and whether it is that core (holdsCore).
  *
  * CLAUDE.md must hold the copy itself, or really import AGENTS.md
  * (importsAgentsFile) while AGENTS.md holds it. An AGENTS.md with no CLAUDE.md
@@ -546,16 +554,76 @@ export function exportedAgentFile(files = {}, board = null, core = null) {
   return copy ? { name, ...copy, same: holdsCore(files[name], board, core) } : null;
 }
 
+/** Claude Code skips an agent file over this size, in bytes. */
+export const AGENT_FILE_MAX = 4 * 1024 * 1024;
+
+/** Folders whose CLAUDE.md Claude Code doesn't load: a session's scratchpad, and where it works on an artifact. */
+const UNREAD_FOLDERS = ["scratchpad", ".artifact-work"];
+
+const partsOf = (path) => (typeof path === "string" ? path.toLowerCase().split(/[\\/]+/) : []);
+const isIn = (path, folder) => path === folder || path.startsWith(/[\\/]$/.test(folder) ? folder : folder + (folder.includes("\\") ? "\\" : "/"));
+
 /**
- * What to print for a core the repo holds a copy of. `out` is decide's answer,
- * `copy` exportedAgentFile's, `old` is { fetchedAt, failure } when the core is
- * the cached one because Logbook gave none. The same core: one line in place of
- * it. Another: one line, then the core as it would print without the copy.
+ * Is it sure that this session reads `core`, this very text, from the project's
+ * own files, so that the loader may leave it out? Every check goes through here,
+ * and every doubt answers no (the owner's decision, LOG-250: twice is the safe
+ * side, a session with no rules is the failure).
+ *
+ * Given
+ *   board, core  the session's board, and the core as Logbook (or the cache) has it, uncut
+ *   files        { "CLAUDE.md", "AGENTS.md" }: each { text, size, link }, `link` when it is one, or null
+ *   input        the SessionStart hook's input; null when it wasn't one (a run by hand)
+ *   folders      real paths: `project` (where `files` are) and `cwd` (the input's), and the top
+ *                folder of the checkout each is in (`projectTop`, `cwdTop`; null for none).
+ *                `lost`: the project is in a linked checkout whose main one wasn't found
+ *   settings     the text of every settings file the session may use
+ *   env          the environment
+ * returns { sure, because, copy }: why, in a few words for the debug line, and
+ * exportedAgentFile's copy when there is something to say of it (it is the core,
+ * or the session reads another text there).
  */
-export function besideCopy(out, copy, old = null) {
+export function coreInSession({ board = null, core = null, files = {}, input = null, folders = {}, settings = [], env = {} } = {}) {
+  const print = (because, copy = null) => ({ sure: false, because, copy });
+  const claude = files["CLAUDE.md"];
+  const copy = exportedAgentFile({ "CLAUDE.md": claude && claude.text, "AGENTS.md": files["AGENTS.md"] && files["AGENTS.md"].text }, board, core);
+  if (!copy) return print("no copy in a file sessions read here");
+
+  // Which folder's files this session reads: those of the folder it is in now,
+  // and above. It may have moved since it started (into a worktree, or by /cd).
+  const { project, cwd, projectTop = null, cwdTop = null } = folders;
+  if (!input) return print("not a session's start, so which folder's files are read isn't known");
+  if (!project || !cwd) return print("the session's folder isn't known");
+  if (cwdTop !== projectTop || !isIn(cwd, project)) return print("the session is in another checkout, or out of the project's folder");
+  if (/[\\/]\.claude[\\/]worktrees[\\/]/.test(cwd.slice(project.length))) return print("the session is in a worktree inside the project");
+  // A file that is not simply there is read only from the folder it is in.
+  const imported = copy.name !== "CLAUDE.md";
+  if ((imported || claude.link) && cwd !== project) return print("a linked or imported file, and the session is in a folder below it");
+  if (imported && claude.link) return print("the import is in a linked file, so where it leads isn't sure");
+
+  // Whether it reads them at all.
+  if ([...partsOf(cwd), ...partsOf(input.cwd)].some((part) => UNREAD_FOLDERS.includes(part))) return print("a folder whose CLAUDE.md isn't loaded");
+  if (env.CLAUDE_CODE_DISABLE_CLAUDE_MDS) return print("CLAUDE.md is turned off in the environment");
+  if (folders.lost) return print("where this checkout's local settings are isn't known");
+  if (settings.some(mayLeaveOutAgentFiles)) return print("a setting may leave CLAUDE.md out");
+  if ([claude, files[copy.name]].some((f) => !(f.size <= AGENT_FILE_MAX))) return print("a file over the size that is read");
+
+  // Whether what it reads is this text.
+  if (!copy.same) return print("another text", copy);
+  if (core.includes("<!--")) return print("the core has an HTML comment, which is dropped from a CLAUDE.md");
+  return { sure: true, because: "the same text", copy };
+}
+
+/**
+ * What to print for the core, given coreInSession's answer. `out` is decide's
+ * answer, `old` is { fetchedAt, failure } when the core is the cached one because
+ * Logbook gave none. Sure: one line in place of the core. Another text in the
+ * file the session reads: one line, then the core. Any other doubt: the core as
+ * it prints without a copy.
+ */
+export function besideCopy(out, { sure = false, copy = null } = {}, old = null) {
   if (!copy || !out.print) return out;
-  const { name, board, date, same } = copy;
-  const print = same
+  const { name, board, date } = copy;
+  const print = sure
     ? `> **Harness core not loaded twice.** This repo's ${name}, exported on ${date}, holds the \`${board}\` board's core exactly as ` +
       (old ? `the cached copy from ${formatDate(old.fetchedAt)} has it (stale: ${failureReason(old.failure)}, so these rules may be out of date)` : "Logbook has it now") +
       "; follow it there. Each stage's rules still load from Logbook.\n"
