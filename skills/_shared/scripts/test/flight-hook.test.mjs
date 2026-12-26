@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { forgetOld, loadTimers, remember, saveTimers, sessionFile, sessionsDir, timersFile } from "../session-store.mjs";
@@ -135,6 +135,9 @@ const stop = (more = {}) => ({ session_id: ID, hook_event_name: "Stop", stop_hoo
 const context = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? null : null);
 const reads = (lb) => lb.seen.filter((s) => s.path.endsWith("/pending"));
 const confirms = (lb) => lb.seen.filter((s) => s.path.endsWith("/pending/confirm"));
+/** What the read and its confirm say of the agent (LOG-807): the machine always, the rest where known. */
+const here = (more = {}) => ({ ...more, machine: hostname() });
+const hintsOf = (s) => Object.fromEntries(["branch", "worktree", "machine"].map((k) => [k, s.method === "GET" ? new URL(`http://x${s.query}`).searchParams.get(k) : s.body[k]]).filter(([, v]) => v != null));
 
 async function until(check, ms = 5_000) {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) if (check()) return true;
@@ -273,8 +276,8 @@ test("asked with confirm=1, the messages shown are confirmed once the output is 
   const r = await run("deliver", prompt(), env);
   assert.deepEqual([r.code, r.stderr], [0, ""]);
   assert.ok(context(r).includes("> Merged #212") && context(r).includes("> Taking LOG-1"));
-  assert.deepEqual(reads(lb).map((s) => [s.method, s.query]), [["GET", `?session=${ID}&confirm=1`]]);
-  assert.deepEqual(confirms(lb).map((s) => [s.method, s.path, s.auth, s.body]), [["POST", "/api/messages/acme/pending/confirm", `Bearer ${KEY}`, { session: ID, ids: [W1, N1] }]]);
+  assert.deepEqual(reads(lb).map((s) => [s.method, s.query]), [["GET", `?${new URLSearchParams({ session: ID, confirm: "1", ...here() })}`]]);
+  assert.deepEqual(confirms(lb).map((s) => [s.method, s.path, s.auth, s.body]), [["POST", "/api/messages/acme/pending/confirm", `Bearer ${KEY}`, { session: ID, ids: [W1, N1], ...here() }]]);
   assert.deepEqual(shownIds(env), [W1, N1]);
   const kept = readFileSync(sessionFile(ID, env.HOME), "utf8");
   assert.ok(!kept.includes("Merged") && !kept.includes("Sam"), "ids, never words");
@@ -420,6 +423,64 @@ test("the confirm never holds up the hook: a Logbook that never answers it costs
   assert.ok(context(r).includes("**Note**"));
   assert.ok(r.ms < 1_900, `took ${r.ms} ms`);
   assert.ok(await until(() => confirms(lb).length === 1), "sent from a process of its own");
+});
+
+// ---------------------------------------------------------------------------
+// Which agent asks (LOG-807)
+
+const gitAt = (cwd, ...args) => execFileSync("git", ["-c", "user.email=a@example.com", "-c", "user.name=a", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "ignore" });
+/** A repository with one commit, on `branch`, and its top folder as git prints it. */
+function repoOn(env, branch) {
+  const dir = join(env.HOME, "proj");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  gitAt(dir, "init", "-q");
+  gitAt(dir, "commit", "-q", "--allow-empty", "-m", "start");
+  gitAt(dir, "checkout", "-q", "-b", branch);
+  return { dir, top: execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8" }).trim() };
+}
+
+test("in a repository the read and its confirm name the branch, the top folder and the machine, from a folder inside it too", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ confirm: true, messages: [msg(W1, "warning")] }) });
+  const env = place(t, lb.url, CLAIMED);
+  const { dir, top } = repoOn(env, "feat/search");
+  // The folder the session is in now, not the one it started in.
+  const r = await run("deliver", { ...prompt(), cwd: join(dir, "src") }, env);
+  assert.deepEqual([r.code, r.stderr], [0, ""]);
+  assert.ok(context(r).includes("**Warning**"));
+  const named = here({ branch: "feat/search", worktree: top });
+  assert.deepEqual(reads(lb).map(hintsOf), [named]);
+  assert.equal(reads(lb)[0].session, ID);
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: ID, ids: [W1], ...named }], "the confirm sends what the read sent");
+  // Detached: no branch, as the agent reports none.
+  gitAt(dir, "checkout", "-q", "--detach");
+  lb.seen.length = 0;
+  await run("deliver", { ...prompt(), cwd: dir }, env);
+  assert.deepEqual(reads(lb).map(hintsOf), [here({ worktree: top })]);
+});
+
+test("outside a repository the read and its confirm name only the machine: no branch, no worktree", async (t) => {
+  const lb = await logbook(t, { pending: () => ({ confirm: true, messages: [msg(N1, "note")] }) });
+  const env = place(t, lb.url, CLAIMED);
+  assert.ok(context(await run("deliver", { ...prompt(), cwd: join(env.HOME, "plain") }, env)).includes("**Note**"));
+  assert.deepEqual(reads(lb).map(hintsOf), [here()]);
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: ID, ids: [N1], ...here() }]);
+});
+
+test("a Logbook that doesn't know the hints ignores them: the hook reads, shows and confirms as before", async (t) => {
+  let waiting = [msg(W1, "warning")];
+  // As an older Logbook does: the read takes only `session` and `confirm`, the confirm only `session` and `ids`.
+  const lb = await logbook(t, {
+    pending: () => ({ confirm: true, messages: waiting }),
+    confirmed: (board, body) => ((waiting = waiting.filter((m) => !body.ids.includes(m.id))), 200),
+  });
+  const env = place(t, lb.url, CLAIMED);
+  repoOn(env, "work");
+  const input = { ...prompt(), cwd: join(env.HOME, "proj") };
+  assert.ok(context(await run("deliver", input, env)).includes("**Warning**"));
+  assert.deepEqual(confirms(lb).map((s) => s.body.ids), [[W1]]);
+  assert.equal((await run("deliver", input, env)).stdout, "", "shown once");
+  assert.equal(reads(lb).length, 2);
+  assert.equal(confirms(lb).length, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -961,7 +1022,8 @@ test("from a folder of the repository, with the entry filed under its top: what 
   await run("reported", claimed(), env);
   await run("reported", reportsTree(wt), env);
   assert.ok(context(await run("deliver", prompt(), env)));
-  assert.deepEqual(confirms(lb).map((s) => [s.path, s.body]), [["/api/messages/acme/pending/confirm", { session: ID, ids: [W1] }]]);
+  // From the worktree the session reported, as it reported it, and that worktree's branch.
+  assert.deepEqual(confirms(lb).map((s) => [s.path, s.body]), [["/api/messages/acme/pending/confirm", { session: ID, ids: [W1], ...here({ branch: "work", worktree: wt }) }]]);
   writeFileSync(join(wt, "src/shell.ts"), "x");
   await run("touched", pre("Write", { file_path: join(repo, "src/edited.ts"), content: "x" }), env);
   await run("reported", stop(), env);
@@ -984,7 +1046,8 @@ test("in the background, messages are read and confirmed, and files sent, under 
   await run("reported", as(FORK, reportsTree(wt)), env);
   assert.ok(context(await run("deliver", as(FORK, prompt()), env)));
   assert.deepEqual(reads(lb).map((s) => s.session), [FORK]);
-  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1] }]);
+  // Its own worktree, never the one that terminal reported.
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1], ...here({ branch: "work", worktree: wt }) }]);
   writeFileSync(join(wt, "src/shell.ts"), "x");
   writeFileSync(join(theirs.wt, "src/theirs.ts"), "x");
   saveTimers(FORK, { flushAt: 0, sentAt: 0, [scanKey(wt)]: 0 }, at.HOME);
@@ -1015,5 +1078,5 @@ test("a forked session: the worktree the first session reported is not looked in
   assert.deepEqual(sent(lb).map((s) => [s.args.session, s.args.touches]), [[FORK, ["src/fork.ts"]]]);
   // A message the first session was shown and confirmed is not taken for one the fork was shown.
   assert.ok(context(await run("deliver", as(FORK, prompt()), env))?.includes("Merged #212"));
-  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1] }]);
+  assert.deepEqual(confirms(lb).map((s) => s.body), [{ session: FORK, ids: [W1], ...here({ branch: "work", worktree: wt }) }]);
 });

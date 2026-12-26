@@ -568,6 +568,16 @@ as before: it counts a message delivered when it answers, so an answer that come
 hook stopped waiting is never shown between turns (it still waits, unconfirmed, in your inbox:
 `check_inbox`, and Flight Deck).
 
+**The read says which agent asks.** Several of your agents can report one session id (a
+subagent reports its parent's). So the read and its confirm also send `branch`, `worktree` and
+`machine`, as the agent sends them to `report_run`: the worktree the session reported for the
+log it works on (else the top folder of the one it is in), that folder's branch (none when
+detached or outside a repository), and the host name. With them Logbook hands this agent its own
+copy of a message you sent to the board, instead of one copy shared, and spaced out, between all
+the agents with that id. It costs one `git rev-parse` and no extra request. A value over
+`report_run`'s limit (255, 300 and 200 characters) is left out rather than cut, since a cut
+value could never match. A Logbook without them ignores them.
+
 **What an agent edits and where it will merge.** Logbook can only warn two agents about a
 collision if it knows what each is changing. While the session has a claimed log (one it
 claimed or joined to work on; a log Flight Deck started the terminal for is not a claim), the
