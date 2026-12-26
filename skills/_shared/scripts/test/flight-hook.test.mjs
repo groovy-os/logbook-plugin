@@ -106,9 +106,13 @@ async function logbook(t, { pending = null, tools = FULL, stored = {}, inbox = [
   });
   return { seen, delivered, waiting, url: `http://127.0.0.1:${server.address().port}/api/mcp` };
 }
-/** A Logbook with #218, #219 and the quiet calls (the PR body's "Server change needed"). */
+/**
+ * A Logbook with #218, #219 and the quiet calls (the PR body's "Server change needed"), and
+ * `expects` (LOG-604): the hook never sends it, since a reply's `overlaps` silences the run's
+ * own warnings and nobody reads a hook's reply. The exact arguments asserted below prove it.
+ */
 const FULL = [
-  { name: "report_run", inputSchema: { properties: { touches: { type: "array" }, base_branch: { type: "string" }, quiet: { type: "boolean" } } } },
+  { name: "report_run", inputSchema: { properties: { touches: { type: "array" }, base_branch: { type: "string" }, quiet: { type: "boolean" }, expects: { type: "array" }, repo: { type: "string" } } } },
   { name: "send_message", inputSchema: { properties: { kind: { enum: ["note", "warning", "status"] }, quiet: { type: "boolean" } } } },
 ];
 /** #218 and #219 deployed, the quiet calls not yet. */
@@ -526,6 +530,7 @@ test("with a claim: touches and the base go with report_run, and claim, pull req
   assert.equal(withPaths.length, 1, "once: nothing changed after the stop");
   assert.deepEqual(withPaths[0].args, { ref: "LOG-12", session: ID, touches: ["src/app.ts", "src/util.ts"], base_branch: "develop", quiet: true });
   assert.ok(lb.seen.every((s) => s.auth === `Bearer ${KEY}` && !JSON.stringify(s.args ?? {}).includes("secret")));
+  assert.ok(lb.seen.every((s) => !Object.hasOwn(s.args ?? {}, "expects") && !Object.hasOwn(s.args ?? {}, "repo")), "a hook never names expects or repo, though Logbook takes them");
   assert.equal(lb.seen.filter((s) => s.rpc === "tools/list").length, 1, "what Logbook takes is asked once");
   const calls = lb.seen.filter((s) => s.rpc === "tools/call");
   assert.ok(calls.length >= 5 && calls.every((s) => s.args.quiet === true), "every call the flush makes is quiet, the ref-only read included");

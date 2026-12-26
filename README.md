@@ -625,6 +625,22 @@ a later flush, at most three times, and a log whose reports Logbook refuses thre
 run closed, say) is left alone until it is claimed again. A status for something more than an
 hour old is not posted. A session that has claimed no log sends nothing.
 
+**What an agent expects to change, and whether a shared file conflicts.** The hooks never send
+`expects`. Where Logbook's claim takes it, `logbook:build` names the files its log's brief
+names (checked against the repository first, paths only) on its claim, and tells you of any
+`overlaps` the reply lists (another log's run that has changed, or expects to change, the same
+files) before it changes code, then carries on. Logbook sends a run no warning for what a reply's
+`overlaps` named, which is why only a call an agent reads carries them. When a warning about
+shared files names a pull request or a branch, the agent first trial-merges its branch with
+it (`skills/_shared/scripts/trial-merge.mjs`, git 2.38 or later, and `gh` for a pull request,
+named by its URL, or by number with the files the warning names, since a warning can name
+another repository's pull request; `README.md`, `CLAUDE.md`, `AGENTS.md` and `CHANGELOG.md`
+count for nothing there, as nearly every change edits them) and tells you the answer with the warning: it merges cleanly (which does not prove the two work
+together), it conflicts in these files because of this work, or the other side only conflicts
+where it already conflicts with its base, listed apart. The trial changes no file, index or
+ref: it fetches the two commits with nowhere to store them and merges in memory. When it
+can't run, the agent says so in one line and passes the warning on as it came.
+
 ---
 
 ## Which board

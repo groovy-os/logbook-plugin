@@ -23,6 +23,7 @@ This session's Claude session id, which "Which session id" names third: `${CLAUD
 2. **Find your session id**, as "Which session id" says. Use the same one for every log you dispatch in this session, and never write it anywhere but the `session` argument and a builder's dispatch.
 3. **Join each log's run as lead**, exactly as the shared section says: its conditions, its call, and what to do when the log has no run yet or the join fails. When the conditions do not hold, the section says to make no join call at all.
 4. **Give each builder a session id of its own**, as the shared section says, and tell it in its dispatch that you are on the log's run and build nothing. A reviewer gets none, and writes nothing to the log: its verdict is yours to report, as the shared section's last paragraph says.
+   When you already know which files a builder's log will change (you read its brief, or a triage listed them), name them in its dispatch: when the claim tool's schema has `expects`, it sends them on its claim and tells you of any overlaps the reply lists (`logbook:build`, "Expected files at the claim"). Pass those lines on to your person.
 5. **Dispatch.** A join that did not land never holds the dispatch and is never a failure of the work. Say once, in your report to the person, which joins did not land and why.
 
 If you claimed the log and build it yourself, you are not its lead: the shared section says what you send instead when you start a helper or a reviewer.
