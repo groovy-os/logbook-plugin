@@ -47,6 +47,7 @@ as [Which board](#which-board) explains.
 | `/logbook:ux` | Runs a front-end log through the UX depth gauntlet and attaches a `ux-spec.md` build contract to it. | A front-end log is endpoint-shaped and would otherwise ship as a thin v0. |
 | `/logbook:plan` | Groups ready logs into collision-aware batches by footprint, size, and risk. | You have a pile of ready work and want a sane build order. |
 | `/logbook:loop` | The orchestrator: pulls a batch and drives build → review → fix → PR for each log. Each build reports into the log's run as it works. | You want work actually done, mostly unattended. |
+| `/logbook:autopilot LOG-N` | Takes one log through research, a stored plan, build, verification, a fresh-eyes review and packaging, with nobody to ask, and reports each stage into the log's run. A run your Autopilot queue started waits for your approval of the plan when your settings ask for it. Never merges. | You want one log taken all the way to a reviewed pull request while you are away. |
 | `/logbook:merge` | Lands finished PRs in dependency order and handles the merge cascade. | Branches are green and stacked up waiting to go in. |
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
@@ -56,7 +57,8 @@ as [Which board](#which-board) explains.
 | `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it, `export` writes a snapshot of it into the repo as one pull request. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
-you type. `/logbook:loop` invokes them per log; you never call them directly.
+you type. `/logbook:loop` invokes them per log, and `/logbook:autopilot` follows them; you never
+call them directly.
 
 `logbook:dispatch` is a third skill for agents, not a command you type: an agent that hands a
 log to a builder or reviewer subagent by hand, outside the loop, runs it first, so it joins
@@ -154,6 +156,42 @@ hits the fix-round cap shows as waiting on a person, with the recurring objectio
 newest step. The orchestrator also reports its batch claim on each log and each fix round the
 builder pushes, and reads the run's messages in each reply (see **Several agents on one log**
 above).
+
+---
+
+## Autopilot: one log, nobody to ask
+
+`/logbook:autopilot LOG-123` works one log alone, from research to a reviewed pull request. It
+is about being hands-off, not about speed: you read the plan and the pull request, not the
+terminal.
+
+```
+readiness → research → plan → build → verify → review → package
+```
+
+- **The plan comes before the code.** It is stored on the back of the log. A small log gets a
+  short one. A medium or large log's plan is also picked apart by a fresh agent, which may cut
+  scope and may not add any.
+- **A plan waits for your approval only in a run your Autopilot queue started,** when your
+  settings on Logbook make plans wait. A run you start by typing the command doesn't wait: it
+  stores the plan and goes on to build it. When a plan waits, the session stops after planning,
+  asks Logbook for the decision every ten minutes, and gives up after 12 hours. Start the same
+  command again once the plan is approved, and it goes on from there. A note with your approval is
+  built in, without asking you again, unless it adds or replaces work: that makes a new version,
+  and the run says why it needs your approval.
+- **It asks on the log's run, never in the terminal,** and carries on with everything that
+  doesn't depend on the answer. The pull request lists each question nobody answered with what
+  it assumed.
+- **At most three fix rounds,** for the review and for checks that fail because of the change,
+  counted together. If something is still open after the third, it says
+  what is unresolved and stops with the pull request open. What it leaves to you on purpose
+  (publishing, deleting, spending) is listed in the pull request, and the run then says it is
+  waiting for you, not that it is ready.
+- **It never merges and never closes the log.** An extra-large log is refused: plan it as an
+  epic with `/logbook:ideate`. A log with no acceptance criteria, or a harness that can't be
+  loaded, stops it before it writes code.
+- **It needs a Logbook with plan tools.** On one without them it says so and builds the log
+  with `logbook:build`.
 
 ---
 
@@ -331,7 +369,7 @@ Each stage loads when its work starts:
 
 | Stage | Loaded by |
 |---|---|
-| `plan` (with `product.md` and the other plan docs) | `/logbook:ideate`, `/logbook:plan`, `/logbook:add`, and the `harness-plan` skill |
+| `plan` (with `product.md` and the other plan docs) | `/logbook:ideate`, `/logbook:plan`, `/logbook:add`, `/logbook:autopilot`, and the `harness-plan` skill |
 | `build` | `logbook:build` and the `harness-build` skill |
 | `design` | `/logbook:ux` and the `harness-design` skill |
 | `review` | `logbook:review` and the `harness-review` skill |
