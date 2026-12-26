@@ -39,7 +39,7 @@ export const MCP_NAME = "logbook";
 
 /** The default stages, as the server has them, and the skills that load each. */
 export const STAGE_SKILLS = {
-  plan: ["ideate", "plan", "add"],
+  plan: ["ideate", "plan", "add", "autopilot"],
   build: ["build"],
   design: ["ux"],
   review: ["review"],
