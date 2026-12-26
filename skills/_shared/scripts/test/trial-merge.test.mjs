@@ -26,7 +26,10 @@ import {
   parseMergeTree,
   parsePr,
   parseSymref,
+  COMMON_FILES,
+  isCommonFile,
   namesAny,
+  numberOnlyRefusal,
 } from "../trial-merge-rules.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "trial-merge.mjs");
@@ -40,7 +43,9 @@ test("arguments: one of --pr or --branch, names git cannot take as options refus
   assert.deepEqual(parseArgs(["--pr", "https://github.com/acme/app/pull/318"]).expectFiles, []);
   assert.deepEqual(parseArgs(["--branch=log-15", "--base", "develop", "--json"]), { pr: null, branch: "log-15", base: "develop", remote: "origin", expectBranch: null, expectFiles: [], json: true });
   // A number alone could be another repository's pull request: it needs the warning's files.
-  assert.match(parseArgs(["--pr", "318"]).usage, /a pull request named by number needs --expect-file/);
+  // A number with no --expect-file is not bad arguments: the script refuses it in one can't-run line (below).
+  assert.deepEqual(parseArgs(["--pr", "318"]).expectFiles, []);
+  assert.equal(parseArgs(["--pr", "318"]).usage, undefined);
   assert.match(parseArgs(["--branch", "x", "--expect-file", "a.ts"]).usage, /--expect-file goes with --pr/);
   assert.match(parseArgs([]).usage, /one of --pr or --branch/);
   assert.match(parseArgs(["--pr", "1", "--branch", "x"]).usage, /one of --pr or --branch/);
@@ -73,6 +78,30 @@ test("the warning's files match a pull request's changes by path, by folder, and
   assert.equal(namesAny(["f.txt"], ["g.txt", "f.txt.bak"]), false);
   assert.equal(namesAny(["lib/x"], ["lib/xy.ts"]), false);
   assert.equal(namesAny([], ["f.txt"]), false);
+});
+
+test("the files nearly every change edits, in any folder and any case, are no evidence on either side", () => {
+  assert.deepEqual(COMMON_FILES, ["README.md", "CLAUDE.md", "AGENTS.md", "CHANGELOG.md"]);
+  for (const f of ["README.md", "docs/README.md", "pkg/a/CLAUDE.md", "AGENTS.md", "CHANGELOG.md", "readme.md", "Changelog.md"]) assert.equal(isCommonFile(f), true, f);
+  for (const f of ["README.txt", "lib/readme.ts", "docs/", "MY-README.md"]) assert.equal(isCommonFile(f), false, f);
+  // The warning names README.md and a real file; this pull request changed README.md only: no match.
+  assert.equal(namesAny(["lib/db/schema.ts", "README.md"], ["README.md"]), false);
+  assert.equal(namesAny(["docs/README.md"], ["docs/README.md"]), false);
+  // A folder, or a path cut short, matched only through a common file: no match.
+  assert.equal(namesAny(["docs/"], ["docs/README.md"]), false);
+  assert.equal(namesAny(["docs/READ…"], ["docs/README.md"]), false);
+  // README.md and a real file both match: the real file is the evidence.
+  assert.equal(namesAny(["lib/db/schema.ts", "README.md"], ["README.md", "lib/db/schema.ts"]), true);
+});
+
+test("a number the files cannot tell from another repository's is refused before anything is asked", () => {
+  assert.match(numberOnlyRefusal(7, []), /^pull request #7 was named by number only, with no --expect-file: when every file the warning names is \(only expected\), that run has changed none of them yet, so there is nothing to trial-merge$/);
+  assert.match(numberOnlyRefusal(7, ["README.md", "docs/CLAUDE.md"]), /^pull request #7 was named by number only, and the warning names only files nearly every change edits \(README\.md, docs\/CLAUDE\.md\): they cannot tell this repository's #7 from another's, so give its URL$/);
+  assert.equal(numberOnlyRefusal(7, ["README.md", "lib/x.ts"]), null);
+  // Each still fits the one line whole.
+  for (const why of [numberOnlyRefusal(318, []), numberOnlyRefusal(318, ["README.md", "CLAUDE.md", "AGENTS.md", "CHANGELOG.md", "docs/README.md"])]) {
+    assert.equal(cannotRun(why), `trial-merge: can't run: ${why}.`);
+  }
 });
 
 test("git 2.38 or later trial-merges; older does not", () => {
@@ -125,12 +154,16 @@ test("the lines: the answer first, the caveat on a clean merge, the base's confl
   const [line] = describe({ result: "conflicts", work: many, base: [] }, pr, { baseName: "main", dirty: false });
   assert.match(line, new RegExp(`conflicts in ${LIST_MAX + 3} files because of this work: f0, .*f${LIST_MAX - 1} and 3 more\\.$`));
   assert.equal(cannotRun("gh is not installed here."), "trial-merge: can't run: gh is not installed here.");
-  // A pull request named by number only: the answer says which repository it assumed, last.
+  // A pull request named by number only: the first line says which repository it assumed, so a relayed first line keeps it.
   const assumed = describe({ result: "clean", work: [], base: [] }, pr, { baseName: "main", dirty: true, assumedRepo: "acme/app" });
-  assert.equal(assumed.at(-1), "This assumes pull request #318 is in acme/app: it was named by number only.");
-  assert.equal(assumed.length, 4);
+  assert.equal(assumed[0], "Trial merge with pull request #318 in acme/app (log-15-inbox; named by number only): merges cleanly.");
+  assert.equal(assumed.length, 3);
+  assert.equal(describe({ result: "clean", work: [], base: [] }, { pr: 318, branch: null }, { baseName: "main", dirty: false, assumedRepo: "acme/app" })[0], "Trial merge with pull request #318 in acme/app (named by number only): merges cleanly.");
   const local = describe({ result: "clean", work: [], base: [] }, { pr: null, branch: "x" }, { baseName: "main", dirty: false, localBranch: "origin" });
   assert.equal(local.at(-1), "origin has no branch x: this clone's own branch of that name was tried.");
+  // The remote could not be reached: never "has no branch", which it may well have.
+  const unreachable = describe({ result: "clean", work: [], base: [] }, { pr: null, branch: "x" }, { baseName: "main", dirty: false, localBranch: "origin", remoteUnreachable: true });
+  assert.equal(unreachable.at(-1), "origin could not be reached: this clone's own branch x was tried, which may not be what origin has.");
 });
 
 // ---------------------------------------------------------------------------
@@ -242,10 +275,10 @@ test("a new conflict, with a pull request: the files this work conflicts in, and
   const before = snapshot(w.work);
   const r = w.trial(["--pr", "7", "--expect-file", "f.txt"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "Trial merge with pull request #7 (log-15): conflicts in 1 file because of this work: f.txt.\nThis assumes pull request #7 is in acme/app: it was named by number only.\n");
+  assert.equal(r.stdout, "Trial merge with pull request #7 in acme/app (log-15; named by number only): conflicts in 1 file because of this work: f.txt.\n");
   assert.deepEqual(snapshot(w.work), before);
   const j = JSON.parse(w.trial(["--pr", "#7", "--expect-file", "f.txt", "--json"]).stdout);
-  assert.deepEqual({ ...j, other: { ...j.other, sha: undefined } }, { result: "conflicts", other: { pr: 7, branch: "log-15", sha: undefined, label: "pull request #7 (log-15)" }, base: "main", work: ["f.txt"], base_conflicts: [], dirty: false, assumed_repo: "acme/app", local_branch: false });
+  assert.deepEqual({ ...j, other: { ...j.other, sha: undefined } }, { result: "conflicts", other: { pr: 7, branch: "log-15", sha: undefined, label: "pull request #7 in acme/app (log-15; named by number only)" }, base: "main", work: ["f.txt"], base_conflicts: [], dirty: false, assumed_repo: "acme/app", local_branch: false, remote_unreachable: false });
   assert.equal(j.other.sha, w.git(w.peer, "rev-parse", "log-15"));
 });
 
@@ -280,7 +313,7 @@ test("both at once: this work's conflict first, the base's listed apart", (t) =>
   w.commit(w.work, { "k.txt": "k1\nMINE\nk3\n" });
   const r = w.trial(["--pr", "8", "--expect-file", "f.txt", "--expect-file", "k.txt", "--base", "main"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, ["Trial merge with pull request #8 (old): conflicts in 1 file because of this work: k.txt.", "Apart from these, it already conflicts with main in 1 file, not because of this work: f.txt.", "This assumes pull request #8 is in acme/app: it was named by number only.", ""].join("\n"));
+  assert.equal(r.stdout, ["Trial merge with pull request #8 in acme/app (old; named by number only): conflicts in 1 file because of this work: k.txt.", "Apart from these, it already conflicts with main in 1 file, not because of this work: f.txt.", ""].join("\n"));
 });
 
 test("a pull request by number with the warning's branch: tried when gh's branch is that one, refused in one line when not", (t) => {
@@ -288,7 +321,7 @@ test("a pull request by number with the warning's branch: tried when gh's branch
   w.commit(w.work, { "g.txt": "mine\n" });
   const r = w.trial(["--pr", "8", "--expect-file", "k.txt", "--expect-branch", "old"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^Trial merge with pull request #8 \(old\): no conflict because of this work\./);
+  assert.match(r.stdout, /^Trial merge with pull request #8 in acme\/app \(old; named by number only\): no conflict because of this work\./);
   // Another repository's #8 on the board: this repository's #8 is on another branch.
   oneLine(w.trial(["--pr", "8", "--expect-file", "k.txt", "--expect-branch", "log-15-inbox"]), /pull request #8 in acme\/app is on branch old, not on log-15-inbox as the warning says: the warning's pull request may be in another repository/);
 });
@@ -303,13 +336,76 @@ test("a warning's #7 from another repository: this repository's own, unrelated #
   w.git(w.work, "checkout", "-q", "-b", "mine");
   w.commit(w.work, { "f.txt": "one\nMINE\nthree\n" });
   const before = snapshot(w.work);
-  oneLine(w.trial(["--pr", "7", "--expect-file", "f.txt", "--expect-file", "CLAUDE.md"]), /pull request #7 in acme\/app changed none of the files the warning names \(f\.txt, CLAUDE\.md\): the warning's pull request may be in another repository/);
+  oneLine(w.trial(["--pr", "7", "--expect-file", "f.txt", "--expect-file", "CLAUDE.md"]), /pull request #7 in acme\/app changed none of the files the warning names \(f\.txt; CLAUDE\.md not counted, as nearly every change edits it\): the warning's pull request may be in another repository/);
   assert.deepEqual(snapshot(w.work), before);
   // Named by its URL, it is that pull request whatever the files: tried.
   w.gh({ "pr view https://github.com/acme/app/pull/7": { stdout: JSON.stringify({ number: 7, url: "https://github.com/acme/app/pull/7", headRefName: "unrelated", baseRefName: "main", headRefOid: w.git(w.peer, "rev-parse", "unrelated") }) } });
   const byUrl = w.trial(["--pr", "https://github.com/acme/app/pull/7", "--base", "main"]);
   assert.equal(byUrl.status, 0, byUrl.stderr);
   assert.match(byUrl.stdout, /^Trial merge with pull request #7 \(unrelated\): merges cleanly\./);
+});
+
+/** This repository's #7, on branch `unrelated`, changing `files`; gh answers for it by number. */
+function prSeven(t, files) {
+  const w = world(t);
+  w.git(w.peer, "checkout", "-q", "-b", "unrelated");
+  w.commit(w.peer, files);
+  w.pushPr(7, "unrelated");
+  w.gh({ "pr view 7": { stdout: JSON.stringify({ number: 7, url: "https://github.com/acme/app/pull/7", headRefName: "unrelated", baseRefName: "main", headRefOid: w.git(w.peer, "rev-parse", "unrelated") }) }, "pr view --json baseRefName": { stdout: "main\n" } });
+  w.git(w.work, "checkout", "-q", "-b", "mine");
+  w.commit(w.work, { "README.md": "mine\n" });
+  return w;
+}
+
+test("a warning's #7 sharing only README.md with this repository's #7: refused in one line, never tried", (t) => {
+  // This repository's #7 changes README.md only; the warning's #7 (elsewhere on the board) changed lib/db/schema.ts and README.md.
+  const w = prSeven(t, { "README.md": "theirs\n" });
+  const before = snapshot(w.work);
+  oneLine(
+    w.trial(["--pr", "7", "--expect-file", "lib/db/schema.ts", "--expect-file", "README.md"]),
+    /^trial-merge: can't run: pull request #7 in acme\/app changed none of the files the warning names \(lib\/db\/schema\.ts; README\.md not counted, as nearly every change edits it\): the warning's pull request may be in another repository\.\n$/,
+  );
+  // The warning names README.md alone (in any folder): nothing can tell the two #7s apart, and gh is never asked.
+  w.gh({});
+  oneLine(w.trial(["--pr", "7", "--expect-file", "README.md", "--expect-file", "docs/CLAUDE.md"]), /pull request #7 was named by number only, and the warning names only files nearly every change edits \(README\.md, docs\/CLAUDE\.md\): they cannot tell this repository's #7 from another's, so give its URL/);
+  assert.deepEqual(snapshot(w.work), before);
+});
+
+test("README.md and a real file both match: the real file makes it the warning's, and it is tried", (t) => {
+  const w = prSeven(t, { "README.md": "theirs\n", "lib/db/schema.ts": "table\n" });
+  const r = w.trial(["--pr", "7", "--expect-file", "lib/db/schema.ts", "--expect-file", "README.md"]);
+  assert.equal(r.status, 0, r.stderr);
+  // The assumption leads, so the first line relayed alone still carries it.
+  assert.equal(r.stdout, "Trial merge with pull request #7 in acme/app (unrelated; named by number only): conflicts in 1 file because of this work: README.md.\n");
+});
+
+test("a number with no --expect-file (every file the warning names is only expected): one line, nothing to try", (t) => {
+  const w = prSeven(t, { "h.txt": "new\n" });
+  const before = snapshot(w.work);
+  oneLine(w.trial(["--pr", "7"]), /pull request #7 was named by number only, with no --expect-file: when every file the warning names is \(only expected\), that run has changed none of them yet, so there is nothing to trial-merge/);
+  const j = w.trial(["--pr", "7", "--json"]);
+  assert.equal(j.status, 1);
+  assert.equal(JSON.parse(j.stdout).result, "cannot_run");
+  assert.deepEqual(snapshot(w.work), before);
+});
+
+test("a remote that cannot be reached: this clone's own branch is tried, and the answer never says the remote lacks it", (t) => {
+  const w = world(t);
+  w.git(w.work, "checkout", "-q", "-b", "here-only");
+  w.commit(w.work, { "h.txt": "new\n" });
+  w.git(w.work, "checkout", "-q", "main");
+  w.git(w.work, "checkout", "-q", "-b", "mine");
+  w.commit(w.work, { "g.txt": "mine\n" });
+  w.git(w.work, "remote", "add", "gone", join(w.root, "no-such-remote.git"));
+  const before = snapshot(w.work);
+  const r = w.trial(["--branch", "here-only", "--base", "main", "--remote", "gone"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, `Trial merge with branch here-only: merges cleanly.\n${CAVEAT}\ngone could not be reached: this clone's own branch here-only was tried, which may not be what gone has.\n`);
+  assert.doesNotMatch(r.stdout, /has no branch/);
+  const j = JSON.parse(w.trial(["--branch", "here-only", "--base", "main", "--remote", "gone", "--json"]).stdout);
+  assert.equal(j.local_branch, true);
+  assert.equal(j.remote_unreachable, true);
+  assert.deepEqual(snapshot(w.work), before);
 });
 
 test("a branch the remote does not have: this clone's own is tried, and the answer says so", (t) => {

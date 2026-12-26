@@ -20,8 +20,8 @@
 export const MIN_GIT = [2, 38];
 /** How many files a line names before "and N more". */
 export const LIST_MAX = 10;
-/** How much of a tool's own message is passed on. */
-export const MESSAGE_MAX = 200;
+/** How long a can't-run line gets: room for a tool's own message, or a refusal and the files it names. */
+export const MESSAGE_MAX = 300;
 
 export const USAGE =
   "usage: node trial-merge.mjs (--pr <URL> | --pr <number> --expect-file <path>... | --branch <name>) [--expect-branch <name>] [--base <branch>] [--remote <name>] [--json]";
@@ -44,7 +44,8 @@ const OPTIONS = { "--pr": "pr", "--branch": "branch", "--base": "base", "--remot
  * pull request, and expectFiles the files the warning says that run changed.
  * A warning can name another repository's pull request by number, and a
  * number is looked up in this one, so a number needs the files: a pull
- * request that changed none of them is refused (trial-merge.mjs). A URL
+ * request that changed none of them is refused (trial-merge.mjs), and so is a
+ * number given no files, or only COMMON_FILES (`numberOnlyRefusal`). A URL
  * names its pull request exactly and needs neither.
  */
 export function parseArgs(argv) {
@@ -76,9 +77,6 @@ export function parseArgs(argv) {
   if (out.pr !== null && !parsePr(out.pr)) return { usage: "--pr takes a number or a GitHub pull request URL" };
   if (out.expectBranch !== null && out.pr === null) return { usage: "--expect-branch goes with --pr" };
   if (out.expectFiles.length && out.pr === null) return { usage: "--expect-file goes with --pr" };
-  if (out.pr !== null && parsePr(out.pr)?.repo === null && out.expectFiles.length === 0) {
-    return { usage: "a pull request named by number needs --expect-file (the files the warning names), to tell it from another repository's of that number; or give its URL" };
-  }
   for (const [k, flag] of [["branch", "--branch"], ["base", "--base"], ["remote", "--remote"], ["expectBranch", "--expect-branch"]]) {
     // Never a value git could take for an option of its own.
     if (out[k] !== null && (out[k].startsWith("-") || /[\s\0]/.test(out[k]))) return { usage: `${flag} is not a name git takes` };
@@ -148,21 +146,63 @@ export function parseSymref(stdout) {
 }
 
 /**
+ * The files nearly every change edits, in any folder, by name (any case). Two
+ * repositories share them more than any other path, so a pull request that
+ * changed one says nothing about whether it is the warning's.
+ */
+export const COMMON_FILES = ["README.md", "CLAUDE.md", "AGENTS.md", "CHANGELOG.md"];
+const COMMON = new Set(COMMON_FILES.map((f) => f.toLowerCase()));
+
+/** Whether a path is one of COMMON_FILES, in any folder. */
+export function isCommonFile(path) {
+  const name = String(path ?? "").trim().replace(/\/+$/, "").split("/").pop();
+  return COMMON.has(name.toLowerCase());
+}
+
+/**
  * Whether a pull request's changed files include any path a warning names: the
  * same path, a path inside a folder it names (`lib/x/`, or `lib/x`), or, for a
  * path the warning cut short with "…", a path that starts with what is left.
+ * COMMON_FILES count for nothing, on either side: a match on README.md alone
+ * is no match.
  */
 export function namesAny(expected, changed) {
+  const theirs = changed.filter((c) => !isCommonFile(c));
   return expected.some((raw) => {
     const e = String(raw).trim();
     if (!e) return false;
+    if (isCommonFile(e)) return false;
     if (e.endsWith("…")) {
       const head = e.slice(0, -1);
-      return head !== "" && changed.some((c) => c.startsWith(head));
+      return head !== "" && theirs.some((c) => c.startsWith(head));
     }
     const dir = e.endsWith("/") ? e : `${e}/`;
-    return changed.some((c) => c === e || c.startsWith(dir));
+    return theirs.some((c) => c === e || c.startsWith(dir));
   });
+}
+
+/**
+ * Why a pull request named by number only cannot be told from another
+ * repository's of that number, before anything is asked; null when the files
+ * can tell. None given: every file the warning names is "(only expected)", so
+ * that run has changed none of them yet and there is nothing to try. Only
+ * COMMON_FILES: any pull request here may have changed them.
+ */
+export function numberOnlyRefusal(number, expectFiles) {
+  if (expectFiles.length === 0) {
+    return `pull request #${number} was named by number only, with no --expect-file: when every file the warning names is (only expected), that run has changed none of them yet, so there is nothing to trial-merge`;
+  }
+  if (expectFiles.every(isCommonFile)) {
+    return `pull request #${number} was named by number only, and the warning names only files nearly every change edits (${fileList(expectFiles)}): they cannot tell this repository's #${number} from another's, so give its URL`;
+  }
+  return null;
+}
+
+/** What a refusal adds when it left COMMON_FILES out as evidence: "" when it left none out. */
+export function commonAside(expectFiles) {
+  const common = expectFiles.filter(isCommonFile);
+  if (!common.length) return "";
+  return `; ${fileList(common)} not counted, as nearly every change edits ${common.length === 1 ? "it" : "them"}`;
 }
 
 /** NUL-separated paths (`-z`), sorted, each once. */
@@ -196,10 +236,16 @@ export const fileList = (list) => {
 };
 const count = (n) => `${n} file${n === 1 ? "" : "s"}`;
 
-/** "pull request #318 (log-15-inbox)", or "branch log-15-inbox". */
-export function otherLabel({ pr, branch }) {
-  if (pr) return `pull request #${pr}${branch ? ` (${branch})` : ""}`;
-  return `branch ${branch}`;
+/**
+ * "pull request #318 (log-15-inbox)", or "branch log-15-inbox". A pull request
+ * named by number only says the repository it was looked up in, so no line
+ * relayed on its own drops the assumption: "pull request #318 in acme/app
+ * (log-15-inbox; named by number only)".
+ */
+export function otherLabel({ pr, branch }, assumedRepo = null) {
+  if (!pr) return `branch ${branch}`;
+  if (assumedRepo) return `pull request #${pr} in ${assumedRepo} (${branch ? `${branch}; ` : ""}named by number only)`;
+  return `pull request #${pr}${branch ? ` (${branch})` : ""}`;
 }
 
 export const CAVEAT = "A clean merge does not prove the two work together: nothing has built or tested them as one.";
@@ -208,18 +254,20 @@ export const CAVEAT = "A clean merge does not prove the two work together: nothi
  * The lines for the person, first the answer, then what it leaves out. `other`
  * is { pr, branch }; `baseName` the base branch's name; `dirty` whether this
  * folder has changes not committed (a trial merge takes commits only);
- * `localBranch` the remote's name when it has no such branch and this clone's
- * own was tried (null otherwise); `assumedRepo` the repository a pull request
- * named by number only was looked up in (null when it was named by URL, or is
- * a branch).
+ * `localBranch` the remote's name when this clone's own branch was tried
+ * (null otherwise), `remoteUnreachable` true when that is because the remote
+ * could not be reached rather than because it has no such branch;
+ * `assumedRepo` the repository a pull request named by number only was looked
+ * up in (null when it was named by URL, or is a branch), named in the first
+ * line.
  *
  * "already conflicts with <baseName>" is measured against the merge base this
  * branch carries (where it last took in <baseName>), not <baseName>'s tip: a
  * conflict the base brought in later is not seen, and when the other pull
  * request targets another base the line still names this branch's.
  */
-export function describe({ result, work, base }, other, { baseName, dirty, localBranch = null, assumedRepo = null }) {
-  const who = otherLabel(other);
+export function describe({ result, work, base }, other, { baseName, dirty, localBranch = null, remoteUnreachable = false, assumedRepo = null }) {
+  const who = otherLabel(other, assumedRepo);
   const lines = [];
   const already = (lead) => `${lead} already conflicts with ${baseName} in ${count(base.length)}, not because of this work: ${fileList(base)}.`;
   if (result === "clean") {
@@ -231,8 +279,13 @@ export function describe({ result, work, base }, other, { baseName, dirty, local
     lines.push(`Trial merge with ${who}: no conflict because of this work.`, already("It"), CAVEAT);
   }
   if (dirty) lines.push("Only committed work was tried: the changes not yet committed here are not in it.");
-  if (localBranch && other.branch && !other.pr) lines.push(`${localBranch} has no branch ${other.branch}: this clone's own branch of that name was tried.`);
-  if (assumedRepo && other.pr) lines.push(`This assumes pull request #${other.pr} is in ${assumedRepo}: it was named by number only.`);
+  if (localBranch && other.branch && !other.pr) {
+    lines.push(
+      remoteUnreachable
+        ? `${localBranch} could not be reached: this clone's own branch ${other.branch} was tried, which may not be what ${localBranch} has.`
+        : `${localBranch} has no branch ${other.branch}: this clone's own branch of that name was tried.`,
+    );
+  }
   return lines;
 }
 

@@ -9,11 +9,14 @@
 //   --pr       the other pull request, by its GitHub URL, or by number. A
 //              number is looked up in this repository, and a warning can name
 //              another repository's, so a number needs --expect-file and the
-//              answer says which repository it assumed. Needs gh.
+//              answer's first line says which repository it assumed. Needs gh.
 //   --expect-file
 //              with --pr, once per path: a file the warning says the other
 //              run changed. A pull request named by number that changed none
-//              of them (since it left its base) is refused.
+//              of them (since it left its base) is refused. README.md,
+//              CLAUDE.md, AGENTS.md and CHANGELOG.md, in any folder, count for
+//              nothing: nearly every change edits them, so a number given only
+//              those (or no file at all) is refused before anything is asked.
 //   --expect-branch
 //              with --pr: the head branch the other log links. A pull
 //              request gh finds on another branch is refused.
@@ -34,13 +37,15 @@
 //   Trial merge with pull request #318 (log-15-inbox): no conflict because of this work.
 //
 // and, under the last two, the files the other side already conflicts in
-// with the base, listed apart. A pull request named by number only ends with
-// the repository it was looked up in ("This assumes pull request #318 is in
-// acme/app"). Exit 1 with one line on stderr when it cannot run,
+// with the base, listed apart. A pull request named by number only is named
+// with the repository it was looked up in, in that first line ("Trial merge
+// with pull request #318 in acme/app (log-15-inbox; named by number only): …").
+// Exit 1 with one line on stderr when it cannot run,
 // `trial-merge: can't run: <why>` (no git, git older than 2.38, no gh for a
 // pull request, a pull request in another repository, on another branch than
 // --expect-branch or, named by number, changing none of the --expect-file
-// paths, gh and the remote naming different commits for it, a branch that is
+// paths or given none but the common files, gh and the remote naming
+// different commits for it, a branch that is
 // not there, a shallow clone); exit 2 for bad arguments.
 //
 // What it changes: nothing in the work tree, the index or any ref. It reads
@@ -57,11 +62,14 @@ import {
   USAGE,
   cannotRun,
   classify,
+  commonAside,
   describe,
   fileList,
   gitIsNewEnough,
   gitVersion,
+  isCommonFile,
   namesAny,
+  numberOnlyRefusal,
   otherLabel,
   parseArgs,
   parseLsRemote,
@@ -120,6 +128,9 @@ function localCommit(ref) {
 
 function otherPr(args) {
   const want = parsePr(args.pr);
+  // A number the files cannot tell from another repository's: refused before gh or the remote is asked.
+  const refusal = want.repo ? null : numberOnlyRefusal(want.number, args.expectFiles);
+  if (refusal) stop(refusal);
   if (gh("--version").missing) stop("gh is not installed here, and it is what finds the pull request");
   const view = gh("pr", "view", String(want.repo ? args.pr : want.number), "--json", "number,url,headRefName,headRefOid,baseRefName");
   if (view.status !== 0) stop(`gh could not read pull request ${args.pr}: ${firstLine(view.stderr) || "no answer"}`);
@@ -144,14 +155,15 @@ function otherPr(args) {
   if (got.sha !== oid) stop(`gh says pull request #${pr.number} is at ${oid.slice(0, 7)}, but ${args.remote} has ${got.sha.slice(0, 7)}: gh's repository may not be ${args.remote}'s, or the pull request just moved; try again`);
   if (!want.repo) {
     // Named by number only: it is this repository's #N, which may not be the warning's. Its own
-    // changes (since it left its base) must include a file the warning names.
-    const baseName = typeof pr.baseRefName === "string" && pr.baseRefName ? pr.baseRefName : null;
-    const tip = baseName ? baseCommit(args, baseName) : null;
+    // changes (since it left its base) must include a file the warning names, the common files aside.
+    const prBase = typeof pr.baseRefName === "string" && pr.baseRefName ? pr.baseRefName : null;
+    const tip = prBase ? baseCommit(args, prBase) : null;
     const from = tip ? git("merge-base", got.sha, tip).stdout.trim() : "";
     if (!from) stop(shallow() ? SHALLOW : `could not tell what pull request #${pr.number} changed`);
     const changed = pathsZ(git("diff", "--name-only", "--no-renames", "-z", from, got.sha).stdout);
     if (!namesAny(args.expectFiles, changed)) {
-      stop(`pull request #${pr.number} in ${here} changed none of the files the warning names (${fileList(args.expectFiles)}): the warning's pull request may be in another repository`);
+      const named = args.expectFiles.filter((f) => !isCommonFile(f));
+      stop(`pull request #${pr.number} in ${here} changed none of the files the warning names (${fileList(named)}${commonAside(args.expectFiles)}): the warning's pull request may be in another repository`);
     }
   }
   return { sha: got.sha, label: { pr: pr.number, branch: pr.headRefName ?? null }, assumedRepo: want.repo ? null : here };
@@ -162,8 +174,8 @@ function otherBranch(args) {
   const got = fetchRef(args.remote, `refs/heads/${args.branch}`);
   const sha = got?.sha ?? localCommit(`refs/heads/${args.branch}`);
   if (!sha) stop(`there is no branch ${args.branch} on ${args.remote}${got?.unreachable ? " (it could not be reached)" : ""} or in this clone`);
-  // The remote lacks it (or could not be asked): this clone's own branch is tried, and the answer says so.
-  return { sha, label: { pr: null, branch: args.branch }, localBranch: got?.sha ? null : args.remote };
+  // The remote lacks it, or could not be reached: this clone's own branch is tried, and the answer says which.
+  return { sha, label: { pr: null, branch: args.branch }, localBranch: got?.sha ? null : args.remote, remoteUnreachable: !got?.sha && !!got?.unreachable };
 }
 
 function baseName(args) {
@@ -231,10 +243,10 @@ function main(argv) {
   }
   const { answer, other, name, dirty } = out;
   if (args.json) {
-    const json = { result: answer.result, other: { ...other.label, sha: other.sha, label: otherLabel(other.label) }, base: name, work: answer.work, base_conflicts: answer.base, dirty, assumed_repo: other.assumedRepo ?? null, local_branch: !!other.localBranch };
+    const json = { result: answer.result, other: { ...other.label, sha: other.sha, label: otherLabel(other.label, other.assumedRepo ?? null) }, base: name, work: answer.work, base_conflicts: answer.base, dirty, assumed_repo: other.assumedRepo ?? null, local_branch: !!other.localBranch, remote_unreachable: !!other.remoteUnreachable };
     process.stdout.write(`${JSON.stringify(json)}\n`);
   } else {
-    process.stdout.write(`${describe(answer, other.label, { baseName: name, dirty, localBranch: other.localBranch ?? null, assumedRepo: other.assumedRepo ?? null }).join("\n")}\n`);
+    process.stdout.write(`${describe(answer, other.label, { baseName: name, dirty, localBranch: other.localBranch ?? null, remoteUnreachable: !!other.remoteUnreachable, assumedRepo: other.assumedRepo ?? null }).join("\n")}\n`);
   }
   return 0;
 }

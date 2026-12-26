@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CAVEAT, cannotRun } from "../../../_shared/scripts/trial-merge-rules.mjs";
+import { CAVEAT, COMMON_FILES, cannotRun, describe } from "../../../_shared/scripts/trial-merge-rules.mjs";
 
 const SKILLS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (...p) => readFileSync(join(SKILLS, ...p), "utf8");
@@ -88,7 +88,14 @@ test("a shared-file warning whose other log has a pull request or a branch is tr
   assert.ok(existsSync(resolve(SKILLS, "build", cmds[0][1])));
   assert.match(text, /\*\*By its URL\.\*\* The other log usually lists its pull request's URL, and its branch, under its links: read them with `pull_item\(<that log's ref>, board, notes_limit: 1\)`, without `claim`, when the text names a number or was cut before one\./);
   assert.match(text, /\*\*By its number, with the warning's files\.\*\* When you have no URL, pass the number with one `--expect-file` for each file the warning names that is not marked `\(only expected\)`\. A pull request of that number here that changed none of them is refused, since it is not the warning's\./);
-  assert.match(text, /The answer then ends with the repository it assumed \("This assumes pull request #318 is in acme\/app"\): pass that line on with it\./);
+  // The files every change edits are no evidence, and the assumption leads the answer.
+  assert.match(text, /`README\.md`, `CLAUDE\.md`, `AGENTS\.md` and `CHANGELOG\.md`, in any folder, count for nothing: nearly every change edits them, so a match on them alone is refused too, and so is a warning that names only those\./);
+  assert.deepEqual(COMMON_FILES, ["README.md", "CLAUDE.md", "AGENTS.md", "CHANGELOG.md"], "the files the skill names are the script's");
+  assert.match(text, /The answer's first line names the repository it assumed \("Trial merge with pull request #318 in acme\/app \(log-15-inbox; named by number only\): …"\): pass it on as it is\./);
+  assert.match(describe({ result: "clean", work: [], base: [] }, { pr: 318, branch: "log-15-inbox" }, { baseName: "main", dirty: false, assumedRepo: "acme/app" })[0], /^Trial merge with pull request #318 in acme\/app \(log-15-inbox; named by number only\): /);
+  assert.doesNotMatch(text, /This assumes pull request/);
+  // Nothing changed yet on the other side: nothing to try, and the warning goes on as it came.
+  assert.match(text, /\*\*Every file marked `\(only expected\)`\.\*\* Then the other run has changed none of the shared files yet, and there is nothing to trial-merge\. Run nothing: pass the warning on as it came, with one line saying that run has not changed those files yet\./);
   assert.match(text, /Add `--expect-branch <the branch>` to a `--pr` call when its log links both: a pull request found on another branch is refused\./);
   assert.match(text, /changes nothing: no file, no index, no branch/);
   assert.match(text, /\*\*merges cleanly\*\*; - \*\*conflicts in these files because of this work\*\*; - \*\*no conflict because of this work\*\*, with the files the other side already conflicts in with its base\. Those are listed apart/);
@@ -101,7 +108,7 @@ test("a shared-file warning whose other log has a pull request or a branch is tr
 
 test("when the trial merge can't run, one line and the warning as it came", () => {
   const text = section(TRIAL);
-  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository, or one that changed none of the warning's files or is on another branch than its log links, a branch it cannot find, a shallow clone\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
+  assert.match(text, /\*\*When it can't run\*\* \(no `gh` for a pull request, git older than 2\.38, a pull request in another repository, or one that changed none of the warning's files or is on another branch than its log links, a number with only the files every change edits or none at all, a branch it cannot find, a shallow clone\), it prints one line, `trial-merge: can't run: <why>`, and exits 1\. Say that line, and pass the warning on exactly as it came\./);
   assert.ok(cannotRun("x").startsWith("trial-merge: can't run: "), "the line the skill names is the script's");
   assert.match(text, /resolving a conflict it finds, or updating anyone's branch for it, is not yours to do here/);
 });

@@ -634,7 +634,8 @@ files) before it changes code, then carries on. Logbook sends a run no warning f
 shared files names a pull request or a branch, the agent first trial-merges its branch with
 it (`skills/_shared/scripts/trial-merge.mjs`, git 2.38 or later, and `gh` for a pull request,
 named by its URL, or by number with the files the warning names, since a warning can name
-another repository's pull request) and tells you the answer with the warning: it merges cleanly (which does not prove the two work
+another repository's pull request; `README.md`, `CLAUDE.md`, `AGENTS.md` and `CHANGELOG.md`
+count for nothing there, as nearly every change edits them) and tells you the answer with the warning: it merges cleanly (which does not prove the two work
 together), it conflicts in these files because of this work, or the other side only conflicts
 where it already conflicts with its base, listed apart. The trial changes no file, index or
 ref: it fetches the two commits with nowhere to store them and merges in memory. When it
