@@ -270,6 +270,22 @@ export function readReports(text) {
   return state;
 }
 
+/**
+ * The folder the session itself (not a subagent) reported as its worktree
+ * with report_run, for the open logs it works on now: the place the
+ * between-turns read says it asks from, exactly as it was reported. Null when
+ * it reported none, or two different ones: picking one would be a guess.
+ */
+export function ownWorktree(state, logs) {
+  const open = new Set(logs.filter((l) => !l.closed).map((l) => logKey(l.board ?? null, l.ref)));
+  const paths = new Set();
+  for (const key of state.current?.get("") ?? []) {
+    const wt = open.has(key) ? state.worktrees?.get(key) : null;
+    if (wt && wt.agent === "") paths.add(wt.path);
+  }
+  return paths.size === 1 ? [...paths][0] : null;
+}
+
 export const milestoneKey = (what, board, ref, url) => `${what}|${board ?? ""}|${ref}|${prNumber(url) ?? ""}`;
 /** A baseline is the log's in one folder: a worktree reported anew gets one of its own. */
 export const baselineKey = (board, ref, wt) => `${board ?? ""}/${ref}\n${wt}`;

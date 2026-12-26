@@ -25,8 +25,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, confirmList, fetchDue, hookOutputWith, isSlug, pendingIn, readDelivery, retryAfter, shownEvents, toConfirm, toHold } from "./deliver-rules.mjs";
-import { BASELINE_MAX, SCAN_PATHS_MAX, SEND_EVERY_MS, basesToAsk, capsDue, capsIn, changedSince, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, postKey, readReports, reportsDue, reportsIn, scanKey, scansDue, statusText, touchesIn, withTouches } from "./report-rules.mjs";
+import { BOARDS_MAX, FETCH_TIMEOUT_MS, READ_MAX, ackedIn, confirmList, fetchDue, hookOutputWith, isSlug, pendingIn, readDelivery, readerFrom, readerHints, retryAfter, shownEvents, toConfirm, toHold } from "./deliver-rules.mjs";
+import { BASELINE_MAX, SCAN_PATHS_MAX, SEND_EVERY_MS, basesToAsk, capsDue, capsIn, changedSince, editedPath, baseKey, checkKey, checksDue, flushDue, holds, isBranch, keptPath, milestoneKey, milestonesDue, ownWorktree, postKey, readReports, reportsDue, reportsIn, scanKey, scansDue, statusText, touchesIn, withTouches } from "./report-rules.mjs";
 import { mainCheckout } from "../../harness/scripts/harness-io.mjs";
 import { claimsIn, sessionId } from "./session-rules.mjs";
 import { loadSession, loadTimers, realPath, remember, repoOf, saveTimers, sessionFile } from "./session-store.mjs";
@@ -36,8 +36,12 @@ const HOOK = join(dirname(fileURLToPath(import.meta.url)), "session-hook.mjs");
 const FLUSH_TIMEOUT_MS = 8_000;
 /** How long the board's own file may take to read, when nothing else names a board. */
 const BOARD_FILE_MS = 250;
+/** How long git may take to say the branch and top folder the read names. */
+const WHERE_MS = 300;
 
 const dirOf = (input) => process.env.CLAUDE_PROJECT_DIR || (input && typeof input.cwd === "string" && input.cwd) || process.cwd();
+/** The folder the session is in now: where it was moved to (a worktree, /cd) before where it started. */
+const hereOf = (input) => (input && typeof input.cwd === "string" && input.cwd) || process.env.CLAUDE_PROJECT_DIR || process.cwd();
 /** A subagent, as a digest of its id: "" for the session itself. */
 const agentOf = (input) => (typeof input.agent_id === "string" && input.agent_id ? createHash("sha256").update(`logbook.agent\n${input.agent_id}`).digest("hex").slice(0, 12) : "");
 /** The logs the session claimed (or joined to work on), still open. A Flight Deck start ref is not a claim. */
@@ -72,17 +76,30 @@ function knownBoards(session, state) {
 // deliver
 
 /**
+ * Which agent of the session asks (deliver-rules.mjs readerHints): the
+ * worktree it reported for its log, else the folder it is in, with that
+ * folder's branch, and the machine. One cheap git call, and no other.
+ */
+async function whereFrom(input, state, session, { gitWhere, hostName }) {
+  const reported = ownWorktree(loadSession(session, undefined, readReports), openLogs(state));
+  return readerHints({ reported, git: await gitWhere(reported ?? hereOf(input), WHERE_MS), host: hostName() });
+}
+
+/**
  * The messages waiting on the session's boards: { messages, more, failure,
- * confirming, again }. `confirming`: the boards whose answer holds them until
- * confirmed; `again`: [{ board, id }] offered again there that were shown.
+ * confirming, again, hints }. `confirming`: the boards whose answer holds them
+ * until confirmed; `again`: [{ board, id }] offered again there that were
+ * shown; `hints`: what the read said of the agent, for its confirm.
  */
 async function fetchPending(input, session, shown) {
-  const none = { messages: [], more: false, failure: null, confirming: new Set(), again: [] };
-  const { boardOf, boardOfUrl, pending, serverFor } = await import("./flight-io.mjs");
+  const none = { messages: [], more: false, failure: null, confirming: new Set(), again: [], hints: {} };
+  const io = await import("./flight-io.mjs");
+  const { boardOf, boardOfUrl, pending, serverFor } = io;
   const dir = dirOf(input);
   const server = serverFor(dir);
   if (!server) return none;
-  const boards = knownBoards(session, loadSession(session));
+  const state = loadSession(session);
+  const boards = knownBoards(session, state);
   const fromUrl = boardOfUrl(server);
   if (fromUrl && !boards.includes(fromUrl)) boards.push(fromUrl);
   if (!boards.length) {
@@ -91,8 +108,10 @@ async function fetchPending(input, session, shown) {
     remember(session, [{ kind: "seen-board", board: found }]);
     boards.push(found);
   }
+  // The read's time includes git's: the hook still ends inside its budget.
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  const answers = await Promise.all(boards.slice(0, BOARDS_MAX).map(async (board) => ({ board, r: await pending(server, board, session, signal) })));
+  const hints = await whereFrom(input, state, session, io).catch(() => ({}));
+  const answers = await Promise.all(boards.slice(0, BOARDS_MAX).map(async (board) => ({ board, r: await pending(server, board, session, signal, hints) })));
   const messages = [];
   const confirming = new Set();
   const again = [];
@@ -106,7 +125,7 @@ async function fetchPending(input, session, shown) {
     again.push(...got.again.map((id) => ({ board, id })));
   }
   const failed = answers.filter((a) => a.r.failure);
-  return { messages, more, failure: failed.length === answers.length && failed.length ? failed[0].r.failure : null, confirming, again };
+  return { messages, more, failure: failed.length === answers.length && failed.length ? failed[0].r.failure : null, confirming, again, hints };
 }
 
 /**
@@ -125,7 +144,7 @@ export async function deliver(input, session) {
   if (acks.length) remember(session, acks);
   const now = Date.now();
   const state = loadSession(session, undefined, readDelivery);
-  let got = { messages: [], more: false, confirming: new Set(), again: [] };
+  let got = { messages: [], more: false, confirming: new Set(), again: [], hints: {} };
   if (fetchDue({ event, timers: loadTimers(session), now })) {
     // Marked before it is asked: a Logbook that can't be reached isn't asked at every tool call.
     saveTimers(session, { fetchedAt: now });
@@ -154,14 +173,14 @@ export async function deliver(input, session) {
       const shown = fresh.filter((m) => got.confirming.has(m.board) && ids.includes(m.id));
       const events = [...holdLater.map((id) => ({ kind: "held", id })), ...shownEvents(shown)];
       if (events.length) remember(session, events);
-      startConfirm(session, input, groups);
+      startConfirm(session, input, groups, got.hints);
     },
   };
 }
 
-/** Start `confirm` for `groups` ([{ board, ids }]), in a process nobody waits for. */
-function startConfirm(session, input, groups) {
-  const env = { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_CONFIRM: JSON.stringify(groups), CLAUDE_PROJECT_DIR: dirOf(input) };
+/** Start `confirm` for `groups` ([{ board, ids }]), with the read's `hints`, in a process nobody waits for. */
+function startConfirm(session, input, groups, hints) {
+  const env = { ...process.env, LOGBOOK_SESSION_ID: session, LOGBOOK_CONFIRM: JSON.stringify(groups), LOGBOOK_READER: JSON.stringify(hints), CLAUDE_PROJECT_DIR: dirOf(input) };
   try {
     // For tests only: the confirm runs before the hook returns, so nothing is left writing.
     if (process.env.LOGBOOK_FLUSH_WAIT === "1") return void spawnSync(process.execPath, [HOOK, "confirm"], { stdio: "ignore", env, timeout: 20_000 });
@@ -171,8 +190,9 @@ function startConfirm(session, input, groups) {
 
 /**
  * Tell Logbook which messages were put in front of the agent: one request a
- * board, tried once. Silent whatever it answers; a message whose confirm did
- * not land is offered again later and confirmed then, never shown twice.
+ * board, tried once, with the branch, worktree and machine the read sent.
+ * Silent whatever it answers; a message whose confirm did not land is offered
+ * again later and confirmed then, never shown twice.
  */
 export async function confirmShown() {
   const session = sessionId({ env: process.env });
@@ -182,7 +202,8 @@ export async function confirmShown() {
   const server = serverFor(process.env.CLAUDE_PROJECT_DIR || process.cwd());
   if (!server) return;
   const signal = AbortSignal.timeout(FLUSH_TIMEOUT_MS);
-  await Promise.all(groups.map((g) => confirm(server, g.board, session, g.ids, signal).catch(() => false)));
+  const hints = readerFrom(process.env.LOGBOOK_READER);
+  await Promise.all(groups.map((g) => confirm(server, g.board, session, g.ids, signal, hints).catch(() => false)));
 }
 
 // ---------------------------------------------------------------------------

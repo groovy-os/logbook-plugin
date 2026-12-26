@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIRM_MAX, confirmList, hookOutputWith, pendingIn, toConfirm, AFTER_TOOL_EVERY_MS, GONE_RETRY_AFTER_MS, OUTPUT_MAX, RETRY_AFTER_MS, ackedIn, fetchDue, holdReason, hookOutput, messagesIn, plainText, readDelivery, render, retryAfter, shownEvents, toHold } from "../deliver-rules.mjs";
+import { CONFIRM_MAX, HINT_MAX, confirmList, readerFrom, readerHints, hookOutputWith, pendingIn, toConfirm, AFTER_TOOL_EVERY_MS, GONE_RETRY_AFTER_MS, OUTPUT_MAX, RETRY_AFTER_MS, ackedIn, fetchDue, holdReason, hookOutput, messagesIn, plainText, readDelivery, render, retryAfter, shownEvents, toHold } from "../deliver-rules.mjs";
 
 const ID1 = "8f2c41a0-1111-4222-8333-444444444444";
 const ID2 = "1d07b9c3-1111-4222-8333-444444444444";
@@ -154,4 +154,37 @@ test("what the confirming process is handed is cleaned, and at most twenty ids a
   assert.deepEqual(groups.map((g) => g.ids.length), [CONFIRM_MAX, 5]);
   assert.deepEqual(confirmList(JSON.stringify([{ board: "acme", ids: [ID1, "x", ID1, 5] }, { board: "Bad Board", ids: [ID2] }, { board: "b", ids: [] }])), [{ board: "acme", ids: [ID1] }]);
   for (const text of [undefined, "", "{}", "nope", "[1]"]) assert.deepEqual(confirmList(text), []);
+});
+
+// ---------------------------------------------------------------------------
+// Which agent is asking (LOG-807)
+
+test("the read says which agent asks: the branch and top folder git gives, and the machine", () => {
+  assert.deepEqual(readerHints({ git: "/work/widgets\nfeat/search\n", host: "studio.local" }), { branch: "feat/search", worktree: "/work/widgets", machine: "studio.local" });
+  // The folder the agent reported to report_run is sent as it reported it; the branch is that folder's.
+  assert.deepEqual(readerHints({ reported: "/work/widgets-wt", git: "/work/widgets-wt\nwork\n", host: "studio.local" }), { branch: "work", worktree: "/work/widgets-wt", machine: "studio.local" });
+  // Not in a repository (git gave nothing): no branch and no worktree, the machine alone.
+  assert.deepEqual(readerHints({ git: null, host: "studio.local" }), { machine: "studio.local" });
+  // A reported folder git can't read any more is still the one reported.
+  assert.deepEqual(readerHints({ reported: "/work/gone", git: null, host: "studio.local" }), { worktree: "/work/gone", machine: "studio.local" });
+  // Detached: no branch, as `git branch --show-current` gives none.
+  assert.deepEqual(readerHints({ git: "/work/widgets\nHEAD\n", host: "studio.local" }), { worktree: "/work/widgets", machine: "studio.local" });
+  assert.deepEqual(readerHints({}), {});
+});
+
+test("a hint over report_run's limit, on more than one line or not a full path is left out, never cut", () => {
+  assert.deepEqual(HINT_MAX, { branch: 255, worktree: 300, machine: 200 });
+  const long = readerHints({ git: `/${"w".repeat(300)}\n${"b".repeat(256)}\n`, host: "h".repeat(201) });
+  assert.deepEqual(long, {}, "a cut value could never be the one reported, and would rule the agent out");
+  const atLimit = readerHints({ git: `/${"w".repeat(299)}\n${"b".repeat(255)}\n`, host: "h".repeat(200) });
+  assert.deepEqual([atLimit.worktree.length, atLimit.branch.length, atLimit.machine.length], [300, 255, 200]);
+  assert.deepEqual(readerHints({ reported: "relative/wt", git: "\nmain\n", host: "a\u0007b" }), { branch: "main" });
+  assert.deepEqual(readerHints({ git: "/w\u0000x\nmain\n", host: " studio.local " }), { branch: "main", machine: "studio.local" });
+});
+
+test("what the confirming process is handed as the read's hints is cleaned the same way", () => {
+  const hints = { branch: "feat/search", worktree: "/work/widgets", machine: "studio.local" };
+  assert.deepEqual(readerFrom(JSON.stringify(hints)), hints);
+  assert.deepEqual(readerFrom(JSON.stringify({ ...hints, session: "x", branch: 5, machine: "h".repeat(201) })), { worktree: "/work/widgets" });
+  for (const text of [undefined, "", "nope", "[]", "null", "7"]) assert.deepEqual(readerFrom(text), {});
 });

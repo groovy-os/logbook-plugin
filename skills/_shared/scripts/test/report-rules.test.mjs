@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEND_EVERY_MS, TOUCHES_MAX, MILESTONE_FRESH_MS, TRIES_MAX, TRY_LEASE_MS, baselineKey, basesToAsk, changedSince, scanKey, scansDue, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
+import { SEND_EVERY_MS, TOUCHES_MAX, MILESTONE_FRESH_MS, TRIES_MAX, TRY_LEASE_MS, baselineKey, basesToAsk, changedSince, scanKey, scansDue, capsDue, capsIn, checksDue, editedPath, flushDue, ghPr, holds, keptPath, mergedLog, milestonesDue, ownWorktree, postKey, prViewed, readReports, reportsDue, reportsIn, statusText, touchesIn, tryState, withTouches } from "../report-rules.mjs";
 
 const AT = Date.parse("2026-12-23T10:00:00Z");
 const lines = (...events) => events.map((e) => `${JSON.stringify({ v: 1, at: "2026-12-23T10:00:00Z", ...e })}\n`).join("");
@@ -393,4 +393,30 @@ test("a report_run that names a worktree remembers it for the logs it reported o
   // The same again: nothing new.
   const known = readReports(lines({ kind: "worktree", ref: "LOG-12", board: "acme", path: WT }));
   assert.deepEqual(kinds(reportsIn({ input: input(), claims, logs: LOGS, state: known })), []);
+});
+
+test("the session's own worktree, as it reported it, for the open logs it works on now: one, or none", () => {
+  const open = [{ ref: "LOG-12", board: "acme", closed: false }, { ref: "LOG-13", board: "acme", closed: false }];
+  const one = readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "worktree", ref: "LOG-12", board: "acme", path: "/work/wt-12" }));
+  assert.equal(ownWorktree(one, open), "/work/wt-12");
+  assert.equal(ownWorktree(one, [{ ref: "LOG-12", board: "acme", closed: true }]), null, "a closed log's");
+  assert.equal(ownWorktree(readReports(""), open), null);
+  // A subagent's report is its own, never the session's.
+  const sub = readReports(lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "worktree", ref: "LOG-12", board: "acme", path: "/work/wt-sub", agent: "0123456789ab" }));
+  assert.equal(ownWorktree(sub, open), null);
+  // Two logs claimed together in two folders: which one would be a guess.
+  const two = readReports(
+    lines(
+      { kind: "took", ref: "LOG-12", board: "acme", claim: true },
+      { kind: "took", ref: "LOG-13", board: "acme", claim: true },
+      { kind: "worktree", ref: "LOG-12", board: "acme", path: "/work/wt-12" },
+      { kind: "worktree", ref: "LOG-13", board: "acme", path: "/work/wt-13" },
+    ),
+  );
+  assert.equal(ownWorktree(two, open), null);
+  // A later claim moves the work: the new log's folder, or none when it has none yet.
+  const moved = readReports(
+    lines({ kind: "took", ref: "LOG-12", board: "acme", claim: true }, { kind: "worktree", ref: "LOG-12", board: "acme", path: "/work/wt-12" }, { kind: "touch", path: "a.ts" }, { kind: "took", ref: "LOG-13", board: "acme", claim: true }),
+  );
+  assert.equal(ownWorktree(moved, open), null);
 });

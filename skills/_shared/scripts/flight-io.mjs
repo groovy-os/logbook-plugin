@@ -12,6 +12,7 @@
 
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { BOARD_SH, readMcpConfig, run, topServer } from "../../harness/scripts/harness-io.mjs";
 import { MAX_REDIRECTS, boardFromMcpUrl, parseBoardSh, resolveBoard, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
@@ -66,12 +67,15 @@ async function send(url, server, { method = "GET", body, accept = "application/j
  * { failure: "timeout" | "network" | "gone" | "refused" | "redirect" }.
  * `gone`: 404, a server without the read or a board the key can't reach.
  * Asked with `confirm=1`: a Logbook that takes it holds what it hands over
- * until `confirm` below says it was shown; an older one ignores it.
+ * until `confirm` below says it was shown; an older one ignores it. `hints`
+ * ({ branch, worktree, machine }, deliver-rules.mjs readerHints) say which of
+ * the agents with this session id asks; an older Logbook ignores them too.
  */
-export async function pending(server, board, session, signal) {
+export async function pending(server, board, session, signal, hints = {}) {
   const url = new URL(`/api/messages/${encodeURIComponent(board)}/pending`, server.origin);
   url.searchParams.set("session", session);
   url.searchParams.set("confirm", "1");
+  for (const [key, v] of Object.entries(hints)) url.searchParams.set(key, v);
   const r = await send(url.href, server, { signal });
   if (r.failure) return r;
   if (r.status === 200) return { body: r.body };
@@ -81,11 +85,13 @@ export async function pending(server, board, session, signal) {
 /**
  * Confirm that the messages `ids` (1 to 20) of the read were put in front of
  * the agent: true when Logbook took it. Asked once: whatever goes wrong, the
- * messages are offered again later, and that read confirms them.
+ * messages are offered again later, and that read confirms them. `hints`:
+ * the read's own, so the copy confirmed is the one it handed this agent (an
+ * older Logbook takes the body and ignores them).
  */
-export async function confirm(server, board, session, ids, signal) {
+export async function confirm(server, board, session, ids, signal, hints = {}) {
   const url = new URL(`/api/messages/${encodeURIComponent(board)}/pending/confirm`, server.origin);
-  const r = await send(url.href, server, { method: "POST", body: JSON.stringify({ session, ids }), signal });
+  const r = await send(url.href, server, { method: "POST", body: JSON.stringify({ ...hints, session, ids }), signal });
   return r.status === 200;
 }
 
@@ -145,6 +151,22 @@ function git(dir, args, ms) {
       done(null);
     }
   });
+}
+
+/**
+ * The top folder and branch of the checkout `dir` is in, as one line each
+ * (`HEAD` when detached), or null: not in a repository, no commit yet, or git
+ * didn't answer in `ms`. One cheap call, that reads no file of the work.
+ */
+export const gitWhere = (dir, ms) => git(dir, ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], ms);
+
+/** The machine's host name, as `hostname` prints it, or null. */
+export function hostName() {
+  try {
+    return hostname();
+  } catch {
+    return null;
+  }
 }
 
 const real = (p) => {

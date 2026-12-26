@@ -44,6 +44,13 @@
 // Logbook cannot yet address a subagent, so whatever it fetched would be its
 // parent's. Its messages still arrive in its own Logbook replies.
 //
+// The read and its confirm say which agent asks, besides the session id:
+// `branch`, `worktree` and `machine`, as the agent sends them to report_run
+// (readerHints). Several of a person's agents can report one session id (a
+// subagent reports its parent's); with these, Logbook hands this one its own
+// copy of the person's message to the board instead of a copy shared, and
+// spaced, between all of them. A Logbook without them ignores them.
+//
 // What is kept, in the session's file: the id of each message shown, whether
 // it was a warning, which were acked and which kept a turn open. The ids to
 // confirm go to the confirming process in its environment. Never a
@@ -342,4 +349,58 @@ export function confirmList(text) {
     .map((g) => ({ board: g.board, ids: [...new Set(g.ids.filter((id) => typeof id === "string" && ID_RE.test(id)))].slice(0, CONFIRM_MAX) }))
     .filter((g) => g.ids.length)
     .slice(0, 2 * BOARDS_MAX);
+}
+
+// ---------------------------------------------------------------------------
+// Which agent is asking
+
+/** report_run's limits on where an agent says it works; Logbook refuses a longer hint. */
+export const HINT_MAX = { branch: 255, worktree: 300, machine: 200 };
+
+/**
+ * One hint as Logbook compares it: trimmed, on one line, within its limit; a
+ * worktree a full path. Anything else is left out, never cut: a cut value
+ * can't be the one the agent reported, and would rule its own copy out.
+ */
+function hint(key, v) {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (!s || s.length > HINT_MAX[key] || /[\u0000-\u001f\u007f-\u009f]/.test(s)) return null;
+  if (key === "worktree" && !(s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s))) return null;
+  return s;
+}
+
+function cleanHints(o) {
+  const out = {};
+  for (const key of ["branch", "worktree", "machine"]) {
+    const v = hint(key, o[key]);
+    if (v) out[key] = v;
+  }
+  return out;
+}
+
+/**
+ * What the read and its confirm say of the agent asking: { branch, worktree,
+ * machine }, each only when known, as the agent reports them to report_run.
+ *   reported  the worktree the session itself last reported with report_run
+ *             for the log it works on (report-rules.mjs ownWorktree), sent
+ *             as it was reported; else the top folder git gives
+ *   git       what `git rev-parse --show-toplevel --abbrev-ref HEAD` printed
+ *             in that folder (or the session's own), or null: not in a
+ *             repository, or git didn't answer. A detached HEAD has no branch
+ *   host      the machine's host name, as `hostname` prints it
+ */
+export function readerHints({ reported = null, git = null, host = null } = {}) {
+  const [top = "", head = ""] = typeof git === "string" ? git.split("\n") : [];
+  return cleanHints({ branch: head.trim() === "HEAD" ? null : head, worktree: reported ?? top, machine: host });
+}
+
+/** The read's hints, as JSON in the confirming process's environment, cleaned; {} when they are none. */
+export function readerFrom(text) {
+  try {
+    const v = JSON.parse(String(text ?? ""));
+    return isObject(v) ? cleanHints(v) : {};
+  } catch {
+    return {};
+  }
 }
