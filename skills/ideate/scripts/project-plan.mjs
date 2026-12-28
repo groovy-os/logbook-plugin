@@ -592,7 +592,7 @@ async function open(args) {
     if (isOther()) {
       const own = usual(conn.server); // where this one's goes, beside it
       if (handed || !existsSync(own.path)) {
-        if (!handed) say("own_draft", own.path);
+        if (own.path !== path) say("own_draft", own.path);
         throw otherServer(local.project, conn.server);
       }
       ({ path, slug } = own);
@@ -728,7 +728,9 @@ async function open(args) {
       const specs = landed ? versions() : { ...versions(), [PROJECT_SPEC]: stored.spec.version };
       const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server, specs, heard, shown: now.shown } };
       const files = { briefs: { ...briefsOf(d, plan.plan), ...stored.briefs }, spec };
-      const rewritten = plan.version !== null && plan.copy_of === null && plan.state !== "accepted" && plan.written_at > stored.saved_at && planDigest(buildPlan(d, files)) !== planDigest(plan.plan);
+      // Seen by this session, not merely older than it: someone's can land between what a save reads and what it writes.
+      const seen = stored.plan ? stored.plan.version === plan.version && stored.plan.written_at === plan.written_at : plan.written_at <= stored.saved_at;
+      const rewritten = plan.version !== null && plan.copy_of === null && plan.state !== "accepted" && !seen && planDigest(buildPlan(d, files)) !== planDigest(plan.plan);
       if (rewritten) return fromPlan(d, files.spec);
       replace(s, placed(d, files), files, { kept: true, landed });
     }

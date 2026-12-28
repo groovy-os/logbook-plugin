@@ -1102,8 +1102,11 @@ describe("the Logbook a draft was started on", () => {
     const r = await m.open();
     assert.deepEqual([r.code, r.is("stopped"), second.calls.map((c) => c.name)], [2, "other-server", ["whoami"]]);
     assert.equal(readFileSync(m.path, "utf8"), was);
-    // The one there gets a draft of its own, which open finds by itself from then on.
+    // The one there gets a draft of its own, which open finds by itself from then on; also where the first one's path was handed in.
     const own = r.is("own_draft");
+    m.env.LOGBOOK_DRAFT = m.path;
+    assert.deepEqual([(await m.open()).is("own_draft"), (await m.open("--draft", m.path)).is("own_draft")], [own, own]);
+    delete m.env.LOGBOOK_DRAFT;
     const there = await m.open("--draft", own);
     assert.deepEqual([there.code, there.is("title"), there.is("session")], [0, "Mend the pump", "new"]);
     assert.deepEqual([(await m.open()).is("path"), (await m.open()).is("session")], [own, "resumed"]);

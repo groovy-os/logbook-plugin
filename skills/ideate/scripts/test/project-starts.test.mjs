@@ -321,4 +321,30 @@ Object.entries(STARTS).forEach(([name, how], s) => {
     }
   });
 });
+// The same, landing between what a save has read and the first thing it writes. Filed logs are left out: once a plan is accepted, a save writes nothing.
+describe("in the moment a save writes", { concurrency: 4 }, () => {
+  for (const from of ["a draft that is up to date", "a draft whose plan waits"]) {
+    for (const [name, act] of Object.entries(ACTS)) {
+      if (name === "filed logs" || (/accepted|sent back/.test(name) && !/waits/.test(from))) continue;
+      for (const dies of [false, true]) {
+        test(`${name}, from ${from}, and then ${dies ? "that Mac is gone" : "on another Mac"}`, async (t) => {
+          const seed = seeds[from];
+          const book = await fakeLogbook(t, { from: seed.state });
+          const m = copyOf(t, seed.mac, seed.url, book.url, "ana", { quick: !dies });
+          book.before("update_project", () => act.does(book, { name: "Bo" }));
+          if (dies) book.stop(() => m.child.kill("SIGKILL"), 1, true);
+          const r = await m.run("save", [], { "+said": ["More."] });
+          assert.equal(r.code === null, dies, r.out + r.err);
+          const other = await mac(t, book.url, "ana", { quick: true }).open();
+          // Told by the save itself, or else by the next one to look: as news, or in the question it stops with.
+          const told = plain(`${news(r)}\n${news(other)}\n${other.is("stopped") ? other.is("say") : ""}`);
+          for (const w of Object.values(act.said).flat()) {
+            const said = name === "a plan of theirs" ? "Bo wrote version #" : name === "in the leader's session" ? "Bo" : w;
+            assert.ok(said instanceof RegExp ? said.test(told) : told.includes(said), `should say ${said}.\n${r.out}${r.err}\n--- on the other Mac:\n${other.out}${other.err}`);
+          }
+        });
+      }
+    }
+  }
+});
 test("a start that can't happen says why", () => NEVER.forEach((why) => assert.match(why, /: .{20,}/)));
