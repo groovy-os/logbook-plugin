@@ -73,7 +73,7 @@ export function mac(t, url, who = "ana", { quick = false } = {}) {
   };
   const path = join(HOME, ".logbook", "ideate", "plots", "plots-prj-4", "draft.json");
   const self = {
-    HOME, repo, cwd: repo, path, env: {}, base: { PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME }, node, entry, connect,
+    HOME, repo, cwd: repo, path, env: {}, base: { TZ: "UTC", PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME }, node, entry, connect,
     run: (cmd, args = [], input) => node(SCRIPT, [cmd, ...(["open", "list"].includes(cmd) ? [] : ["--draft", path]), ...args], input),
     open: (...args) => self.run("open", ["PRJ-4", ...args]),
     draft: () => JSON.parse(readFileSync(path, "utf8")),

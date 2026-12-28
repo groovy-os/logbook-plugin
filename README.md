@@ -302,10 +302,11 @@ several epics and their logs in build order, each with a full brief.
   draft, and a spec that every log's brief sends its builder to), so you can stop at any point
   and go on from another Mac.
 - **Your team answers** the plan's open questions and comments on it in Logbook's app, where
-  that part of the app has reached them. Whatever comes in, any change to the project's own goal,
-  date or status, and any log someone put into the project or took out of it, is read to you at
-  the session's next step; you decide what comes of it. Nothing goes forward for a project that
-  was closed until it is open again.
+  that part of the app has reached them, or writes in the project's conversation, where an agent
+  can write too. Whatever comes in, any change to the project's own goal, date or status, and
+  any log someone put into the project or took out of it, is read to you at the session's next
+  step; you decide what comes of it. Nothing goes forward for a project that was closed until it
+  is open again.
 - **It files nothing.** It puts the plan forward as a version; a person signed in to Logbook
   accepts it or sends it back with a note. Accepting is what files the epics and logs, once.
   If the app shows no plan on the project, that part of it hasn't reached your team yet: the

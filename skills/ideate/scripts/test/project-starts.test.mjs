@@ -1,6 +1,5 @@
 // A session can begin a command from many places: with a draft of its own that is
-// up to date, behind, or older than this plugin; without one; taken over from
-// someone; or after a Mac that stopped between two writes. What others did
+// up to date, or behind; without one; taken over from someone; or after a Mac that stopped between two writes. What others did
 // meanwhile is told from each of them, once, and what the leader said is there.
 //
 // STARTS is that list. Each start is run with everything someone else can do
@@ -38,9 +37,20 @@ const ACTS = {
       find: ["Noticed while building LOG-# (the goal needs it), by Bo"],
       document: ["Bo saved sheds.md (version #) on the project"],
     },
-    stands: ["title: Sheds to rent", "goal: People rent sheds.", "done statement: Sheds can be rented.", "launch date: 2027-06-01", "list of repositories: acme/plots, acme/sheds", "list of people: Cy", "finds: Refunds are missing. (the goal needs it), by Bo", "sheds.md (version #), by Bo"],
   },
-  "a log of theirs": { does: (b, bo) => b.person.put(bo.name, "Swap plots", "Two renters asked."), said: { joined: ['LOG-# "Swap plots" is in the project now'] }, stands: ['LOG-# "Swap plots", by Bo'] },
+  "a log of theirs": { does: (b, bo) => (b.person.put(bo.name, "Swap plots", "Two renters asked."), b.person.change("LOG-1", { summary: "Goes away." })), said: { joined: ['LOG-# "Swap plots" is in the project now'], rescoped: ['LOG-# "The old page" was given another summary'] } },
+  "in the project's conversation": {
+    does: (b, bo) => {
+      const leader = bo.name === "Bo" ? "Ana" : "Bo";
+      b.person.post(bo.name, "Leave the shed out.");
+      b.person.post(leader, "Her own.");
+      b.person.post(leader, "Her own.", { by: "agent" });
+      b.person.post(bo.name, "It is closed until May.", { by: "agent", kind: "warning", log: "LOG-1" });
+      b.person.post("Logbook", "LOG-1 was started.", { by: "logbook", kind: "status", milestone: "started", log: "LOG-1" });
+    },
+    said: { post: ["> Leave the shed out.", "Bo's agent wrote in the project's conversation (a warning, about LOG-#)"] },
+    never: ["Her own.", "was started."],
+  },
   "their project spec": { does: (b, bo) => b.tools.update_project({ save_spec: { name: SPEC, text: "Bo's own words." } }, bo), said: { spec: [`Bo changed ${SPEC} on the project (version #)`] } },
   "an answer": { needs: (b) => b.versions.length, does: (b, bo) => b.person.say(bo.name, "By size.", "price", "One price, or by size?"), said: { said: ['Bo answered "One price, or by size?" (price)'] } },
   "in the leader's session": {
@@ -48,7 +58,7 @@ const ACTS = {
     does: (b, bo) => b.tools.update_project({ save_spec: { name: SESSION, text: text(b, SESSION).replace("# Planning session", "# Our planning session") } }, bo),
     said: { session: ["Bo saved this planning session (version #)"] },
   },
-  "the project closed": { needs: (b) => b.project.status === "open", does: (b, bo) => b.person.edit({ status: "closed" }), said: { fact: ['status was changed; Logbook doesn\'t say by whom. Now: "closed"'] }, stands: ["status: closed"] },
+  "the project closed": { needs: (b) => b.project.status === "open", does: (b, bo) => b.person.edit({ status: "closed" }), said: { fact: ['status was changed; Logbook doesn\'t say by whom. Now: "closed"'] } },
   "a plan of theirs": {
     needs: (b) => b.versions.length && b.versions.at(-1).state !== "accepted",
     does: (b, bo) => b.tools.write_project_plan({ draft: true, plan: { ...b.versions.at(-1).plan, assumptions: ["Bo's"] } }, bo),
@@ -66,18 +76,18 @@ const ACTS = {
       b.person.change(ref("pay"), { title: "Pay for sheds" });
     },
     said: { gone: ["filed from the plan (table), was deleted", "filed from the plan (hold), was archived unfinished", "filed from the plan (page), was moved out of the project"], renamed: ['LOG-# "Pay by card" is now called "Pay for sheds"'] },
-    stands: ['LOG-# "Bookings table", which was deleted', 'LOG-# "Hold a plot", which was archived unfinished', 'LOG-# "Free plots page", which was moved out of the project', 'LOG-# "Pay for sheds"'],
   },
 };
 /** Told nowhere here, and why. */
 const NOT_HERE = {
   back: "a log can only come back after it was told as gone: project-news.test.mjs has it, from every command",
+  earlier: "only a conversation longer than a page has more: project-plan.test.mjs has it",
   passed: "it happens in the moment a plan is sent, not before a command begins",
 };
-/** Told by comparing with what the session had; where nothing recorded that, how it stands is told instead. */
-const COMPARED = ["fact", "find", "document", "joined", "gone", "renamed", "filed"];
-const all = ["the project itself", "a log of theirs", "their project spec", "an answer"];
-const BUNDLES = [[], [...all, "the plan accepted"], [...all, "the plan sent back", "filed logs"], ["a plan of theirs", "a log of theirs"], ["in the leader's session", "their project spec"], ["the project closed", ...all]];
+/** Told by comparing with what the session had; where no session is saved, open lists it instead. */
+const COMPARED = ["fact", "find", "document", "joined", "gone", "renamed", "rescoped", "filed"];
+const all = ["the project itself", "a log of theirs", "in the project's conversation", "their project spec", "an answer"];
+const BUNDLES = [[], [...all, "the plan accepted"], [...all, "the plan sent back", "filed logs"], ["a plan of theirs", "a log of theirs", "in the project's conversation"], ["in the leader's session", "their project spec"], ["the project closed", ...all]];
 
 // ---------------------------------------------------------------------------
 // Where a session can begin
@@ -96,26 +106,13 @@ const change = (m, fn) => {
   fn(d);
   writeFileSync(m.path, JSON.stringify(d));
 };
-/** A draft as an earlier plugin left it: nothing of what was shown, of what the project was, or of where it was started. */
-const older = (project) => ["shown", "facts", "server", "as_read"].forEach((k) => delete project[k]);
-/** The saved session as an earlier plugin wrote it. */
-const olderSession = (b) => {
-  const last = b.specs.get(SESSION).at(-1);
-  last.text = last.text.replace(/^(.*?)(\{.*"draft":.*)$/m, (line, mark, json) => {
-    const v = JSON.parse(json);
-    delete v.spec;
-    older(v.draft.project);
-    return mark + JSON.stringify(v);
-  });
-};
-
 /**
  * name → how it comes about: `make(book, m)` from a plan of Ana's that is saved as a
  * draft; answers the Mac that goes on (none: one without a draft). `before`: words
  * that are told there though nobody did anything meanwhile, by kind; `begins`: the
  * same, but only by `open`, since an agent that begins hears what the session
- * hasn't been saved after; `always`: also beside what else is done here; `unseen`:
- * nothing recorded what the leader had seen; `holds: false`: what the leader
+ * hasn't been saved after; `always`: also beside what else is done here; `blank`:
+ * no session is there that says what the leader had seen; `holds: false`: what the leader
  * decided last never left the Mac that stopped, or nobody decided anything.
  */
 const drafted = async (book, m) => (await decides(m), assert.equal((await m.run("save", [], LATER)).code, 0), m);
@@ -129,10 +126,12 @@ const STARTS = {
   "a draft whose leader was told something and hasn't gone on since": {
     make: async (book, m) => {
       const refs = ["Hoses", "Paths"].map((title) => book.person.put("Bo", title, "Two leak."));
+      book.person.post("Bo", "Weighed.");
       await m.run("look");
       await drafted(book, m); // so both are weighed
       book.person.change(refs[0], { in_project: false });
       book.person.put("Bo", "Keys", "Three are lost.");
+      book.person.post("Bo", "Mind the mud.");
       const locks = book.person.put("Bo", "Locks", "All new.");
       book.project.finds.push({ number: 1, description: "Mud on the paths.", source: "LOG-34", needed: false, found_by: "claude (Bo)", at: "2026-12-29T06:08:09.000Z" });
       book.tools.update_project({ save_spec: { name: "paths.md", text: "Two paths." } }, { name: "Bo" });
@@ -142,13 +141,14 @@ const STARTS = {
       return m;
     },
     before: { gone: ['LOG-# "Paths" is no longer in the project', 'LOG-# "Locks" was archived unfinished'] },
-    begins: { gone: ['LOG-# "Hoses" is no longer in the project'], joined: ['LOG-# "Keys" is in the project now'], find: ["Noticed while building LOG-#, by Bo"], document: ["Bo saved paths.md (version #) on the project"] },
+    begins: { gone: ['LOG-# "Hoses" is no longer in the project'], joined: ['LOG-# "Keys" is in the project now'], find: ["Noticed while building LOG-#, by Bo"], document: ["Bo saved paths.md (version #) on the project"], post: ["> Mind the mud."] },
     always: true,
   },
   "a draft whose leader heard on another Mac that a log is gone": {
     make: async (book, m, other) => {
       await drafted(book, m);
       const ref = book.person.put("Bo", "Hoses", "Two leak.");
+      book.person.post("Bo", "Weighed on the other Mac.");
       await m.run("look");
       assert.equal((await other.open()).code, 0);
       book.person.change(ref, { in_project: false });
@@ -166,8 +166,6 @@ const STARTS = {
     },
     before: { session: ["Ana (the leader) saved this planning session (version #) from another place"], spec: [`Ana (the leader) changed ${SPEC}`], plan: [] },
   },
-  "a draft an earlier plugin left": { make: async (book, m) => (await drafted(book, m), change(m, (d) => older(d.project)), m), only: ["open"], unseen: true, asks: "in the leader's session" }, // whether this is the right Logbook, since that session isn't the one it saved
-  "the same, on the Logbook it was started on": { make: async (book, m) => (await drafted(book, m), olderSession(book), change(m, (d) => { const { server } = d.project; older(d.project); d.project.server = server; }), m), unseen: true },
   "a session taken over from someone else": {
     by: "bo",
     make: async (book, m, other) => (await drafted(book, m), assert.equal((await other.open("--take-over")).code, 0), other),
@@ -175,7 +173,6 @@ const STARTS = {
   // No draft: only `open` can begin.
   "no draft": { make: async (book, m) => void (await drafted(book, m)) },
   "no draft, and a plan that waits": { make: async (book, m) => void (await forward(book, m)) },
-  "no draft, and a session an earlier plugin saved": { make: async (book, m) => (await drafted(book, m), olderSession(book)), none: true, unseen: true },
   "no draft, and someone else's session": { by: "bo", make: async (book, m) => void (await drafted(book, m)), stops: "someone-planning" },
   "no draft, and a project nobody has planned": { make: async (book) => void (book.specs.clear(), (book.versions.length = 0)), blank: true, holds: false },
   "no draft, and only a plan": { make: async (book, m) => (await drafted(book, m), book.specs.delete(SESSION), undefined), blank: true, stops: "newer-plan", holds: false },
@@ -223,14 +220,15 @@ const folderOf = (m) => dirname(m.path);
 before(async () => {
   const t = { after: (fn) => cleanups.push(fn) };
   const first = await fakeLogbook(t, { done: DONE });
+  first.person.put("Bo", "The old page", "As it is.");
   const m = await planned(t, first);
-  await Promise.all(Object.entries(STARTS).map(async ([name, { make, by, none }]) => {
+  await Promise.all(Object.entries(STARTS).map(async ([name, { make, by }]) => {
     const book = await fakeLogbook(t, { from: first.state() });
     const quick = !name.includes("stopped"); // that one has to be a process that can be stopped
     const own = copyOf(t, m, first.url, book.url, "ana", { quick });
     const other = mac(t, book.url, by, { quick });
     const goes = await make(book, own, other);
-    seeds[name] = { state: book.state(), mac: none ? null : (goes ?? null), url: book.url };
+    seeds[name] = { state: book.state(), mac: goes ?? null, url: book.url };
   }));
 });
 after(() => cleanups.forEach((fn) => fn()));
@@ -254,7 +252,7 @@ test("everything that is told is done by someone here, or stands with why not", 
   const done = new Set(Object.values(ACTS).flatMap((a) => Object.keys(a.said)));
   const told = new Set(Object.values(ANSWERS).flatMap((t) => Object.values(t).flatMap((how) => how.told ?? [])));
   assert.deepEqual([...told].filter((k) => !done.has(k) && !NOT_HERE[k]), []);
-  assert.deepEqual(Object.keys(KINDS).filter((k) => !told.has(k)), ["unseen"]);
+  assert.deepEqual(Object.keys(KINDS).filter((k) => !told.has(k)), ["first", "unseen"]);
   assert.deepEqual(Object.keys(ACTS).filter((a) => !BUNDLES.flat().includes(a)), []);
 });
 
@@ -266,7 +264,7 @@ Object.entries(STARTS).forEach(([name, how], s) => {
       test(bundle.length ? `meanwhile: ${bundle.join(", ")}` : "nobody did anything", async (t) => {
         // One command for each bundle, another for each start, so every start meets all six; with no bundle also `open`, which has most to say.
         const cmds = Object.keys(COMMANDS);
-        for (const cmd of !seeds[name].mac || how.only ? ["open"] : i ? [cmds[(s + i) % 6]] : new Set(["open", cmds[s % 6]])) {
+        for (const cmd of !seeds[name].mac ? ["open"] : i ? [cmds[(s + i) % 6]] : new Set(["open", cmds[s % 6]])) {
           const [book, m] = await start(t, name);
           const acts = bundle.filter((a) => ACTS[a].needs?.(book) ?? true);
           for (const a of acts) ACTS[a].does(book, bo);
@@ -275,22 +273,20 @@ Object.entries(STARTS).forEach(([name, how], s) => {
           assert.ok([0, 1, 2].includes(r.code), at);
           const list = plain(news(r));
           const once = (w) => assert.equal(count(list, said(w)), 1, `should say ${said(w)} once. ${at}`);
-          const asks = acts.includes(how.asks);
-          if (asks) assert.equal(r.is("stopped"), "other-server", at);
-          else if (how.blank && (acts.length || how.stops)) once(`Here is where the project stands. What changed since you last looked can't be told: ${how.unread ? "its planning session can't be read any more, as Bo last saved it" : "no planning session is saved on it"}`);
-          else if (how.unseen) once("What changed here since you last looked can't be told");
-          for (const a of asks ? [] : acts) {
+          if (how.unread) once("Here is where the project stands. What changed since you last looked can't be told: its planning session can't be read any more, as Bo last saved it");
+          else if (how.blank) for (const w of ["This is the project's first planning session. What is in the project already:", "> LOG-# The old page, by Bo: ", ...(acts.includes("a log of theirs") ? ["> LOG-# Swap plots, by Bo: Two renters asked."] : [])]) assert.equal(count(plain(r.out), said(w)), 1, `should say ${w} once. ${at}`);
+          for (const a of acts) {
             // On a Mac without a draft, a plan or a session of theirs is where it stands, so the question it stops with names them.
             if (!seeds[name].mac && (a === "a plan of theirs" || (a === "in the leader's session" && (how.stops || how.unread)))) {
               assert.match(r.is("say"), new RegExp(how.stops === "someone-planning" ? bo.name : a === "a plan of theirs" || how.unread ? "wrote version" : bo.name), at);
               continue;
             }
-            for (const [kind, words] of Object.entries(ACTS[a].said)) if (!((how.unseen || how.blank) && COMPARED.includes(kind))) words.forEach(once);
-            if (how.unseen) (ACTS[a].stands ?? []).forEach(once);
+            for (const [kind, words] of Object.entries(ACTS[a].said)) if (!(how.blank && COMPARED.includes(kind))) words.forEach(once);
+            for (const w of ACTS[a].never ?? []) assert.ok(!list.includes(w), `should not say ${w}. ${at}`);
           }
           const told = Object.entries({ ...how.before, ...(cmd === "open" && how.begins) }).flatMap(([kind, words]) => [words, how.before?.[kind] ?? []].flat());
           if (!acts.length || how.always) new Set(told).forEach(once);
-          if (!acts.length && !how.unseen && !(how.blank && how.stops)) assert.equal(list === "", !told.length, `nothing happened, so nothing is new. ${at}`);
+          if (!acts.length && !how.blank) assert.equal(list === "", !told.length, `nothing happened, so nothing is new. ${at}`);
           // Not again: whatever it stopped for, the next one says none of it.
           if (r.is("stopped") && cmd === "open") assert.equal((await m.open("--take-over")).code, 0, at);
           const next = await m.run("look");

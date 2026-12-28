@@ -1,4 +1,8 @@
 {
+  "tools": [
+    "list_backlog", "create_item", "create_items", "update_item", "update_items", "send_message", "create_project",
+    "get_project", "list_projects", "update_project", "write_project_plan", "read_project_plan", "read_project_channel"
+  ],
   "whoami": [
     {"name": "Ana", "email": "ana@acme.test", "orgRole": "admin", "project": {"slug": "plots", "name": "Plots"}},
     {
@@ -197,6 +201,32 @@
       ],
       "note": "Logbook's own hint for the agent."
     }
+  ],
+  "read_project_channel": [
+    {
+      "ref": "PRJ-4",
+      "note": "Logbook's own hint for the agent.",
+      "posts": [
+        {"id": "post-4", "at": "2026-12-28T10:04:00.000Z", "by": "person", "from": "Bo", "kind": "note", "audience": "everyone", "reply_to": "post-3", "text": "Leave the chainsaws out."},
+        {"id": "post-3", "at": "2026-12-28T10:03:00.000Z", "by": "logbook", "from": "Logbook", "kind": "status", "milestone": "started", "log": "LOG-1", "text": "LOG-1 was started."},
+        {
+          "id": "post-2",
+          "at": "2026-12-28T10:02:00.000Z",
+          "by": "agent",
+          "from": "claude (Bo)",
+          "from_session": "shed-work",
+          "kind": "warning",
+          "audience": "everyone",
+          "log": "LOG-1",
+          "mentions": ["Ana"],
+          "text": "The shed is closed until May."
+        }
+      ],
+      "cursor": "cG9zdC00",
+      "older": "cG9zdC0y"
+    },
+    {"ref": "PRJ-4", "note": "Logbook's own hint for the agent.", "posts": [], "cursor": "cG9zdC00", "more": false},
+    {"ref": "PRJ-4", "note": "Logbook's own hint for the agent.", "posts": []}
   ],
   "read_project_plan": [
     {"ref": "PRJ-4", "version": null, "message": "Logbook's own hint for the agent."},

@@ -4,21 +4,18 @@
 // arguments, folder, home and input. Every other test starts the script as a
 // session does.
 
-import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { Readable } from "node:stream";
 
-const read = fs.readFileSync;
 let input = "";
 let out = "";
 let err = "";
-fs.readFileSync = (file, ...rest) => (file === 0 ? input : read(file, ...rest));
-syncBuiltinESMExports();
+Object.defineProperty(process, "stdin", { get: () => input });
 process.stdout.write = (x) => ((out += x), true);
 process.stderr.write = (x) => ((err += x), true);
 
 let n = 0;
 process.on("message", async (job) => {
-  [input, out, err] = [job.input, "", ""];
+  [input, out, err] = [Readable.from(Buffer.from(job.input), { objectMode: false }), "", ""];
   for (const k of Object.keys(process.env)) if (!(k in job.env)) delete process.env[k];
   Object.assign(process.env, job.env);
   process.chdir(job.cwd);

@@ -1,6 +1,6 @@
 // A Logbook with one board of projects, in memory: what write_project_plan,
-// read_project_plan and update_project's save_spec promise about versions, and
-// which logs a project holds, no more. Its answers have the fields the real ones
+// read_project_plan and update_project's save_spec promise about versions, which
+// logs a project holds and what is written in its conversation, no more. Its answers have the fields the real ones
 // have (logbook-answers.json; project-news.test.mjs compares them). Used by the
 // project session's tests. People and garden are invented.
 
@@ -11,7 +11,7 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
 
 /**
  * `t` closes it. Options: `off` (projects are not switched on), `noTools` (a
- * Logbook from before projects). On the answer: `calls` (every tool called),
+ * Logbook from before projects; or a RegExp, for the tools it doesn't have). On the answer: `calls` (every tool called),
  * `lose(name, times)` (do it, and drop the answer), `cut(name, on)` (drop
  * its requests unread, until it is mended with false), `before(name, fn)` and `after(name, fn)` (something else
  * happens first, or right after it, once),
@@ -19,7 +19,8 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * `stop(kill, n, unheard)` (the Mac stops once `n` writes have landed: before the
  * next one is sent or, `unheard`, before it hears of the last),
  * `messages` (put in front of the next answer), `page` (how many answers one read
- * gives), `rows` (how many logs one page of the list gives), `person` (what people
+ * gives), `rows` (how many logs one page of the list gives), `talk` (how many posts one page
+ * of the conversation gives), `person` (what people
  * do in the app), `state()` (all it holds, to give
  * another one as `from`).
  */
@@ -31,13 +32,14 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   const specs = new Map(had.specs); // name -> versions
   const versions = had.versions ?? []; // { version, state, plan, written_by, written_at, copy_of, sent_back, accepted }
   const said = had.said ?? [];
+  const posts = had.posts ?? []; // the project's conversation, oldest first
   const logs = had.logs ?? []; // every epic and log: { ref, kind, title, summary, created_by, status, archived, in_project, deleted, key, note, added }
   const lost = new Map();
   const cuts = new Set();
   const firsts = new Map();
   const nexts = new Map();
   const answers = new Map();
-  const self = { calls: [], messages: null, page: Infinity, rows: 200, tools: null, project, specs, versions, said, logs, busy: 0, get filed() { return filed(); } };
+  const self = { calls: [], messages: null, page: Infinity, rows: 200, talk: 50, tools: null, project, specs, versions, said, posts, logs, busy: 0, get filed() { return filed(); } };
   self.lose = (name, times = 1) => lost.set(name, times);
   self.cut = (name, on = true) => (on ? cuts.add(name) : cuts.delete(name));
   self.before = (name, fn) => firsts.set(name, fn);
@@ -46,7 +48,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   let stop = null;
   const halt = (req) => (stop.kill(), (stop = null), req.socket.destroy());
   self.stop = (kill, left, unheard = false) => (stop = { kill, left, unheard });
-  self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, logs });
+  self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, posts, logs });
 
   const latest = () => versions.at(-1);
   const filed = () => logs.filter((l) => l.key).map((l) => ({ key: l.key, kind: l.kind, ref: l.ref, title: l.title, deleted: l.deleted, in_project: l.in_project && !l.deleted, note: l.note ?? null }));
@@ -104,6 +106,15 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       const page = { ref: "PRJ-4", ...head(v), latest_version: latest().version, sent_back: back ? { version: back.version, ...back.sent_back } : null, note: HINT, responses, cursor, more: cursor < said.length };
       return a.since === undefined ? { ...page, filed: filed(), plan: v.plan } : page;
     },
+    /** Newest first; with `after`, what came after it, oldest first. */
+    read_project_channel(a) {
+      const place = (i) => Buffer.from(`${posts[i].at}|${posts[i].id}`).toString("base64url");
+      const at = a.after === undefined ? -1 : posts.findIndex((_, i) => place(i) === a.after);
+      if (a.after !== undefined && at < 0) return { error: "validation_failed", message: "`after` is not a cursor this tool gave. Read without it to start from the newest. Nothing was read." };
+      const page = a.after !== undefined ? posts.slice(at + 1, at + 1 + self.talk) : posts.slice(-self.talk).reverse();
+      const last = a.after !== undefined ? at + page.length : posts.length - 1;
+      return { ref: "PRJ-4", note: HINT, posts: page, ...(last >= 0 && { cursor: place(last) }), ...(a.after !== undefined ? { more: last < posts.length - 1 } : page.length < posts.length && { older: place(posts.length - page.length) }) };
+    },
     write_project_plan(a, me) {
       const v = latest();
       if (v?.state === "accepted") return { error: "conflict", message: "This plan was accepted." };
@@ -146,6 +157,8 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
     change: (ref, fields) => Object.assign(byRef(ref), fields),
     /** The project's own page: its goal, its date, whether it is open. */
     edit: (fields) => Object.assign(project, fields),
+    /** Something written in the project's conversation; { by: "agent" }, by someone's agent. */
+    post: (from, text, over = {}) => posts.push({ id: `post-${posts.length + 1}`, at: now(), by: "person", from: over.by === "agent" ? `claude (${from})` : from, kind: "note", ...(over.by !== "logbook" && { audience: "everyone" }), ...over, text }),
     say: (by, text, question = null, asked = null) => said.push({ number: said.length + 1, kind: question ? "answer" : "comment", version: latest().version, question, asked, by, at: now(), text }),
   };
 
@@ -167,7 +180,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
         return res.writeHead(status, { "Content-Type": type }).end(text);
       }
       let v;
-      if (!Object.hasOwn(tools, name) || (noTools && /project/.test(name))) v = `MCP error -32602: Tool ${name} not found`;
+      if (!Object.hasOwn(tools, name) || (noTools && (noTools === true ? /project/ : noTools).test(name))) v = `MCP error -32602: Tool ${name} not found`;
       else if (off && /project/.test(name)) v = { error: "not_enabled", message: "Projects are not switched on." };
       else if (self.busy > 0 && /^write/.test(name)) (self.busy -= 1), (v = { error: "busy", message: "busy", retry_after_seconds: 0.01 });
       else v = structuredClone(tools[name](args, me));

@@ -676,7 +676,7 @@ export function merge(draft, patch) {
 /** What a session holds that would be lost with this Mac: one fingerprint for all of it. */
 export function contentDigest(d, files) {
   const { project, updated_at, ...rest } = d;
-  return digest([rest, project?.heard ?? 0, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
+  return digest([rest, project?.heard ?? 0, project?.channel?.at ?? null, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
 }
 
 /** Whether Logbook has all of it. The plan there moves the status between these three; that is nothing of this Mac's. */
@@ -717,17 +717,16 @@ export const STEP = { understanding: "the goal", reading: "reading the code", as
 
 /**
  * The record in a planning-session spec, as { by, draft, briefs, spec, plan }; null
- * when it has none that can be read. `spec` and `plan` are null in one an earlier plugin saved.
- * Anyone on the team can write that spec, and a brief's key becomes a file's name:
- * only what is a key is let through.
+ * when it has none that can be read. Anyone on the team can write that spec, and a
+ * brief's key becomes a file's name: only what is a key is let through.
  */
 export function readSession(text) {
   const line = String(text ?? "").split("\n").findLast((l) => l.startsWith(MARK));
   try {
     const v = JSON.parse(line);
-    if (!isObject(v.draft) || !isObject(v.briefs)) return null;
-    const spec = Number.isInteger(v.spec?.version) ? { version: v.spec.version, text: typeof v.spec.text === "string" ? v.spec.text : null } : null;
-    return { by: v.by, draft: v.draft, briefs: Object.fromEntries(Object.entries(v.briefs).filter(([key, x]) => PLAN_KEY_RE.test(key) && typeof x === "string")), spec, plan: isObject(v.plan) ? v.plan : null };
+    if (!isObject(v.draft?.project?.facts) || !isObject(v.briefs) || !Number.isInteger(v.spec?.version) || !isObject(v.plan)) return null;
+    const spec = { version: v.spec.version, text: typeof v.spec.text === "string" ? v.spec.text : null };
+    return { by: v.by, draft: v.draft, briefs: Object.fromEntries(Object.entries(v.briefs).filter(([key, x]) => PLAN_KEY_RE.test(key) && typeof x === "string")), spec, plan: v.plan };
   } catch {
     return null;
   }

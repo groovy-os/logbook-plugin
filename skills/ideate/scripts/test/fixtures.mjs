@@ -272,7 +272,7 @@ export function projectDraft() {
     title: "Rent a plot online",
     pitch: "Anyone rents a free garden plot on the website.",
     status: "drafting",
-    project: { ref: "PRJ-4", board: "plots", specs: {}, heard: 0 },
+    project: { ref: "PRJ-4", board: "plots", server: "https://logbook.test", specs: {}, heard: 0, facts: {} },
     ui_label: "front-end",
     touches: [
       { ...touch("lib/plots.ts"), change: "changed", why: "renting has no lock today" },

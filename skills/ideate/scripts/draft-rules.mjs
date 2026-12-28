@@ -45,7 +45,7 @@ export const MODES_AUDIT = ["security"];
 export const MODE_PROJECT = "project";
 // The `project` record's keys, written by project-plan.mjs: which project, and
 // what this session last read and sent there.
-export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "facts", "shown", "sent", "saved", "as_read"];
+export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "channel", "facts", "shown", "sent", "saved", "as_read"];
 export const PLAN_STATES = ["draft", "ready", "accepted", "sent_back", "superseded"];
 // A key of a project's plan, as Logbook takes it.
 export const PLAN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -751,12 +751,13 @@ function checkProject(p, v) {
   for (const k of Object.keys(p)) if (!PROJECT_KEYS.includes(k)) v.bad(`project.${k}`, `project holds only ${PROJECT_KEYS.join(", ")}`);
   if (v.has(p, "ref", "project") && !(isString(p.ref) && PROJECT_REF_RE.test(p.ref))) v.bad("project.ref", "a project's ref, such as PRJ-4");
   if (v.has(p, "board", "project") && !(isString(p.board) && BOARD_RE.test(p.board))) v.bad("project.board", "the board's slug");
-  if (p.server != null && !isOrigin(p.server)) v.bad("project.server", "the Logbook's address, such as https://www.logbk.dev");
+  if (v.has(p, "server", "project") && !isOrigin(p.server)) v.bad("project.server", "the Logbook's address, such as https://www.logbk.dev");
   if (p.as_read != null && v.array(p.as_read, "project.as_read") && !p.as_read.every((x) => Array.isArray(x) && Array.isArray(x[0]) && x[0].length > 0 && isString(x[1]))) v.bad("project.as_read", "what the script kept of a plan it read");
   if (p.version != null) v.positiveInt(p.version, "project.version");
   if (p.state != null) v.oneOf(p.state, PLAN_STATES, "project.state");
   if (p.written_at != null && !isTime(p.written_at)) v.bad("project.written_at", "the time Logbook gave");
   if (p.heard != null && !(Number.isInteger(p.heard) && p.heard >= 0)) v.bad("project.heard", "the number of the last answer or comment read");
+  if (p.channel != null && !(isObject(p.channel) && isString(p.channel.cursor) && (p.channel.at === null || isTime(p.channel.at)))) v.bad("project.channel", "{ cursor, at }: how far the project's conversation was read");
   for (const k of ["specs", "facts", "shown", "sent"]) if (p[k] != null) v.object(p[k], `project.${k}`);
 }
 

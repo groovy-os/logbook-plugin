@@ -6,6 +6,8 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { KEYS, fakeLogbook } from "./fake-logbook.mjs";
@@ -133,6 +135,18 @@ describe("saving after every step", () => {
     const m = await planned(t, book);
     const r = await m.run("save", [], new Promise((done) => setTimeout(done, 500, { "+said": ["Slowly."] })));
     assert.deepEqual([r.code, m.draft().said], [0, ["Slowly."]], r.err);
+  });
+
+  test("nothing piped in, and stdin left open: it says so and ends, and nothing is saved", async (t) => {
+    const book = await fakeLogbook(t);
+    const m = await planned(t, book);
+    const [here, there] = [readFileSync(m.path, "utf8"), writes(book).length];
+    const never = new Promise(() => {});
+    for (const r of await Promise.all([m.run("save", [], never), m.run("set", [], never)])) {
+      assert.deepEqual([r.code, r.out], [1, ""], r.out);
+      assert.match(r.err, /nothing came on stdin in 5 seconds; nothing was saved\. .*check takes none/);
+    }
+    assert.deepEqual([readFileSync(m.path, "utf8"), writes(book).length], [here, there]);
   });
 
   test("Logbook can't be reached: said, kept here, and the next save sends it all", async (t) => {
@@ -617,7 +631,7 @@ describe("what happened there since is told by whichever command comes next", ()
     },
     "a find, and another spec": {
       do: (b) => (b.project.finds.push({ number: 1, description: "Refunds\nare missing.", source: "LOG-9", needed: true, found_by: "claude (Bo)", at: "2026-12-28T12:00:00.000Z" }), spec(b, "prices.md", "Ten a year.")),
-      told: /^new=2\n- Noticed while building LOG-9 \(the goal needs it\), by Bo, .*:\n  > Refunds\n  > are missing\.\n- Bo saved prices\.md \(version 1\) on the project, .* UTC$/m,
+      told: /^new=2\n- Noticed while building LOG-9 \(the goal needs it\), by Bo, .*:\n  > Refunds\n  > are missing\.\n- Bo saved prices\.md \(version 1\) on the project, .*$/m,
       stops: { "put-forward": "news" },
       what: "Bo noticed something the goal needs",
     },
@@ -892,6 +906,15 @@ describe("the project itself, changed by someone else", () => {
 });
 
 describe("words for what Logbook answered", () => {
+  test("sent on to another address: neither the key nor what was planned goes there", async (t) => {
+    const asked = [];
+    const server = createServer((req, res) => (asked.push(req.url), res.writeHead(307, { Location: "/elsewhere" }).end())).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => (server.closeAllConnections(), server.close()));
+    const r = await mac(t, `http://127.0.0.1:${server.address().port}/api/mcp`).open();
+    assert.equal(r.code, 2, r.out + r.err);
+    assert.deepEqual([...new Set(asked)], ["/api/mcp"]);
+  });
   test("a first open without an answer: nothing is here to save again, and it says to open again", async (t) => {
     const book = await fakeLogbook(t);
     const m = mac(t, book.url);
@@ -971,7 +994,7 @@ describe("words for what Logbook answered", () => {
     book.person.accept("Bo");
     const r = await m.run("look");
     assert.match(r.is("say"), /Logbook filed its epics and logs \(6 in all\)/);
-    assert.match(news(r), /^- Version 1 was accepted by Bo, .* UTC$/m);
+    assert.match(news(r), /^- Version 1 was accepted by Bo, .*$/m);
     assert.match(news(r), /^- Logbook filed 6 of the plan's epics and logs: /m);
     assert.deepEqual([(await m.run("look")).all("log").length, m.draft().status], [4, "filed"]);
   });
@@ -982,7 +1005,7 @@ describe("the tools it uses", () => {
     const book = await fakeLogbook(t, { done: DONE });
     const m = await planned(t, book);
     const out = [await m.run("list"), await m.open(), await m.run("look"), await m.run("check"), await m.run("put-forward")].map((r) => r.out + r.err).join("");
-    assert.deepEqual([...new Set(book.calls.map((c) => c.name))].sort(), ["get_project", "list_backlog", "list_labels", "list_projects", "read_project_plan", "update_project", "whoami", "write_project_plan"]);
+    assert.deepEqual([...new Set(book.calls.map((c) => c.name))].sort(), ["get_project", "list_backlog", "list_labels", "list_projects", "read_project_channel", "read_project_plan", "update_project", "whoami", "write_project_plan"]);
     assert.ok(!out.includes(KEYS.ana));
     assert.ok(!readFileSync(m.path, "utf8").includes("ana@acme.test") && !book.specs.get("planning-session.md").at(-1).text.includes("ana@acme.test"));
     for (const c of book.calls.filter((x) => x.name !== "whoami")) assert.equal(c.args.board, "plots");
@@ -1113,42 +1136,6 @@ describe("the Logbook a draft was started on", () => {
     m.connect({ mcpServers: m.entry(first.url) });
     const back = await m.open();
     assert.deepEqual([back.is("path"), back.is("session"), m.draft().said.at(-1), m.aside()], [m.path, "resumed", "Kept here.", []]);
-  });
-
-  /** As an earlier plugin left it. */
-  const unnamed = (m) => {
-    const d = m.draft();
-    delete d.project.server;
-    writeFileSync(m.path, JSON.stringify(d));
-  };
-  test("isn't in an older draft: nothing is sent before open found it out, by the session the project holds", async (t) => {
-    const book = await fakeLogbook(t, { done: DONE });
-    const m = await planned(t, book);
-    unnamed(m);
-    const calls = book.calls.length;
-    for (const [cmd, input] of commands) {
-      const r = await m.run(cmd, [], input);
-      assert.deepEqual([r.code, r.is("stopped")], [2, "other-server"], cmd);
-      assert.match(r.is("say"), /doesn't say which Logbook it was started on.*I open the project again first/);
-    }
-    assert.equal(book.calls.length, calls);
-    const r = await m.open();
-    assert.deepEqual([r.code, r.is("session"), m.draft().project.server, m.draft().said.at(-1), m.aside()], [0, "resumed", origin(book), "Kept here.", []]);
-    assert.equal((await m.run("save", [], {})).code, 0);
-  });
-  test("isn't in an older draft, and the project here doesn't hold that session: the person decides, and nothing is lost", async (t) => {
-    const [first, second] = [await fakeLogbook(t, { done: DONE }), await fakeLogbook(t, { done: DONE })];
-    const m = await planned(t, first);
-    unnamed(m);
-    m.connect({ mcpServers: m.entry(second.url) });
-    const r = await m.open();
-    assert.deepEqual([r.code, r.is("stopped"), writes(second), m.aside()], [2, "other-server", [], []]);
-    assert.ok(r.is("say").includes(`the PRJ-4 at ${origin(second)} doesn't hold it`), r.is("say"));
-    const over = await m.open("--take-over");
-    assert.deepEqual([over.code, over.is("session"), m.draft().plan, existsSync(join(dirname(m.path), "briefs"))], [0, "new", null, false]);
-    const [aside] = m.aside();
-    assert.equal(over.is("set_aside"), aside);
-    assert.deepEqual([JSON.parse(readFileSync(join(aside, "draft.json"), "utf8")).plan.logs.length, readdirSync(join(aside, "briefs")).length, existsSync(join(aside, "project-spec.md"))], [4, 4, true]);
   });
 });
 

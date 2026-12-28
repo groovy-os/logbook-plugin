@@ -56,6 +56,7 @@ describe("a project's draft", () => {
     assert.match(errorsOf({ ...readyDraft(), project: { ref: "PRJ-4", board: "plots" } }).join(), /only mode project plans a project/);
     assert.match(errorsOf(change(readyDraft, (d) => (d.plan.epics = []))).join(), /use plan.epic/);
     assert.match(errorsOf({ ...projectDraft(), project: null }).join(), /records its project/);
+    assert.deepEqual(errorsOf({ ...projectDraft(), project: { ref: "PRJ-4", board: "plots" } }), ['project.server: missing "project.server"']);
     assert.match(errorsOf(change(projectDraft, (d) => (d.project.note = "x"))).join(), /project holds only/);
     assert.match(errorsOf(change(projectDraft, (d) => (d.project.ref = "LOG-4"))).join(), /project.ref/);
     assert.match(errorsOf(change(projectDraft, (d) => (d.plan.epic = { key: "e", title: "E", summary: "s" }))).join(), /its epics are in plan.epics/);
@@ -341,7 +342,7 @@ describe("the session on the project", () => {
     assert.match(text, /## Still open\n- One price, or by size\? Recommended: One price\./);
     const back = readSession(text);
     assert.deepEqual([back.by, back.briefs], ["me", files.briefs]);
-    assert.deepEqual(back.draft, { ...d, project: { ref: "PRJ-4", board: "plots", heard: 0 } });
+    assert.deepEqual(back.draft, { ...d, project: { ref: "PRJ-4", board: "plots", heard: 0, facts: {} } });
   });
   test("a brief the plan on Logbook has is not kept twice; one it lacks, or has older, is", () => {
     const [d, files] = [projectDraft(), projectFiles()];
@@ -360,21 +361,34 @@ describe("the session on the project", () => {
   });
   test("a spec with no record, or a broken one, is no session", () => {
     for (const x of ["", null, "# Notes", '{"ideate_session":1,"draft":', '{"ideate_session":1,"draft":[]}']) assert.equal(readSession(x), null);
+    // Each part of it is needed: without one there is nothing to compare what is on Logbook with.
+    const text = save(projectDraft(), projectFiles());
+    const line = text.trimEnd().split("\n").at(-1);
+    for (const part of [["draft"], ["draft", "project"], ["draft", "project", "facts"], ["briefs"], ["spec"], ["spec", "version"], ["plan"]]) {
+      const v = JSON.parse(line);
+      delete part.slice(0, -1).reduce((x, k) => x[k], v)[part.at(-1)];
+      assert.equal(readSession(JSON.stringify(v)), null, part.join("."));
+    }
+    assert.ok(readSession(line));
   });
-  test("what counts as changed: the words, a brief, the answers weighed; not when it was saved", () => {
+  test("what counts as changed: the words, a brief, the answers and posts weighed; not when it was saved, or that Logbook wrote a line of its own", () => {
     const [d, files] = [projectDraft(), projectFiles()];
     const was = contentDigest(d, files);
     assert.equal(contentDigest({ ...d, updated_at: "2027-01-01T00:00:00.000Z", project: { ...d.project, version: 3, sent: {} } }, files), was);
     assert.notEqual(contentDigest({ ...d, said: ["x"] }, files), was);
     assert.notEqual(contentDigest(d, { ...files, spec: "x" }), was);
     assert.notEqual(contentDigest({ ...d, project: { ...d.project, heard: 1 } }, files), was);
+    const heard = (channel) => contentDigest({ ...d, project: { ...d.project, channel } }, files);
+    assert.equal(heard({ cursor: "a", at: null }), was);
+    assert.notEqual(heard({ cursor: "a", at: "2026-12-28T10:00:00.000Z" }), was);
+    assert.equal(heard({ cursor: "a", at: "2026-12-28T10:00:00.000Z" }), heard({ cursor: "b", at: "2026-12-28T10:00:00.000Z" }));
     assert.notEqual(contentDigest({ ...d, project: { ...d.project, facts: { goal: "x" } } }, files), was);
   });
 });
 
 describe("a plan read back into a draft", () => {
   /** The draft of a session that just began on another Mac: it knows the project and nothing else. */
-  const fresh = (over = {}) => ({ ...openingDraft("plots-prj-4"), mode: "project", repo: "acme/plots", title: "Rent a plot online", status: "drafting", project: { ref: "PRJ-4", board: "plots", specs: {}, heard: 0 }, readiness: checklist(PROJECT_PAGE), ...over });
+  const fresh = (over = {}) => ({ ...openingDraft("plots-prj-4"), mode: "project", repo: "acme/plots", title: "Rent a plot online", status: "drafting", project: { ref: "PRJ-4", board: "plots", server: "https://logbook.test", specs: {}, heard: 0, facts: {} }, readiness: checklist(PROJECT_PAGE), ...over });
   /** As Logbook stores and answers it: what was left out is null or empty. */
   const stored = (plan) => ({ ...structuredClone(plan), jobs: plan.jobs.map((j) => ({ model: null, model_class: null, effort: null, ...j })), logs: plan.logs.map((l) => ({ model: null, model_class: null, effort: null, ...structuredClone(l) })) });
   /** What a plan says: a field that is null or empty says the same as one that isn't there, but a node's parent. */

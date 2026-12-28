@@ -397,10 +397,11 @@ place, its one log's ref is the source's ref.
 `draft.mjs`, and keeps a copy on the project after every save. What is different:
 
 - `project` (required, only here): `{ "ref": "PRJ-4", "board": "plots", … }`. The script writes
-  it: `server` (the Logbook it was started on, and the only one it is sent to; a draft an earlier
-  plugin saved has none until `open` found it out), `specs` (the version of each spec this Mac
-  last saw), `version`, `written_at` and `state` (of the plan on Logbook), `heard` (the number of
-  the last answer that was weighed), `facts` (the project as it was then: its words, date, status,
+  it: `server` (the Logbook it was started on, and the only one it is sent to), `specs` (the
+  version of each spec this Mac last saw), `version`, `written_at` and `state` (of the plan on
+  Logbook), `heard` (the number of the last answer that was weighed), `channel` (how far the
+  project's conversation was weighed: Logbook's `cursor`, and `at`, when the last post told was
+  written; absent until there is one), `facts` (the project as it was then: its words, date, status,
   people and repos, its finds, its specs and the logs in it), `shown` (what of Logbook this Mac's
   session was last told), `sent` and `saved` (fingerprints of what was sent and last saved whole),
   `as_read` (what a plan another agent wrote says that a draft has no place for; it goes back as

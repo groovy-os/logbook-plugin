@@ -128,8 +128,9 @@ the foreground. It keeps the draft on this Mac and the session, its specs and it
 project, in one command; so `draft.mjs` isn't used, and neither are the plan tools directly.
 Read all it prints. `say=` is a sentence to give the person as it is. What comes first
 (`new=` and its list) is what others did on Logbook since the last command: to the plan, the
-session, the project itself or the logs in it. It is printed **once**, so tell the person at
-once, whichever command it came with, and do what the `note=` under it says.
+session, the project itself or the logs in it, or wrote in its conversation. It is printed
+**once**, so tell the person at once, whichever command it came with, and do what the `note=`
+under it says.
 `closed=` (`closed` or `done`): the project was ended there. Give `say=`, and plan nothing more
 until they choose: open it again (`set` with `{ "status": "open" }`), or end here.
 
@@ -140,7 +141,7 @@ until they choose: open it again (`set` with `{ "status": "open" }`), or end her
 | `set --draft "<path>"` | The goal, done statement or date is settled |
 | `save --draft "<path>"` | After every step and every round, and before a round is asked |
 | `look --draft "<path>"` | Before every round |
-| `check --draft "<path>"` | The plan or a brief changed: the table in build order, each `problem=` to fix, and `to_write=`, what step 6 still has to write |
+| `check --draft "<path>"` | The plan or a brief changed. It saves, then prints the table in build order, each `problem=` to fix, and `to_write=`, what step 6 still has to write |
 | `put-forward --draft "<path>"` | The person said yes to the plan |
 
 `set` and `save` read JSON on stdin. Send `save` only what changed. A plain key replaces the
@@ -176,9 +177,9 @@ skipped. If the code leaves more than four of its six open, it is two rounds: fi
 column settles and reading left open; often that is the night round alone. Each round:
 
 1. `look`. For each new thing, one line to the person: who did what, and what it would change
-   ("Bo says the mail account is paid for. Then the limit can go; shall it?"). A teammate's
-   answer becomes a recommendation in this round, never an `answer`; the leader's own, given in
-   the app, is one.
+   ("Bo says the mail account is paid for. Then the limit can go; shall it?"). What a teammate
+   or an agent wrote becomes a recommendation in this round, never an `answer`; the leader's
+   own answer, given in the app, is one.
 2. `save` the round's questions with `answer: null` and a `key` each, then ask them.
 3. `save` the answers, the readiness and any assumption at once.
 
@@ -190,7 +191,7 @@ is built meanwhile, and one question: "Put this forward for your team?" "Put it 
 **6 · Putting it forward** (the banner's name for this step). Write `project-spec.md` and the
 briefs. With more than three logs, dispatch brief writers as SKILL.md step 6 says, except that
 each **writes its own `briefs/<key>.md`** and nothing else, and answers with its key alone.
-`save`, `check`, fix each `problem=`, read three briefs yourself as a builder would, then
+`check`, fix each `problem=`, read three briefs yourself as a builder would, then
 `put-forward`. If fixing changed what the person agreed to (a split log, a new criterion), show
 that first.
 
@@ -210,7 +211,7 @@ Give the person `say=`, let them choose, never choose for them:
 | `newer-spec` | Theirs: read it (`get_project` with `spec`), bring `project-spec.md` in line, then `put-forward … --over`. Ours: the same command with `--over` |
 | `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
 | `closed` | As `closed=`, above |
-| `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4` for the one here, again with `--draft` and the path if it prints `own_draft=`; or, for a draft that names no server, `open`, and `--take-over` if they say this is the right one |
+| `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4` for the one here, again with `--draft` and the path if it prints `own_draft=` |
 | `accepted` | It is filed and locked. Show the refs and end |
 | `no-answer`, `unavailable` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
 | any other | `say=` holds Logbook's own reason |

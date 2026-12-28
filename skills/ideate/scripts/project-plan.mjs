@@ -56,7 +56,7 @@ import {
   PROJECT_SPEC, SESSION_SPEC, STEP, answeredSince, briefsOf, buildPlan, checkPlan, checklist, cleanLine, contentDigest, digest, draftFromPlan, holdsPlan,
   isSaved, merge, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText,
 } from "./project-rules.mjs";
-import { advice, bearing, factsOf, isFact, isMe, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
+import { advice, bearing, factsOf, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
 
 const USAGE = `usage:
   node project-plan.mjs list [--board <slug>]
@@ -129,7 +129,6 @@ async function connect(board, d = null) {
   if (!cli && !server) {
     throw new Stop("no-key", "I can't reach Logbook from here: this session has no key of its own that a script may use. Run `logbook login` in a terminal (or add the Logbook server with your key), then go on. Nothing went to Logbook.");
   }
-  if (d && !d.server) throw new Stop("other-server", `This Mac's copy of ${d.ref} doesn't say which Logbook it was started on: an earlier plugin didn't write that down. Nothing was sent. I open the project again first, which only reads, and find out.`);
   if (cli) cli.server ??= d?.server ?? (await signedInTo(cli));
   const conn = { server: hosted(cli?.server ?? server.origin), messages: [], ask: cli ? overCli(cli) : overHttp(server) };
   if (d && !sameServer(d.server, conn.server)) throw otherServer(d, conn.server);
@@ -291,6 +290,36 @@ async function readPlan(conn, ref, heard = 0) {
   return { ...plan, said, cursor, writer: { by: written_by, at: written_at } };
 }
 
+/** The later of two places in a project's conversation, by when the last post told there was written; of two alike, the first. */
+const later = (a, b) => (typeof b?.cursor === "string" && (!a || (b.at ?? "") > (a.at ?? "")) ? b : a);
+
+/** How far a saved session has read that conversation, for its own leader: anyone else would never hear what that one wrote in it. */
+const placeOf = (stored, conn) => (stored?.by === conn.me.id ? stored.draft.project.channel : null);
+
+/**
+ * What people and their agents wrote in the project's conversation since `from`
+ * ({ cursor, at }), oldest first, and how far that is; without one, the newest page
+ * and whether there is more before it. Logbook's own lines and the leader's own
+ * words are read over. Null where this Logbook has no such conversation.
+ */
+async function readTalk(conn, ref, from) {
+  const ask = (after) => call(conn, "read_project_channel", { board: conn.board, project: ref, ...(after && { after }) });
+  try {
+    let after = from?.cursor;
+    let page = await ask(after).catch((e) => {
+      if (!after || e.code !== "validation_failed") throw e;
+      return ask((after = undefined)); // no cursor of this Logbook's: from the newest, sooner twice than not at all
+    });
+    const all = after ? [...page.posts] : [...page.posts].reverse();
+    for (let was = after; page.more && page.cursor && page.cursor !== was; all.push(...page.posts)) page = await ask((was = page.cursor));
+    const posts = all.filter((p) => p.by !== "logbook" && !isMe(p.from, conn.me.name));
+    return { posts, earlier: Boolean(page.older), place: page.cursor ? { cursor: page.cursor, at: posts.at(-1)?.at ?? from?.at ?? null } : null };
+  } catch (e) {
+    if (e instanceof Refused && e.code === "no-tool") return null;
+    throw e;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // This Mac
 
@@ -373,9 +402,20 @@ function opened(args) {
   return { path, ref: d.project.ref, d, files: readFiles(path) };
 }
 
-function stdinJson() {
-  // isatty, not process.stdin.isTTY: touching process.stdin makes the pipe one that doesn't wait for a slow writer.
-  const text = isatty(0) ? "" : readFileSync(0, "utf8");
+const STDIN_WAIT = 5000;
+/** The JSON given on stdin. A shell can leave stdin open with nothing on it, and that is said: waiting for it would never end. */
+async function stdinJson() {
+  const text = isatty(0)
+    ? ""
+    : await new Promise((resolve, reject) => {
+        let given = "";
+        const wait = setTimeout(() => {
+          process.stdin.destroy();
+          reject(new Problems(`error    nothing came on stdin in ${STDIN_WAIT / 1000} seconds; nothing was saved. save and set read their JSON there; check takes none, and saves as well\n`));
+        }, STDIN_WAIT);
+        const done = (end) => (x) => (clearTimeout(wait), end(x));
+        process.stdin.setEncoding("utf8").on("data", (x) => (clearTimeout(wait), (given += x))).on("end", done(() => resolve(given))).on("error", done(reject));
+      });
   if (text.trim() === "") return {};
   try {
     const v = JSON.parse(text);
@@ -426,10 +466,6 @@ function filedDraft(d, files, plan) {
   return { ...seen(taken, plan), questions: taken === d ? d.questions : questions, filed, status: complete ? "filed" : "ready", readiness: taken.readiness.map((r) => (r.state === "open" ? { ...r, state: "assumed", evidence: "accepted as it stood" } : r)) };
 }
 
-const GONE_SINCE = { deleted: "deleted since", out: "moved out of the project since", archived: "archived unfinished" };
-/** One epic or log of the project, on a line. */
-const logLine = (l) => `${l.ref} ${l.title}${l.key ? ` (${l.key})` : ""}${l.status === "done" ? ", done" : ""}${l.state ? `, ${GONE_SINCE[l.state]}` : ""}${l.key ? "" : `, by ${who(l.by)}`}${(l.key ? l.note : l.why) ? `: ${l.key ? l.note : l.why}` : ""}`;
-
 function sayFiled(s, { plan, logs, left, events }) {
   const filed = logs.filter((l) => l.key);
   const told = new Set(events.filter((e) => e.kind === "filed").flatMap((e) => e.logs)); // in this very command
@@ -458,9 +494,6 @@ function closedWords(ref, status, plan) {
   return `${is}${waits}. What was planned is kept on the project and on this Mac. If it should go on, tell me and I open it again; if not, we end here.`;
 }
 
-/** The version of the project's spec a saved session knew. One an earlier plugin saved doesn't say: then what its own writer saved is its own, unless someone else was the last to write in it. */
-const specKnown = (stored, there) => stored?.spec?.version ?? (stored && !stored.theirs && there.saved_by === stored.saved_by ? there.version : 0);
-
 /**
  * Where the project stands, and what of it is new to this session. `s` is the
  * session on this Mac ({ path, ref, d, files }; `d` null when it has none).
@@ -475,7 +508,7 @@ async function readAll(conn, s, anew = false) {
   const now = { project: await readProject(conn, s.ref), session: null, spec: null, stored: null };
   for (const [what, name] of [["session", SESSION_SPEC], ["spec", PROJECT_SPEC]]) {
     const there = (now.project.specs ?? []).find((x) => x.name === name);
-    const newer = there && there.version > (s.d ? (s.d.project.specs?.[name] ?? 0) : what === "spec" ? specKnown(now.stored, there) : 0);
+    const newer = there && there.version > (s.d ? (s.d.project.specs?.[name] ?? 0) : what === "spec" ? (now.stored?.spec.version ?? 0) : 0);
     if (!newer && !(there && anew && what === "session")) continue;
     const { text, version, saved_by, saved_at } = await readSpec(conn, s.ref, name);
     const record = what === "session" ? readSession(text) : null;
@@ -486,15 +519,16 @@ async function readAll(conn, s, anew = false) {
     // Without a draft the saved session isn't newer than anything: it is where the planning stands.
     if (!newer || (what === "session" && !s.d && !theirs)) continue;
     // In this session's own words: a save whose answer was lost, or that landed as the Mac stopped. Or the spec was brought in line with theirs.
-    const own = what === "session" ? null : s.d ? s.files.spec : now.stored?.spec?.text;
+    const own = what === "session" ? null : s.d ? s.files.spec : now.stored?.spec.text;
     if (digest(text) !== s.d?.project.sent?.[name] && (own == null || text.trim() !== own.trim())) now[what] = { version, by: saved_by, at: saved_at, mine };
     else if (s.d) s.d = { ...s.d, project: { ...s.d.project, specs: { ...s.d.project.specs, [name]: version } } };
   }
   // Weighed here, or by the same person on another Mac, or in the session this Mac is about to go on with.
-  const there = now.stored && (!s.d || now.stored.mine) ? now.stored.draft.project?.heard : 0;
-  const heard = Math.max(s.d?.project.heard ?? 0, Number.isInteger(there) ? there : 0);
+  const there = now.stored && (!s.d || now.stored.mine) ? now.stored.draft.project : {};
+  const heard = Math.max(s.d?.project.heard ?? 0, Number.isInteger(there.heard) ? there.heard : 0);
   const rows = await readLogs(conn, s.ref); // before the plan: what an acceptance files meanwhile is then known as filed
   now.plan = await readPlan(conn, s.ref, anew ? heard : Math.max(heard, s.d.project.shown?.said ?? 0));
+  now.talk = await readTalk(conn, s.ref, [s.d?.project.channel, placeOf(now.stored, conn)].reduce(later, (!anew && s.d.project.shown?.channel) || null));
   now.logs = logsOf(now.project, rows, now.plan.filed);
   // The project as the session was last saved for: this Mac's, or the newer one it may go on with.
   now.facts = (now.stored && (!s.d || now.session) ? now.stored.draft.project : s.d?.project)?.facts ?? null;
@@ -588,7 +622,7 @@ async function open(args) {
     const usual = (server) => draftPath({ env: {}, home: home(), repoName: repoName(), slug: projectSlug(conn.board, ref, server) });
     let { path, slug } = handed ? givenDraft(handed, home()) : usual();
     let local = readDraft(path, slug);
-    const isOther = () => local?.project?.server && !sameServer(local.project.server, conn.server);
+    const isOther = () => local?.project && !sameServer(local.project.server, conn.server);
     if (isOther()) {
       const own = usual(conn.server); // where this one's goes, beside it
       if (handed || !existsSync(own.path)) {
@@ -601,7 +635,6 @@ async function open(args) {
     }
     if (local?.project && (local.project.ref !== ref || local.project.board !== conn.board)) throw new CannotRun(`${path} plans ${local.project.ref} on ${local.project.board}; give ${ref} a draft of its own`);
     args.planned = Boolean(local?.project);
-    if (local?.project && !local.project.server) local = await claimed(local);
     if (local && !local.project && local.status !== "understanding") throw new CannotRun(`${path} holds another session (${local.title || local.slug}); give ${ref} a draft of its own`);
     const s = { path, ref, d: local?.project ? local : null, files: local ? readFiles(path) : EMPTY, said: local?.said };
     const now = await meet(conn, s, { anew: true });
@@ -629,7 +662,7 @@ async function open(args) {
 
     say("session", await begin());
     say("next", s.d.status);
-    const logs = told(["filed", "joined", "gone", "back"], (e) => (e.logs ?? [e]).map((l) => l.ref));
+    const logs = told(["first", "filed", "joined", "gone", "back"], (e) => (e.logs ?? [e]).map((l) => l.ref));
     const joined = now.logs.filter((l) => !l.key && !l.state);
     for (const l of joined) if (!logs.has(l.ref)) say("in_project", logLine(l));
     if (joined.length) say("note", "what others put into the project is part of it: the plan builds on it, and plans none of it a second time");
@@ -641,16 +674,6 @@ async function open(args) {
     if (plan.state === "ready") say("say", `Version ${plan.version} of the plan is waiting for someone to accept it or send it back. It stays that way while we talk; only a whole new version, put forward when you say so, takes its place.`);
     return 0;
 
-    /** A draft from before the server was written down: this one's when the project here holds the very session it last saved, else set aside once the person says so. */
-    async function claimed(d) {
-      const { specs } = await readProject(conn, ref);
-      const holds = (specs ?? []).some((x) => x.name === SESSION_SPEC) && digest((await readSpec(conn, ref, SESSION_SPEC)).text) === d.project.sent?.[SESSION_SPEC];
-      if (holds) return { ...d, project: { ...d.project, server: conn.server } };
-      if (!args.takeOver) throw new Stop("other-server", `This Mac's copy of ${ref} doesn't say which Logbook it was started on (an earlier plugin didn't write that down), and the ${ref} at ${conn.server} doesn't hold it as it was last saved. Nothing was sent. Is that the right Logbook? Then I go on from what is there and set this copy aside, not deleted. If not, connect to the right one first.`);
-      setAside(path);
-      for (const f of PARTS) rmSync(join(folder(path), f), { recursive: true, force: true });
-      return null;
-    }
     /** Which draft this session goes on with, put on this Mac: how it came by it. */
     async function begin() {
       if (s.d) {
@@ -675,7 +698,7 @@ async function open(args) {
           const name = who(stored.saved_by);
           if (stored.theirs) throw new Stop("someone-planning", `${name} changed your planning session for ${ref} on Logbook, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Go on from it as it stands now, or leave it? Every version stays on the project.`);
           if (isMe(stored.saved_by, conn.me.name)) throw new Stop("someone-planning", `The planning session on ${ref} was begun by someone else, and you were the last to write in it, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Take it over from where it stands, or leave it to them? If you take it over, tell them.`);
-          throw new Stop("someone-planning", `${name} is planning ${ref} already; their session was last saved ${when(stored.saved_at)}, at the step "${STEP[stored.draft.status] ?? stored.draft.status}". You can leave it to them and answer or comment on the plan, or take over from where it stands. ${name} isn't told by that alone: once you have saved something, their session says so the next time it looks or saves. So tell them too.`);
+          throw new Stop("someone-planning", `${name} is planning ${ref} already; their session was last saved ${when(stored.saved_at)}, at the step "${STEP[stored.draft.status] ?? stored.draft.status}". You can leave it to them and answer or comment on the plan${now.talk ? ", or write in the project's conversation" : ""}; or take over from where it stands. ${name} isn't told by that alone: once you have saved something, their session says so the next time it looks or saves. So tell them too.`);
         }
         await restore();
         return mine ? "rebuilt" : "taken-over";
@@ -718,18 +741,19 @@ async function open(args) {
     }
     /** The saved session, with the briefs from the plan and, before those, the ones the session holds itself. */
     async function restore() {
-      const { errors } = checkDraft(JSON.stringify({ ...stored.draft, slug }));
+      const saved = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server } };
+      const { errors } = checkDraft(JSON.stringify(saved));
       if (errors.length) throw new CannotRun(`the planning session saved on ${ref} can't be read by this plugin (${errors[0].key}: ${errors[0].message}); update the plugin and open it again. Nothing on this Mac was changed`);
-      const heard = Math.max(stored.draft.project?.heard ?? 0, s.d?.project.heard ?? 0);
+      const heard = Math.max(saved.project.heard ?? 0, s.d?.project.heard ?? 0);
       // The project's spec as this session has it. It may never have landed there, or someone's may be on top of it.
       const there = await specText();
-      const spec = stored.spec ? stored.spec.text : there;
+      const spec = stored.spec.text;
       const landed = (spec ?? "").trim() === (there ?? "").trim();
       const specs = landed ? versions() : { ...versions(), [PROJECT_SPEC]: stored.spec.version };
-      const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server, specs, heard, shown: now.shown } };
+      const d = { ...saved, project: { ...saved.project, specs, heard, channel: placeOf(stored, conn), shown: now.shown } };
       const files = { briefs: { ...briefsOf(d, plan.plan), ...stored.briefs }, spec };
       // Seen by this session, not merely older than it: someone's can land between what a save reads and what it writes.
-      const seen = stored.plan ? stored.plan.version === plan.version && stored.plan.written_at === plan.written_at : plan.written_at <= stored.saved_at;
+      const seen = stored.plan.version === plan.version && stored.plan.written_at === plan.written_at;
       const rewritten = plan.version !== null && plan.copy_of === null && plan.state !== "accepted" && !seen && planDigest(buildPlan(d, files)) !== planDigest(plan.plan);
       if (rewritten) return fromPlan(d, files.spec);
       replace(s, placed(d, files), files, { kept: true, landed });
@@ -746,11 +770,11 @@ const pageItems = () => checklist(readFileSync(MODE_PAGE, "utf8"));
 async function save(args, forward) {
   const s = opened(args);
   const before = s.d;
-  const merged = forward ? { draft: before, errors: [] } : merge(before, stdinJson());
+  const merged = forward ? { draft: before, errors: [] } : merge(before, await stdinJson());
   if (merged.errors.length) throw new Problems(`${merged.errors.map((e) => `error    ${e}`).join("\n")}\nNothing was saved\n`);
   // Going on after something was shown is having weighed it: a session that stops before this hears it again.
   const { shown } = before.project;
-  const weighed = { heard: Math.max(before.project.heard ?? 0, shown?.said ?? 0), facts: shown?.facts ?? before.project.facts };
+  const weighed = { heard: Math.max(before.project.heard ?? 0, shown?.said ?? 0), facts: shown?.facts ?? before.project.facts, channel: shown?.channel ?? before.project.channel };
   s.d = { ...merged.draft, project: { ...before.project, ...weighed } };
   if (["ready", "filed"].includes(s.d.status)) s.d.status = "drafting"; // only the plan on Logbook says it is more than that
   if (contentDigest(s.d, s.files) !== contentDigest(before, s.files)) s.d.updated_at = new Date().toISOString();
@@ -893,7 +917,7 @@ async function look(args) {
 
 async function set(args) {
   const s = opened(args);
-  const given = stdinJson();
+  const given = await stdinJson();
   const fields = Object.keys(given);
   const strange = fields.filter((k) => !["goal", "done_statement", "launch_on", "status"].includes(k));
   if (strange.length || !fields.length) throw new Problems(`error    set takes goal, done_statement, launch_on and status${strange.length ? `, not ${strange.join(", ")}` : ""}. Nothing was saved\n`);

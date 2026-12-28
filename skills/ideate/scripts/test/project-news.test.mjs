@@ -1,7 +1,9 @@
 // What others do on Logbook is told, once, whichever command comes next. This
 // starts from what Logbook answers: logbook-answers.json was recorded from its
 // tools, with an invented garden and every optional field filled in. Record it
-// again when an answer changes. Each field in it stands in one table (ANSWERS),
+// again when an answer changes. Its "tools" are all those Logbook offers with
+// "project" in the name or an argument that takes a project; each is read, or
+// named as not read and why (NOT_READ). Each field stands in one table (ANSWERS),
 // as told or as not told and why, and each told one is changed here by someone
 // else, before every command.
 
@@ -12,9 +14,9 @@ import { dirname } from "node:path";
 import { fakeLogbook } from "./fake-logbook.mjs";
 import { projectDraft, projectFiles } from "./fixtures.mjs";
 import { DONE, mac, news, planned } from "./mac.mjs";
-import { ANSWERS, KINDS, advice, bearing, logsOf } from "../project-news.mjs";
+import { ANSWERS, KINDS, NOT_READ, advice, bearing, logsOf, when } from "../project-news.mjs";
 
-const RECORDED = JSON.parse(readFileSync(new URL("./logbook-answers.json", import.meta.url), "utf8"));
+const { tools: OFFERED, ...RECORDED } = JSON.parse(readFileSync(new URL("./logbook-answers.json", import.meta.url), "utf8"));
 const TOOLS = Object.keys(RECORDED);
 
 /** Every field of an answer as a path, `specs[].name`; `empty` for a list or an object with nothing in it here. */
@@ -43,6 +45,11 @@ describe("every field Logbook answers", () => {
       }
     });
   }
+  test("each tool that takes a project is read, or says why not", () => {
+    assert.deepEqual(OFFERED.filter((x) => !(x in ANSWERS) && !(x in NOT_READ)), [], "offered, and neither read nor named as not read");
+    assert.deepEqual(Object.keys(NOT_READ).filter((x) => !OFFERED.includes(x) || x in ANSWERS), [], "named as not read, and read or not on offer");
+    for (const [tool, why] of Object.entries(NOT_READ)) assert.match(why, / \w+ /, tool);
+  });
   test("no other tool is read by the script", () => {
     const script = readFileSync(new URL("../project-plan.mjs", import.meta.url), "utf8");
     const called = [...script.matchAll(/call\(conn, "(\w+)", (.*)/g)].map(([, tool, rest]) => (/^\{[^}]*\bspec: /.test(rest) ? `${tool} with spec` : tool));
@@ -56,7 +63,7 @@ describe("every field Logbook answers", () => {
 
 const bo = { name: "Bo" };
 const AT = "2026-12-29T07:08:09.000Z";
-const at = "2026-12-29 07:08 UTC";
+const at = "2026-12-29 07:08";
 const find = (over) => (b) => b.project.finds.push({ number: 1, description: "Refunds are missing.", source: "LOG-9", needed: false, found_by: "claude (Bo)", at: AT, ...over });
 const spec = (name, over = {}) => (b) => {
   b.tools.update_project({ save_spec: { name, text: `Bo's ${name}` } }, bo);
@@ -79,6 +86,7 @@ const sendBack = (over = {}) => (b) => (b.person.sendBack("Bo", "Leave the price
 const inOneGo = (over = {}) => (b) => (b.person.accept("Bo"), b.person.change("LOG-1", over), b.person.sendBack("Bo", "Smaller."));
 const say = (over = {}, ...about) => (b) => (b.person.say("Bo", "By size.", ...about), Object.assign(b.said.at(-1), over));
 const answer = (over) => say(over, "price", "One price, or by size?");
+const post = (over = {}, text = "Leave the shed out.") => (b) => b.person.post("Bo", text, over);
 
 /**
  * What someone else does, for each told field and each way it is told, and the
@@ -121,7 +129,7 @@ const CASES = {
     "items[].kind": { joined: [put({ kind: "epic" }), 'The epic LOG-1 "Swap plots"'] },
     "items[].title": { joined: [put({ title: "Swap plots in spring" }), '"Swap plots in spring"'], renamed: [change("LOG-7", { title: "Swap sheds" }), 'LOG-7 "Hoses" is now called "Swap sheds"', "back"] },
     "items[].created_by": { joined: [put({ created_by: "Cy" }), "filed by Cy"] },
-    "items[].summary": { joined: [put({ summary: "Spring only." }), "> Spring only."] },
+    "items[].summary": { joined: [put({ summary: "Spring only." }), "> Spring only."], rescoped: [change("LOG-7", { summary: "Also replaces\nthe taps." }), "LOG-7 \"Hoses\" was given another summary; Logbook doesn't say by whom:\n  > Also replaces\n  > the taps.\n", "back"] },
     "items[].status": { gone: [change("LOG-6", { status: "stuck" }), "was archived unfinished", "archived"], back: [change("LOG-5", { status: "done" }), 'LOG-5 "Free plots page" is in the project again', "archived"] },
     "items[].archived": { gone: [change("LOG-4", { archived: true }), 'LOG-4 "Hold a plot", filed from the plan (hold), was archived unfinished', "back"], back: [change("LOG-5", { archived: false }), 'LOG-5 "Free plots page" is in the project again', "archived"] },
   },
@@ -149,6 +157,16 @@ const CASES = {
     "filed[].note": { filed: [inOneGo({ note: "Filed without its epic." }), "LOG-1:\n  > Filed without its epic."] },
     "filed[].deleted": { gone: [change("LOG-3", { deleted: true }), 'LOG-3 "Bookings table", filed from the plan (table), was deleted', "back"] },
     "filed[].in_project": { gone: [change("LOG-3", { in_project: false }), 'LOG-3 "Bookings table", filed from the plan (table), was moved out of the project', "back"], back: [change("LOG-8", { in_project: true }), 'LOG-8 "Pay for sheds" is in the project again', "archived"] },
+  },
+  read_project_channel: {
+    "posts[].by": { post: [post({ by: "agent" }), "- Bo's agent wrote in the project's conversation, "] },
+    "posts[].from": { post: [post(), "- Bo wrote in the project's conversation, "] },
+    "posts[].at": { post: [post({ at: AT }), at] },
+    "posts[].kind": { post: [post({ kind: "warning" }), "conversation (a warning), "] },
+    "posts[].log": { post: [post({ log: "LOG-9" }), "conversation (about LOG-9), "] },
+    "posts[].mentions[]": { post: [post({ kind: "warning", log: "LOG-9", mentions: ["Ana", "Cy"] }), "conversation (a warning, about LOG-9, to Ana, Cy), "] },
+    "posts[].text": { post: [post({}, "Leave the shed\nout."), "\n  > Leave the shed\n  > out.\n"] },
+    older: { earlier: [(b) => { for (let i = 0; i < 60; i++) b.person.post("Bo", `Word ${i}.`); }, "goes back further than what is read here", "waiting"] },
   },
   write_project_plan: { version: { passed: [wrote(), "Someone else wrote version 2 of the plan in the same moment", "waiting", "put-forward"] } },
 };
@@ -207,7 +225,7 @@ describe("each told field, changed by someone else", () => {
     assert.deepEqual(told.filter((x) => !Object.entries(CASES).some(([tool, paths]) => Object.entries(paths).some(([path, kinds]) => Object.keys(kinds).some((kind) => x === `${tool} ${path}: ${kind}`)))), []);
   });
 
-  for (const [tool, path, kind] of [["get_project", "title", "fact"], ["get_project", "finds[].description", "find"], ["get_project", "specs[].version", "document"], ["list_backlog", "items[].ref", "joined"], ["read_project_plan", "filed[].deleted", "gone"]]) {
+  for (const [tool, path, kind] of [["get_project", "title", "fact"], ["get_project", "finds[].description", "find"], ["get_project", "specs[].version", "document"], ["list_backlog", "items[].ref", "joined"], ["read_project_plan", "filed[].deleted", "gone"], ["list_backlog", "items[].summary", "rescoped"], ["read_project_channel", "posts[].text", "post"]]) {
     test(`${kind}: a session that begins hears it, here and on another Mac, until this one went on after it`, async (t) => {
       const [does, words, from = "waiting"] = CASES[tool][path][kind];
       const [book, m] = await start(t, from);
@@ -254,7 +272,7 @@ describe("what others put into the project, or took out of it", () => {
     book.person.sendBack("Bo", "Add swapping.");
     const r = await m.open();
     assert.match(news(r), /^- LOG-7 "Swap plots between renters" is in the project now, put there by Bo, .*:\n  > Two renters asked\.$/m);
-    assert.match(r.is("note"), /Compare each log that joined with the plan\. Is one the same work\? Then ask which of the two stays; recommend the one on the board/);
+    assert.match(r.is("note"), /Compare each log that joined, or has another summary, with the plan\. Is one the same work\? Then ask which of the two stays; recommend the one on the board/);
     assert.match(news(r), /^- Logbook filed 6 of the plan's epics and logs: /m);
     assert.deepEqual([r.all("filed_before"), r.all("in_project")], [[], []]); // not a second time
     assert.deepEqual((await m.run("save", [], { "+logs": [swap] })).code, 0);
@@ -272,8 +290,9 @@ describe("what others put into the project, or took out of it", () => {
     book.person.put("Bo", "The old page", "As it is.");
     const m = mac(t, book.url);
     const first = await m.open();
-    assert.equal(news(first), "- Here is where the project stands. What changed since you last looked can't be told: no planning session is saved on it\n");
-    assert.deepEqual(first.all("in_project"), ["LOG-1 The old page, by Bo: As it is."]);
+    assert.equal(news(first), "- This is the project's first planning session. What is in the project already:\n  > LOG-1 The old page, by Bo: As it is.\n");
+    assert.deepEqual(first.all("in_project"), []); // not a second time
+    assert.deepEqual((await m.open()).all("in_project"), ["LOG-1 The old page, by Bo: As it is."]);
     book.person.put("Ana", "Swap plots", "");
     assert.match(news(await m.run("save", [], {})), /^- LOG-2 "Swap plots" is in the project now, filed by Ana \(the leader\)$/m);
   });
@@ -332,6 +351,95 @@ describe("what others put into the project, or took out of it", () => {
   });
 });
 
+describe("the project's conversation", () => {
+  const posts = (r) => [...news(r).matchAll(/^  > (Word \d+)\.$/gm)].map((x) => x[1]);
+  const talk = (book, from, to) => { for (let i = from; i <= to; i++) book.person.post("Bo", `Word ${i}.`); };
+  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `Word ${from + i}`);
+
+  test("a plan put forward stops for it once, whoever's agent or person wrote", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.person.post("Bo", "Leave the shed out.");
+    book.person.post("Cy", "The shed is closed.", { by: "agent" });
+    const r = await m.run("put-forward");
+    assert.equal(r.is("say"), "Nothing is put forward yet: Bo and Cy's agent wrote in the project's conversation since you last heard. Shall I change the plan for it, or put it forward as it is?");
+    assert.match(news(r), /^- Bo wrote in the project's conversation, .*:\n  > Leave the shed out\.\n- Cy's agent wrote in the project's conversation, .*:\n  > The shed is closed\.\n$/);
+    assert.match((await m.run("put-forward")).is("put_forward"), /^version 2 /);
+  });
+
+  test("one written while the plan is checked stops it too", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.after("list_labels", () => book.person.post("Bo", "Leave the shed out."));
+    const r = await m.run("put-forward");
+    assert.deepEqual([r.is("stopped"), count(news(r), "> Leave the shed out."), book.versions.length], ["news", 1, 1], r.out);
+  });
+
+  test("the first time only its newest page is read, and that there is more is said; from then on all of it, in the order it was written", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    talk(book, 1, 120);
+    const m = mac(t, book.url);
+    const r = await m.open();
+    assert.deepEqual([posts(r), count(news(r), "goes back further than what is read here")], [range(71, 120), 1]);
+    talk(book, 121, 250);
+    const next = await m.run("look");
+    assert.deepEqual([posts(next), count(news(next), "goes back further")], [range(121, 250), 0]);
+    assert.equal((await m.run("look")).is("new"), "0");
+    // Another Mac goes on from what the saved session weighed, not from the newest page.
+    assert.equal((await m.run("save", [], {})).code, 0);
+    talk(book, 251, 320);
+    assert.deepEqual(posts(await mac(t, book.url).open()), range(251, 320));
+  });
+
+  test("Logbook's own lines and the leader's own words are no news, and no reason to save the session again", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.person.post("Bo", "Leave the shed out.");
+    await m.run("look");
+    await m.run("save", [], {});
+    const had = book.specs.get("planning-session.md").length;
+    book.person.post("Logbook", "LOG-1 was merged.", { by: "logbook", kind: "status", milestone: "merged", log: "LOG-1" });
+    book.person.post("Ana", "Will do.");
+    book.person.post("Ana", "Will do.", { by: "agent" });
+    const other = mac(t, book.url);
+    for (const r of [await m.run("save", [], {}), await m.open(), await other.open(), await other.run("save", [], {})]) assert.deepEqual([r.code, r.is("new"), count(r.out, "Leave the shed out")], [0, "0", 0], r.out);
+    assert.equal(book.specs.get("planning-session.md").length, had);
+  });
+
+  test("whoever takes the session over hears what was written there, by its former leader too", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.person.post("Cy", "The shed is closed.");
+    book.person.post("Ana", "Bo, take it from here.");
+    await m.run("look");
+    await m.run("save", [], {});
+    const b = mac(t, book.url, "bo");
+    const told = async (r) => ["> The shed is closed.", "- Ana wrote in the project's conversation"].map((x) => count(news(r), x));
+    assert.deepEqual(await told(await b.open("--take-over")), [1, 1]);
+    assert.deepEqual(await told(await b.open()), [1, 1]); // until Bo has gone on after it
+    await b.run("save", [], {});
+    assert.deepEqual(await told(await b.open()), [0, 0]);
+  });
+
+  test("a place in it that Logbook doesn't take any more: it is read from the newest again, so nothing is lost", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.person.post("Bo", "Leave the shed out.");
+    await m.run("look");
+    const d = m.draft();
+    d.project.shown.channel.cursor = "gone";
+    writeFileSync(m.path, JSON.stringify(d));
+    book.person.post("Bo", "And the taps.");
+    assert.deepEqual([count(news(await m.run("look")), "> And the taps."), (await m.run("look")).is("new")], [1, "0"]);
+  });
+
+  test("a Logbook without it: all the rest goes on as it did, and nobody is sent there", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE, noTools: /channel/ });
+    const m = await planned(t, book);
+    book.person.say("Bo", "By size.");
+    assert.equal(count(news(await m.run("look")), "Bo commented on version 1"), 1);
+    assert.match((await m.run("put-forward")).is("put_forward"), /^version 1 /);
+    const asks = async (b) => (await mac(t, b.url, "bo").open()).is("say");
+    assert.match(await asks(book), /You can leave it to them and answer or comment on the plan; or take over/);
+    assert.match(await asks((await start(t, "waiting"))[0]), /answer or comment on the plan, or write in the project's conversation; or take over/);
+  });
+});
+
 describe("the words", () => {
   const event = (kind, over) => ({ kind, by: "Bo", at: AT, version: 1, note: "n", ...over });
   test("what the leader did in the app is theirs, and isn't asked again", async (t) => {
@@ -344,8 +452,24 @@ describe("the words", () => {
     assert.match(r.is("say"), /^Nothing is put forward yet: you sent the plan back, you answered or commented since you last heard\./);
     assert.doesNotMatch(advice([event("said")], "Ana"), /leader's own/);
   });
+  test("times are the ones on the person's own clock", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    post({ at: AT })(book);
+    m.env.TZ = "America/Los_Angeles";
+    assert.match(news(await m.run("look")), /conversation, 2026-12-28 23:08:/);
+    assert.equal(when("soon"), "Invalid Date"); // whatever comes, it doesn't stop there
+  });
+  test("the lists of open say of a filed log what it was filed without, and of each whether it is done or stuck", async (t) => {
+    const [book, m] = await start(t, "back");
+    book.person.change("LOG-3", { note: "Filed without its epic.", status: "stuck" });
+    book.person.change("LOG-4", { status: "done" });
+    book.person.change("LOG-7", { status: "stuck" });
+    const r = await m.open();
+    assert.deepEqual([...r.all("filed_before").slice(2, 4), ...r.all("in_project")], ["LOG-3 Bookings table (table), stuck: Filed without its epic.", "LOG-4 Hold a plot (hold), done", "LOG-7 Hoses, stuck, by Bo: Two leak."]);
+  });
   test("only what bears on the plan stops it; several things are one sentence", () => {
     assert.equal(bearing([event("sent-back"), { kind: "joined", ref: "LOG-7" }, { kind: "joined", ref: "LOG-9" }, { kind: "gone", ref: "LOG-1", state: "deleted" }, { kind: "gone", ref: "LOG-2", state: "deleted" }], "Ana"), "Bo sent the plan back, LOG-7 and LOG-9 joined the project, LOG-1 and LOG-2 were deleted");
+    assert.equal(bearing([{ kind: "rescoped", ref: "LOG-7" }, { kind: "rescoped", ref: "LOG-9" }], "Ana"), "LOG-7 and LOG-9 were given another summary");
     assert.equal(bearing([{ kind: "fact", name: "title" }, { kind: "find", needed: false }, { kind: "document" }, { kind: "renamed" }], "Ana"), "");
   });
   test("what is told without stopping, put-forward tells and goes on", async (t) => {
@@ -385,6 +509,7 @@ describe("the stand-in the other tests use", () => {
     b.person.change("LOG-1", { deleted: true });
     b.person.accept("Bo");
     b.person.put("Bo", "Shears", "Blunt.");
+    for (let i = 0; i < 60; i++) b.person.post("Bo", "Blunt.", { log: "LOG-1", mentions: ["Ana"] });
     const { tools } = b;
     const at4 = { project: "PRJ-4" };
     const answers = {
@@ -396,6 +521,7 @@ describe("the stand-in the other tests use", () => {
       list_backlog: [tools.list_backlog({ ...at4, include_done: true, include_archived: true, limit: 200 }), tools.list_backlog({ ...at4, limit: 1 })],
       read_project_plan: [tools.read_project_plan(at4), tools.read_project_plan({ ...at4, since: 0 })],
       update_project: [tools.update_project({ save_spec: { name: "a.md", text: "a" } }, bo)],
+      read_project_channel: [tools.read_project_channel(at4), tools.read_project_channel({ ...at4, after: tools.read_project_channel(at4).cursor })],
       write_project_plan: [tools.write_project_plan({ draft: true, plan: { ...b.versions[0].plan } }, bo)],
     };
     assert.equal(answers.write_project_plan[0].error, "conflict"); // accepted: nothing is written

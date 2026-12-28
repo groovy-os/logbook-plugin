@@ -1,8 +1,8 @@
 name: test
 
 # The skills' plain scripts (the map check, the ideate draft check, the shared
-# board resolver) and their tests. No packages to install: one job, well under
-# a minute.
+# board resolver) and their tests. No packages to install: one job of about
+# four minutes.
 on:
   pull_request:
   push:
@@ -18,7 +18,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
