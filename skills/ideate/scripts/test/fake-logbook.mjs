@@ -1,6 +1,8 @@
 // A Logbook with one board of projects, in memory: what write_project_plan,
 // read_project_plan and update_project's save_spec promise about versions, and
-// no more. Used by the project session's tests. People and garden are invented.
+// which logs a project holds, no more. Its answers have the fields the real ones
+// have (logbook-answers.json; project-news.test.mjs compares them). Used by the
+// project session's tests. People and garden are invented.
 
 import { createServer } from "node:http";
 
@@ -15,68 +17,87 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * happens first, or right after it, once),
  * `answer(name, status, type, body)` (it can't, once: this comes back instead),
  * `messages` (put in front of the next answer), `page` (how many answers one read
- * gives), `person` (what people do in the app), `state()` (all it holds, to give
+ * gives), `rows` (how many logs one page of the list gives), `person` (what people
+ * do in the app), `state()` (all it holds, to give
  * another one as `from`).
  */
 export async function fakeLogbook(t, { off = false, noTools = false, done = "", launch = null, from = null } = {}) {
   const had = structuredClone(from ?? {});
   let clock = had.clock ?? Date.parse("2026-12-28T10:00:00.000Z");
   const now = () => new Date((clock += 1000)).toISOString();
-  const project = had.project ?? { ref: "PRJ-4", title: "Rent a plot online", goal: "People rent a garden plot without phoning.", done_statement: done, launch_on: launch, status: "open", people: [], repos: [], finds: [] };
+  const project = had.project ?? { ref: "PRJ-4", title: "Rent a plot online", goal: "People rent a garden plot without phoning.", done_statement: done, launch_on: launch, status: "open", people: [], repos: [], created_by: "Ana", created_at: now(), updated_at: now(), finds: [] };
   const specs = new Map(had.specs); // name -> versions
   const versions = had.versions ?? []; // { version, state, plan, written_by, written_at, copy_of, sent_back, accepted }
   const said = had.said ?? [];
-  const filed = had.filed ?? [];
+  const logs = had.logs ?? []; // every epic and log: { ref, kind, title, summary, created_by, status, archived, in_project, deleted, key, note, added }
   const lost = new Map();
   const cuts = new Set();
   const firsts = new Map();
   const nexts = new Map();
   const answers = new Map();
-  const self = { calls: [], messages: null, page: Infinity, tools: null, project, specs, versions, said, filed, busy: 0 };
+  const self = { calls: [], messages: null, page: Infinity, rows: 200, tools: null, project, specs, versions, said, logs, busy: 0, get filed() { return filed(); } };
   self.lose = (name, times = 1) => lost.set(name, times);
   self.cut = (name, on = true) => (on ? cuts.add(name) : cuts.delete(name));
   self.before = (name, fn) => firsts.set(name, fn);
   self.after = (name, fn) => nexts.set(name, fn);
   self.answer = (name, ...reply) => answers.set(name, reply);
-  self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, filed });
+  self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, logs });
 
   const latest = () => versions.at(-1);
-  const head = (v) => ({ version: v.version, state: v.state, epics: v.plan.epics.length, logs: v.plan.logs.length, size: 1, written_by: v.written_by, written_at: v.written_at, copy_of: v.copy_of, accepted: v.accepted ?? null, sent_back: v.sent_back ?? null });
+  const filed = () => logs.filter((l) => l.key).map((l) => ({ key: l.key, kind: l.kind, ref: l.ref, title: l.title, deleted: l.deleted, in_project: l.in_project && !l.deleted, note: l.note ?? null }));
+  const held = () => logs.filter((l) => l.in_project && !l.deleted);
+  const byRef = (ref) => logs.find((l) => l.ref === ref);
+  const row = (l) => ({
+    ref: l.ref, title: l.title, ...(l.kind === "epic" && { kind: "epic", children: "0/1" }), work_project: "PRJ-4", ...(l.summary && { summary: l.summary }), ...(l.kind === "log" && { size: "M" }),
+    status: l.status, priority: "medium", created_by: l.created_by, ...(l.archived && { archived: true }), updated: project.updated_at,
+  });
+  const next = () => `LOG-${logs.length + 1}`;
+  const HINT = "Logbook's own hint for the agent.";
+  const head = (v) => ({ version: v.version, state: v.state, epics: v.plan.epics.length, logs: v.plan.logs.length, size: 1, written_by: v.written_by, written_at: v.written_at, copy_of: v.copy_of, accepted: v.accepted ?? null, sent_back: v.sent_back ? { version: v.version, ...v.sent_back } : null });
   const open = (state, plan, me, copy_of = null) => {
     if (latest()?.state === "ready") latest().state = "superseded";
     versions.push({ version: versions.length + 1, state, plan, by: me, written_by: `claude (${me})`, written_at: now(), copy_of });
     return latest();
   };
+  const own = () => (({ finds: _, ...rest }) => rest)(project);
   const view = (s) => ({ name: s.name, version: s.version, size: s.text.length, for_agents: s.for_agents, summary: s.summary, saved_by: s.saved_by, saved_at: s.saved_at });
   const tools = {
-    whoami: (_, me) => ({ ...me, project: { slug: "plots" } }),
-    list_projects: () => ({ total: 1, work_projects: [project] }),
+    whoami: (_, me) => ({ ...me, orgRole: "member", project: { slug: "plots", name: "Plots" } }),
+    list_projects: () => ({ total: 1, work_projects: [{ ref: project.ref, title: project.title, status: project.status, launch_on: project.launch_on, people: project.people.map((p) => p.name), updated_at: project.updated_at }] }),
+    list_backlog(a) {
+      if (a.project !== "PRJ-4") return { error: "not_found", message: `There is no ${a.project} on this board.` };
+      const all = held().filter((l) => (a.include_done || l.status !== "done") && (a.include_archived || !l.archived)).reverse();
+      const items = all.slice(a.offset ?? 0, (a.offset ?? 0) + Math.min(a.limit ?? 50, self.rows)).map(row);
+      const more = all.length - (a.offset ?? 0) - items.length;
+      return { total: all.length, returned: items.length, offset: a.offset ?? 0, items, ...(more > 0 && { note: HINT }) };
+    },
     list_labels: () => [{ label: "backend", count: 0 }, { label: "front-end", count: 0 }],
     get_project(a) {
       if (a.project !== "PRJ-4") return { error: "not_found", message: `There is no ${a.project} on this board.` };
-      if (a.spec) return { ref: "PRJ-4", spec: { ...view(specs.get(a.spec).at(-1)), text: specs.get(a.spec).at(-1).text } };
-      return { ...project, specs: [...specs.values()].map((v) => view(v.at(-1))), plan: null };
+      if (a.spec) return { ref: "PRJ-4", spec: { ...view(specs.get(a.spec).at(-1)), latest_version: specs.get(a.spec).length, text: specs.get(a.spec).at(-1).text } };
+      const added = held().filter((l) => l.added).map((l) => ({ ref: l.ref, kind: l.kind, title: l.title, ...l.added }));
+      return { ...project, specs: [...specs.values()].map((v) => view(v.at(-1))), plan: latest() ? head(latest()) : null, added_after_start: added };
     },
     update_project(a, me) {
       for (const k of ["goal", "done_statement", "launch_on", "status"]) if (k in a) project[k] = a[k];
       const s = a.save_spec;
-      if (!s) return { changed: true, ...project };
+      if (!s) return { changed: true, ...own() };
       const had = specs.get(s.name) ?? [];
       if (s.expected_version !== undefined && s.expected_version !== had.length) return { error: "version_conflict", message: "at another version", current_version: had.length };
       const last = had.at(-1);
       const next = { name: s.name, version: had.length + 1, text: s.text, for_agents: s.for_agents ?? last?.for_agents ?? false, summary: s.summary ?? last?.summary ?? "", saved_by: `claude (${me.name})`, saved_at: now() };
-      if (last && last.text === next.text && last.summary === next.summary) return { changed: false, ...project, spec: { new_version: false, ...view(last) } };
+      if (last && last.text === next.text && last.summary === next.summary) return { changed: false, ...own(), spec: { new_version: false, ...view(last) } };
       specs.set(s.name, [...had, next]);
-      return { changed: true, ...project, spec: { new_version: true, ...view(next) } };
+      return { changed: true, ...own(), spec: { new_version: true, ...view(next) } };
     },
     read_project_plan(a) {
       const v = a.version ? versions[a.version - 1] : latest();
-      if (!v) return { ref: "PRJ-4", version: null, message: "no plan yet" };
+      if (!v) return { ref: "PRJ-4", version: null, message: HINT };
       const back = versions.findLast((x) => x.sent_back);
       const responses = said.filter((r) => r.number > (a.since ?? 0)).slice(0, self.page);
       const cursor = responses.at(-1)?.number ?? a.since ?? 0;
-      const page = { ref: "PRJ-4", ...head(v), latest_version: latest().version, sent_back: back ? { version: back.version, ...back.sent_back } : null, responses, cursor, more: cursor < said.length };
-      return a.since === undefined ? { ...page, filed, plan: v.plan } : page;
+      const page = { ref: "PRJ-4", ...head(v), latest_version: latest().version, sent_back: back ? { version: back.version, ...back.sent_back } : null, note: HINT, responses, cursor, more: cursor < said.length };
+      return a.since === undefined ? { ...page, filed: filed(), plan: v.plan } : page;
     },
     write_project_plan(a, me) {
       const v = latest();
@@ -84,12 +105,12 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       if (!a.draft && !a.plan.logs.length) return { error: "validation_failed", message: "logs is empty" };
       const state = a.draft ? "draft" : "ready";
       const same = v && JSON.stringify(v.plan) === JSON.stringify(a.plan);
-      if (same && v.state === state) return { ref: "PRJ-4", saved: false, new_version: false, ...head(v) };
+      if (same && v.state === state) return { ref: "PRJ-4", saved: false, new_version: false, ...head(v), next: HINT };
       if (v?.state === "draft" && (v.by === me.name || v.copy_of !== null)) {
         Object.assign(v, { plan: a.plan, state, by: me.name, written_by: `claude (${me.name})`, written_at: now(), copy_of: null });
-        return { ref: "PRJ-4", saved: true, new_version: false, ...head(v) };
+        return { ref: "PRJ-4", saved: true, new_version: false, ...head(v), next: HINT };
       }
-      return { ref: "PRJ-4", saved: true, new_version: true, ...head(open(state, a.plan, me.name)) };
+      return { ref: "PRJ-4", saved: true, new_version: true, ...head(open(state, a.plan, me.name)), next: HINT };
     },
   };
   self.tools = tools;
@@ -100,7 +121,9 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       if (v.state !== "ready" && v.accepted?.complete !== false) throw new Error(`version ${v.version} is ${v.state}: nobody can accept it`);
       Object.assign(v, { state: "accepted", accepted: { by, at: v.accepted?.at ?? now(), complete: first === Infinity } });
       for (const [kind, x] of [...v.plan.epics.map((e) => ["epic", e]), ...v.plan.logs.map((l) => ["log", l])].slice(0, first)) {
-        if (!filed.some((f) => f.key === x.key)) filed.push({ key: x.key, kind, ref: `LOG-${filed.length + 1}`, title: x.title, deleted: false, in_project: true, note: null });
+        if (logs.some((l) => l.key === x.key)) continue;
+        const gone = [x.epic, ...(x.blocked_by ?? [])].map((key) => logs.find((l) => l.key === key)).find((l) => l?.deleted);
+        logs.push({ ref: next(), key: x.key, kind, title: x.title, summary: x.summary, created_by: by, status: "backlog", archived: false, in_project: true, deleted: false, note: gone ? `Filed without "${gone.key}" (${gone.ref}), which was deleted.` : null });
       }
     },
     sendBack(by, note) {
@@ -108,6 +131,14 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       Object.assign(v, { state: "sent_back", sent_back: { by, at: now(), note } });
       open("draft", v.plan, by, v.version);
     },
+    /** Someone's agent files a log into the project; once its plan is accepted Logbook keeps why. */
+    put(by, title, why, kind = "log") {
+      const added = latest()?.state === "accepted" ? { reason: why, by: `claude (${by})`, at: now() } : null;
+      logs.push({ ref: next(), kind, title, summary: added ? "In short" : why, created_by: by, status: "backlog", archived: false, in_project: true, deleted: false, added });
+      return logs.at(-1).ref;
+    },
+    /** What people do to one log: { title }, { deleted }, { in_project }, { status }, { archived }. */
+    change: (ref, fields) => Object.assign(byRef(ref), fields),
     /** The project's own page: its goal, its date, whether it is open. */
     edit: (fields) => Object.assign(project, fields),
     say: (by, text, question = null, asked = null) => said.push({ number: said.length + 1, kind: question ? "answer" : "comment", version: latest().version, question, asked, by, at: now(), text }),

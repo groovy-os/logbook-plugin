@@ -17,8 +17,9 @@ mean the *board* (`whoami`'s `project.slug`); a project is what has a `PRJ-` ref
 ## Reading
 
 As `feature`'s Reading, for every repo the project names (`repos=`), plus what `open` prints:
-the goal, the project's specs (read them with `get_project` and `spec`), and what agents
-noticed while building it. Look for what already does part of the goal: it is the cheapest log.
+the goal, the project's specs (read them with `get_project` and `spec`), what agents noticed
+while building it, and the logs others put into it (`in_project=`). Look for what already does
+part of the goal: it is the cheapest log.
 
 ## Readiness checklist
 
@@ -126,8 +127,9 @@ Everything goes through `<skill dir>/scripts/project-plan.mjs`, run from inside 
 the foreground. It keeps the draft on this Mac and the session, its specs and its plan on the
 project, in one command; so `draft.mjs` isn't used, and neither are the plan tools directly.
 Read all it prints. `say=` is a sentence to give the person as it is. What comes first
-(`new=`, `new_answers=`) is what others did on Logbook since the last command, to the project
-itself too. It is printed **once**, so tell the person at once, whichever command it came with.
+(`new=` and its list) is what others did on Logbook since the last command: to the plan, the
+session, the project itself or the logs in it. It is printed **once**, so tell the person at
+once, whichever command it came with, and do what the `note=` under it says.
 `closed=` (`closed` or `done`): the project was ended there. Give `say=`, and plan nothing more
 until they choose: open it again (`set` with `{ "status": "open" }`), or end here.
 
@@ -173,9 +175,10 @@ skipped. If the code leaves more than four of its six open, it is two rounds: fi
 `limits`, `may-change` and `must-not-change`, then the other two. `quick`: ask only what its
 column settles and reading left open; often that is the night round alone. Each round:
 
-1. `look`. For each new answer or comment, one line to the person: who said what, and what it
-   would change ("Bo says the mail account is paid for. Then the limit can go; shall it?"). A
-   teammate's answer becomes a recommendation in this round, never an `answer`.
+1. `look`. For each new thing, one line to the person: who did what, and what it would change
+   ("Bo says the mail account is paid for. Then the limit can go; shall it?"). A teammate's
+   answer becomes a recommendation in this round, never an `answer`; the leader's own, given in
+   the app, is one.
 2. `save` the round's questions with `answer: null` and a `key` each, then ask them.
 3. `save` the answers, the readiness and any assumption at once.
 
@@ -191,8 +194,8 @@ each **writes its own `briefs/<key>.md`** and nothing else, and answers with its
 `put-forward`. If fixing changed what the person agreed to (a split log, a new criterion), show
 that first.
 
-**End** with its `say=`, then one paragraph of at most 80 words: what will be built, for whom,
-what was assumed. A "yes, accept it" typed here doesn't count.
+**End** with its `say=`, then at most 50 words: what will be built, for whom, what was
+assumed. A "yes, accept it" typed here doesn't count.
 
 "File it" at any step means steps 5 and 6 now, with what is open written down as assumed.
 
@@ -204,6 +207,7 @@ Give the person `say=`, let them choose, never choose for them:
 |---|---|
 | `not_enabled`, `no-tool`, `no-key`, `no-access`, `not_found` | End here. Save nothing elsewhere: no draft, no logs |
 | `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where). Yours: `save … --over`. Neither: stop |
+| `newer-spec` | Theirs: read it (`get_project` with `spec`), bring `project-spec.md` in line, then `put-forward … --over`. Ours: the same command with `--over` |
 | `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
 | `closed` | As `closed=`, above |
 | `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4 --draft <own_draft=>` for the one here; or, for a draft that names no server, `open`, and `--take-over` if they say this is the right one |

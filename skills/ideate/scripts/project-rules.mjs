@@ -290,15 +290,12 @@ function withRules(d, text) {
 
 /** How every brief begins: an agent that has only this one learns where the rest of the project is written down. */
 const readFirst = ({ project: { ref, board } }) =>
-  `**Read first:** \`${PROJECT_SPEC}\` on the project ${ref}: what is built in all, how the parts fit, and what was decided for every log. Logbook's tool \`get_project\` gives it: \`${JSON.stringify({ board, project: ref, spec: PROJECT_SPEC })}\`. Without that tool, ask whoever gave you this for the text; don't guess what it says.`;
-const withoutFirst = (d, whole) => {
-  const [first, text] = [readFirst(d), cleanBody(whole)];
-  return text.startsWith(first) ? text.slice(first.length).trimStart() : text;
-};
+  `**Read first:** \`${PROJECT_SPEC}\` on the project ${ref}: what is built in all, how the parts fit, and what was decided for every log. Logbook's tool \`get_project\` gives it: \`${JSON.stringify({ board, project: ref, spec: PROJECT_SPEC })}\`. Without that tool, ask whoever gave you this for the text. Nobody to ask: build from this brief alone, guess nothing about the rest, and note on the log that you built it without the project's spec.`;
+const withoutFirst = (whole) => cleanBody(whole).replace(/^\*\*Read first:\*\* `project-spec\.md`[^\n]*\s*/, "");
 
 /** A log's whole brief: what was written for it, and the sections the draft holds. "" while nothing was written. */
 export function fullBrief(d, l, text) {
-  const own = withRules(d, withoutFirst(d, text));
+  const own = withRules(d, withoutFirst(text));
   if (!own) return "";
   const has = readBrief(own).found;
   return [readFirst(d), ...(has.has("size") ? [] : [sizeText(l)]), own, ...generated(d, l).flatMap(([id, block]) => (block && !has.has(id) ? [block] : []))].join("\n\n");
@@ -306,11 +303,11 @@ export function fullBrief(d, l, text) {
 
 /** An epic's: what was written for it, else what the plan says of it. */
 const epicSays = (e) => cleanBody(e.overview) || cleanLine(e.summary);
-const epicBrief = (d, e, text) => [readFirst(d), withRules(d, withoutFirst(d, text)) || epicSays(e)].filter(Boolean).join("\n\n");
+const epicBrief = (d, e, text) => [readFirst(d), withRules(d, withoutFirst(text)) || epicSays(e)].filter(Boolean).join("\n\n");
 
 /** What was written for it, out of the whole brief: fullBrief, back. A section that isn't as the script would write it now stays, and hides none before it. */
 export function ownBrief(d, l, whole) {
-  let text = withoutFirst(d, whole);
+  let text = withoutFirst(whole);
   for (const [, block] of generated(d, l)) if (block) text = `${text}\n\n`.replace(`\n\n${block}\n\n`, () => "\n\n").trimEnd();
   const size = sizeText(l);
   return text.startsWith(`${size}\n\n`) ? text.slice(size.length).trimStart() : text;
@@ -472,109 +469,6 @@ function putBack(plan, kept) {
 }
 
 // ---------------------------------------------------------------------------
-// The project itself
-
-const plain = (name, keep = (v) => cleanBody(v)) => ({ keep, changes: (was, now) => [{ name, was, now }] });
-const otherSpecs = (v) => list(v).filter((x) => ![SESSION_SPEC, PROJECT_SPEC].includes(x.name)); // those two are told of by what is in them
-
-/**
- * All that is read of a project, and how the person is told of a change: `keep`
- * is what is remembered to know one by, `changes(was, now, value)` the events it
- * makes. A field whose change isn't worth telling says why instead: { quiet: "…" }.
- * No other field can be read (projectView), so none is used and forgotten here.
- */
-export const PROJECT_FACTS = {
-  status: plain("status"),
-  title: plain("title"),
-  goal: plain("goal"),
-  done_statement: plain("done statement"),
-  launch_on: plain("launch date"),
-  repos: plain("list of repositories", (v) => list(v).join(", ")),
-  finds: {
-    keep: (v) => Math.max(0, ...list(v).map((f) => f.number)),
-    changes: (was, _, v) => list(v).filter((f) => f.number > was).map((find) => ({ find })),
-  },
-  specs: {
-    keep: (v) => Object.fromEntries(otherSpecs(v).map((x) => [x.name, x.version]).sort()),
-    changes: (was, _, v) => otherSpecs(v).filter((x) => x.version !== was?.[x.name]).map((spec) => ({ spec })),
-  },
-};
-
-/** A project as Logbook answered it, with the fields PROJECT_FACTS names and no other. */
-export function projectView(answer) {
-  const fields = Object.fromEntries(Object.keys(PROJECT_FACTS).map((k) => [k, answer[k] ?? null]));
-  return new Proxy(fields, {
-    get(o, k) {
-      if (typeof k === "string" && !(k in o) && k !== "then") throw new Error(`the project's ${k} is read, and PROJECT_FACTS doesn't say how a change of it is told`);
-      return o[k];
-    },
-  });
-}
-
-/** Whether `value` is what the project was last known to have there. */
-export const isFact = (field, value, known) => same(PROJECT_FACTS[field].keep(value), known);
-
-// ---------------------------------------------------------------------------
-// What is new on Logbook
-
-/** Whether the plan on Logbook is the one this session last read or sent there. A copy a send-back opened holds the same plan. */
-export function planKnown(d, plan) {
-  const p = d.project;
-  if (plan.version === null) return true;
-  if (plan.version === p.version && plan.written_at === p.written_at) return true;
-  if (plan.copy_of !== null && plan.copy_of === p.version) return true;
-  return p.sent?.plan !== undefined && planDigest(plan.plan) === p.sent.plan;
-}
-
-/** The version someone else wrote between the one this session had read (`was`) and its own on top of it (`is`); null when there is none. */
-export const passedOver = (was, is) => (is > (was ?? 0) + 1 ? is - 1 : null);
-
-/**
- * What happened on Logbook that this session has not shown the person: the one
- * place that says so, for every command, so none forgets what another remembers.
- * `now`, as just read: { project, plan, session, spec }, the last two someone's
- * newer save of the session or the project spec ({ version, by, at }), or null.
- * `anew`: an agent that begins knows none of it, so it hears all that still
- * counts: a note the plan was sent back with counts until a version after it was
- * put forward, and a change of the project itself until the session was saved
- * after it (`now.facts`: the project as the session was last saved for).
- *
- * Returns { events, shown }: `shown` is for the draft's record once every event
- * was printed, and not before.
- */
-export function newsOf(d, { project, plan, session = null, spec = null, facts = null }, { anew = false } = {}) {
-  const before = d?.project?.shown ?? {};
-  const events = [];
-  const shown = { ...before };
-  const tell = (kind, id, event, counts = true) => {
-    if ((anew && counts) || before[kind] !== id) events.push({ kind, ...event });
-    shown[kind] = id;
-  };
-  const told = before.facts ?? {};
-  const weighed = anew && isObject(facts) ? facts : {};
-  const own = d?.project?.sent?.facts ?? {}; // sent from here, and the answer was lost
-  shown.facts = {};
-  for (const [field, { quiet, keep, changes }] of Object.entries(PROJECT_FACTS)) {
-    if (quiet) continue;
-    const is = (shown.facts[field] = keep(project[field]));
-    const was = [told, weighed].find((x) => field in x && !same(x[field], is));
-    const ours = (field in own && isFact(field, own[field], is)) || (was === weighed && same(d?.project?.facts?.[field], is));
-    if (was && !ours) events.push(...changes(was[field], is, project[field]).map((e) => ({ kind: "project", field, ...e })));
-  }
-  if (plan.sent_back) tell("sent-back", `${plan.sent_back.version} ${plan.sent_back.at}`, plan.sent_back, plan.state === "draft");
-  if (plan.accepted) tell("accepted", `${plan.version} ${plan.accepted.at} ${list(plan.filed).length}`, { version: plan.version, by: plan.accepted.by, at: plan.accepted.at });
-  if (d && !planKnown(d, plan)) tell("plan", `${plan.version} ${plan.written_at}`, { version: plan.version, by: plan.written_by, at: plan.written_at });
-  const passed = d && plan.copy_of === null && passedOver(Math.max(d.project.version ?? 0, Number.parseInt(before.plan, 10) || 0), plan.version);
-  if (passed && planKnown(d, plan)) tell("passed", passed, { version: passed });
-  if (session) tell("session", session.version, session);
-  if (spec) tell("spec", spec.version, spec);
-  const last = anew ? (d?.project?.heard ?? 0) : Math.max(d?.project?.heard ?? 0, before.said ?? 0);
-  for (const r of list(plan.said)) if (r.number > last) events.push({ ...r, said: r.kind, kind: "said" });
-  shown.said = Math.max(before.said ?? 0, last, ...list(plan.said).map((r) => r.number));
-  return { events, shown };
-}
-
-// ---------------------------------------------------------------------------
 // The checks
 
 const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x.title ? ` (${x.key})` : ""}`;
@@ -587,8 +481,9 @@ const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x
  * accept): also what would leave the agent that builds a log guessing, since
  * accepting files every log as it is. `labels`: the board's, when known.
  * `items`: the checklist of the mode's page, all of which a plan put forward has.
+ * `filed`: what was filed from it before, as project-news.mjs logsOf has it.
  */
-export function checkPlan(d, files, { forward = false, labels = null, done = "", items = [] } = {}) {
+export function checkPlan(d, files, { forward = false, labels = null, done = "", items = [], filed = [] } = {}) {
   const errors = [];
   const warnings = [];
   const plan = buildPlan(d, files);
@@ -650,6 +545,14 @@ export function checkPlan(d, files, { forward = false, labels = null, done = "",
   const lacking = items.filter((x) => !list(d.readiness).some((r) => r?.id === x.id));
   if (lacking.length) errors.push(`The checklist lacks ${lacking.map((x) => `"${x.title}" (${x.id})`).join(", ")}: add each to readiness, settled or assumed`);
   if (!plan.logs.length) errors.push("The plan has no logs, so there is nothing to accept");
+  // Logbook files a key once: an entry whose log is gone would be shown to people and never built.
+  for (const f of filed.filter((x) => x.key && x.state)) {
+    const x = [...plan.epics, ...plan.logs].find((y) => y.key === f.key);
+    if (!x) continue;
+    const what = `${f.what === "epic" ? "Epic" : "Log"} ${nameOf(x)} was filed before as ${f.ref}`;
+    if (f.state === "deleted") errors.push(`${what}, which was deleted since. Accepting this plan doesn't bring it back: plan it again under a new key, or take it out`);
+    else warnings.push(`${what}, which ${f.state === "out" ? "is not in the project any more" : "was archived unfinished"}. Accepting this plan doesn't change that`);
+  }
   const titles = new Map();
   const bare = [];
   for (const e of plan.epics) {
@@ -688,6 +591,10 @@ export function checkPlan(d, files, { forward = false, labels = null, done = "",
   const now = rulesOf(d);
   const older = plan.logs.filter((l) => ownRules(cleanBody(files?.briefs?.[l.key])).rules.some((r) => now.has(r.id) && r.text !== now.get(r.id)));
   if (older.length) warnings.push(`Under "Rules for the whole project" the ${older.length === 1 ? "brief" : "briefs"} of ${older.map(nameOf).join(", ")} said something else than what is decided, and ${older.length === 1 ? "goes" : "go"} out with what is decided. A rule for one log alone goes under another heading of its brief`);
+  for (const q of list(d.questions).filter((q) => q.answer === null)) {
+    const item = list(d.readiness).find((r) => r.id === q.readiness && r.state === "assumed");
+    if (item && !list(d.assumptions).some((a) => a.readiness === item.id)) unwritten.push(`Question "${q.key}" is open and "${item.title}" is assumed, but no assumption says what is built meanwhile: add one to assumptions with "readiness": "${item.id}", so that the briefs carry it`);
+  }
   for (const q of plan.questions) warnings.push(`Still open: ${cleanLine(q.text)} Without an answer: ${cleanLine(q.recommendation)}`);
   return { errors, unwritten, warnings, plan, bytes };
 }
@@ -828,7 +735,7 @@ export function readSession(text) {
 export function briefsOf(d, plan) {
   const logs = new Map(list(d.plan?.logs).map((l) => [l.key, l]));
   return Object.fromEntries([
-    ...list(plan?.epics).map((e) => [e.key, withoutFirst(d, e.description)]).filter(([, text], i) => text && text !== epicSays(plan.epics[i])),
+    ...list(plan?.epics).map((e) => [e.key, withoutFirst(e.description)]).filter(([, text], i) => text && text !== epicSays(plan.epics[i])),
     ...list(plan?.logs).filter((l) => l.description).map((l) => [l.key, logs.has(l.key) ? ownBrief(d, logs.get(l.key), l.description) : l.description]),
   ]);
 }
@@ -855,6 +762,15 @@ function assumedIn(logs) {
     if (those.length === told.length || (!those.length && !silent.length)) return {};
     return { logs: those.length ? those : silent };
   };
+}
+
+/** The questions the leader has answered that this plan still asks: answered after it was put forward. */
+export const answeredSince = (d, plan) => list(d.questions).filter((q) => q.answer !== null && list(plan.questions).some((x) => x.key === q.key));
+
+/** Whether the draft holds this plan, but for the questions answered since. */
+export function holdsPlan(d, files, plan) {
+  const late = answeredSince(d, plan).map((q) => q.key);
+  return planDigest(buildPlan(d, files)) === planDigest({ ...plan, questions: list(plan.questions).filter((q) => !late.includes(q.key)) });
 }
 
 /** A draft with a plan read from Logbook in it: used when another agent wrote it. All of the plan is kept, in the draft's own places or as it was read. */

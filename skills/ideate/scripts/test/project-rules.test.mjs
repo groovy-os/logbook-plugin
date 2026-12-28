@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { MODES_BUILT, checkDraft, resumePoint } from "../draft-rules.mjs";
 import {
-  LIMITS, PROJECT_FACTS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
-  planDigest, planTable, projectRef, projectSlug, projectView, readBrief, readSession, sessionText,
+  LIMITS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
+  planDigest, planTable, projectRef, projectSlug, readBrief, readSession, sessionText,
 } from "../project-rules.mjs";
 import { PLAN_SHAPE, PROJECT_PAGE, anyPlan, anySession, auditReadyDraft, brief, chance, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
 
@@ -185,6 +185,10 @@ describe("a brief, as people write it", () => {
       ["The marker ``<!-- `x` -->`` stays.", "The marker ``<!-- `x` -->`` stays."],
       ["A lone ` and then <!-- this --> goes.", "A lone ` and then goes."],
       ["<!-- `code -->` Here.", "` Here."],
+      ["Leave `code that\ngoes on <!-- over` lines.", "Leave `code that goes on <!-- over` lines."],
+      ["- A list, `code <!-- that\n  goes on` there.", "- A list, `code <!-- that goes on` there."],
+      ["Leave `code that\ngoes on\n<!-- over` three.", "Leave `code that goes on <!-- over` three."],
+      ["A lone ` here.\n\nAnd <!-- this ` --> goes.", "A lone ` here. And goes."], // its partner is in another paragraph
     ]) {
       const { found, unclosed } = problem(text);
       assert.deepEqual([found.get("problem").replace(/\s+/g, " ").trim(), found.get("scope")?.trim(), found.has("tests"), unclosed], [shown, "This.", false, null], text);
@@ -208,7 +212,7 @@ describe("a brief, as people write it", () => {
     assert.match(buildPlan(d, projectFiles()).logs[0].description, /## Assumptions\nNone: every decision was made in the session\.$/);
   });
   test("every brief, an epic's too, begins with where the rest of the project is written down", () => {
-    const first = "**Read first:** `project-spec.md` on the project PRJ-4: what is built in all, how the parts fit, and what was decided for every log. Logbook's tool `get_project` gives it: `{\"board\":\"plots\",\"project\":\"PRJ-4\",\"spec\":\"project-spec.md\"}`. Without that tool, ask whoever gave you this for the text; don't guess what it says.";
+    const first = "**Read first:** `project-spec.md` on the project PRJ-4: what is built in all, how the parts fit, and what was decided for every log. Logbook's tool `get_project` gives it: `{\"board\":\"plots\",\"project\":\"PRJ-4\",\"spec\":\"project-spec.md\"}`. Without that tool, ask whoever gave you this for the text. Nobody to ask: build from this brief alone, guess nothing about the rest, and note on the log that you built it without the project's spec.";
     const [d, files] = [projectDraft(), projectFiles()];
     const plan = buildPlan(d, files);
     for (const x of [...plan.logs, ...plan.epics]) assert.deepEqual(x.description.split("\n\n")[0], first, x.key);
@@ -218,6 +222,9 @@ describe("a brief, as people write it", () => {
     const own = { ...files, briefs: { ...files.briefs, site: "The site only shows; booking decides." } };
     assert.equal(buildPlan(d, own).epics.find((e) => e.key === "site").description, `${first}\n\nThe site only shows; booking decides.`);
     assert.deepEqual(briefsOf(d, buildPlan(d, own)), own.briefs);
+    // and there is one such line, also in a brief that came with it in other words
+    const older = "**Read first:** `project-spec.md` on the project PRJ-4. Ask for it.\n\nThe site only shows.";
+    assert.equal(buildPlan(d, { ...files, briefs: { ...files.briefs, site: older } }).epics.find((e) => e.key === "site").description, `${first}\n\nThe site only shows.`);
   });
   test("read back, a brief is what was written, whatever style it has", () => {
     const d = projectDraft();
@@ -296,6 +303,7 @@ describe("before it is put forward", () => {
     ["an item of the checklist that was left out", (d) => (d.readiness = d.readiness.filter((r) => !["limits", "cannot-be-undone"].includes(r.id))), /^The checklist lacks "Limits" \(limits\), "Guesses that can't be undone" \(cannot-be-undone\): add each/],
     ["no checklist at all", (d) => (d.readiness = []), /^The checklist lacks "What done looks like" \(done-statement\).*\(needs-a-person\)/],
     ["an assumption no log has", (d) => (d.assumptions[0].logs = []), /^The assumption "One price.*is in no log/],
+    ["an open question whose item is assumed, and nowhere what", (d) => (d.assumptions = []), /^Question "price" is open and "Limits" is assumed, but no assumption says what is built meanwhile: add one to assumptions with "readiness": "limits"/],
     ["a summary over the limit", (d) => (d.plan.logs[1].summary = "x".repeat(121)), /^Log "Hold a plot" \(hold\): its summary is 121 characters, and Logbook takes at most 120/],
     ["a criterion over the limit", (d) => (d.plan.logs[1].acceptance = ["x".repeat(501)]), /^Log "Hold a plot" \(hold\): criterion 1 is 501 characters/],
     ["a page whose brief doesn't say what people see", (d, f) => (f.briefs.page = brief()), /^Log "Free plots page" \(page\) changes what people see/],
@@ -496,20 +504,6 @@ describe("a project rule that changes", () => {
     const { warnings } = forward(settled, { ...files, briefs });
     assert.match(warnings[0], /^Under "Rules for the whole project" the brief of "Hold a plot" \(hold\) said something else than what is decided, and goes out with what is decided/);
     assert.equal(forward(d, files).warnings.length, 1);
-  });
-});
-
-describe("what is read of a project", () => {
-  test("nothing can be read that isn't told of when it changes, or named as not worth telling, with why", () => {
-    const answer = { title: "Plots", people: [{ name: "Ana" }] };
-    assert.equal(projectView(answer).title, "Plots");
-    assert.throws(() => projectView(answer).people, /people is read, and PROJECT_FACTS doesn't say how a change of it is told/);
-    for (const [field, { quiet, keep, changes }] of Object.entries(PROJECT_FACTS)) assert.ok(quiet === undefined ? keep && changes : /\w+ \w+/.test(quiet), field);
-  });
-  test("a command reads a project through that and no other way", () => {
-    const calls = readFileSync(new URL("../project-plan.mjs", import.meta.url), "utf8").split("\n").filter((l) => /call\(conn, "(get|update)_project"/.test(l));
-    assert.equal(calls.length, 4);
-    for (const l of calls) assert.match(l, /projectView\(await call|\bspec: name\b|\bsave_spec\b/);
   });
 });
 

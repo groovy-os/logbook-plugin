@@ -1,0 +1,437 @@
+{
+  "whoami": [
+    {"name": "Ana", "email": "ana@acme.test", "orgRole": "admin", "project": {"slug": "plots", "name": "Plots"}},
+    {
+      "name": "Ana",
+      "email": "ana@acme.test",
+      "orgRole": null,
+      "project": {"slug": "plots", "name": "Plots"},
+      "board_from": "your organization's only board",
+      "connected_app": "A chat app"
+    },
+    {"name": "Ana", "email": "ana@acme.test", "orgRole": null, "project": null, "no_default_board": "Logbook's own hint for the agent.", "boards": ["plots", "sheds"]}
+  ],
+  "list_projects": [
+    {
+      "total": 1,
+      "work_projects": [{"ref": "PRJ-4", "title": "Rent a plot online", "status": "open", "launch_on": "2027-03-01", "people": ["Ana", "Bo"], "updated_at": "2026-12-28T19:02:00.101Z"}]
+    }
+  ],
+  "list_labels": [[{"label": "backend", "count": 2}, {"label": "front-end", "count": 1}]],
+  "get_project": [
+    {
+      "ref": "PRJ-4",
+      "title": "Rent a plot online",
+      "goal": "People rent a garden plot without phoning.",
+      "done_statement": "Anyone can rent a free plot and pay for it, without phoning.",
+      "launch_on": "2027-03-01",
+      "status": "open",
+      "people": [{"name": "Ana", "email": "ana@acme.test"}, {"name": "Bo", "email": "bo@acme.test"}],
+      "repos": ["acme/plots"],
+      "created_by": "Ana",
+      "created_at": "2026-12-28T19:01:59.418Z",
+      "updated_at": "2026-12-28T19:02:00.101Z",
+      "finds": [{"number": 1, "description": "Refunds are missing.", "source": "LOG-4", "needed": true, "found_by": "claude (Bo)", "at": "2026-12-28T19:01:59.897Z"}],
+      "specs": [
+        {
+          "name": "planning-session.md",
+          "version": 1,
+          "size": 11,
+          "for_agents": false,
+          "summary": "Where the planning stands.",
+          "saved_by": "claude (Ana)",
+          "saved_at": "2026-12-28T19:01:59.924Z"
+        },
+        {"name": "prices.md", "version": 1, "size": 11, "for_agents": false, "summary": "The prices.", "saved_by": "claude (Bo)", "saved_at": "2026-12-28T19:01:59.965Z"},
+        {
+          "name": "project-spec.md",
+          "version": 1,
+          "size": 7,
+          "for_agents": true,
+          "summary": "What is built.",
+          "saved_by": "claude (Ana)",
+          "saved_at": "2026-12-28T19:01:59.946Z"
+        }
+      ],
+      "plan": {
+        "version": 3,
+        "state": "accepted",
+        "epics": 1,
+        "logs": 4,
+        "size": 2504,
+        "written_by": "claude (Ana)",
+        "written_at": "2026-12-28T19:02:00.082Z",
+        "copy_of": null,
+        "accepted": {"by": "Bo", "at": "2026-12-28T19:02:00.099Z", "complete": true},
+        "sent_back": null
+      },
+      "added_after_start": [{"ref": "LOG-6", "kind": "log", "title": "Refund emails", "reason": "The bank asks for them.", "by": "claude (Bo)", "at": "2026-12-28T19:01:59.987Z"}]
+    },
+    {
+      "ref": "PRJ-4",
+      "title": "Rent a plot online",
+      "goal": "People rent a garden plot without phoning.",
+      "done_statement": "Anyone can rent a free plot and pay for it, without phoning.",
+      "launch_on": null,
+      "status": "open",
+      "people": [{"name": "Ana", "email": "ana@acme.test"}, {"name": "Bo", "email": "bo@acme.test"}],
+      "repos": ["acme/plots"],
+      "created_by": "Ana",
+      "created_at": "2026-12-28T19:01:59.418Z",
+      "updated_at": "2026-12-28T19:02:00.101Z",
+      "finds": [],
+      "specs": [],
+      "plan": {
+        "version": 1,
+        "state": "sent_back",
+        "epics": 1,
+        "logs": 3,
+        "size": 2236,
+        "written_by": "claude (Ana)",
+        "written_at": "2026-12-28T19:01:59.654Z",
+        "copy_of": 1,
+        "accepted": null,
+        "sent_back": {"version": 1, "by": "Bo", "at": "2026-12-28T19:01:59.684Z", "note": "Leave the price out."}
+      },
+      "added_after_start": []
+    }
+  ],
+  "get_project with spec": [
+    {
+      "ref": "PRJ-4",
+      "spec": {
+        "name": "project-spec.md",
+        "version": 1,
+        "size": 7,
+        "for_agents": true,
+        "summary": "What is built.",
+        "saved_by": "claude (Ana)",
+        "saved_at": "2026-12-28T19:01:59.946Z",
+        "latest_version": 1,
+        "text": "# Spec\n"
+      }
+    }
+  ],
+  "list_backlog": [
+    {
+      "total": 6,
+      "returned": 5,
+      "offset": 0,
+      "items": [
+        {
+          "ref": "LOG-2",
+          "title": "The booking page",
+          "kind": "epic",
+          "work_project": "PRJ-4",
+          "summary": "Rent a plot online",
+          "status": "backlog",
+          "priority": "high",
+          "due": "2027-03-01",
+          "due_from": "project",
+          "children": "0/2",
+          "created_by": "Bo",
+          "labels": ["front-end"],
+          "updated": "2026-12-28T19:02:00.102Z"
+        },
+        {
+          "ref": "LOG-7",
+          "title": "Waiting list",
+          "work_project": "PRJ-4",
+          "summary": "Wait.",
+          "size": "S",
+          "status": "backlog",
+          "priority": "medium",
+          "due": "2027-03-01",
+          "due_from": "project",
+          "created_by": "Bo",
+          "tasks": "0/1",
+          "updated": "2026-12-28T19:02:00.102Z",
+          "epic": "LOG-2"
+        },
+        {
+          "ref": "LOG-6",
+          "title": "Refund emails",
+          "work_project": "PRJ-4",
+          "summary": "Mail the refund",
+          "size": "S",
+          "status": "backlog",
+          "priority": "medium",
+          "due": "2027-03-01",
+          "due_from": "project",
+          "created_by": "Bo",
+          "updated": "2026-12-28T19:01:59.985Z"
+        },
+        {
+          "ref": "LOG-3",
+          "title": "Table of plots",
+          "work_project": "PRJ-4",
+          "summary": "Store the plots",
+          "size": "S",
+          "status": "done",
+          "priority": "medium",
+          "due": "2027-03-01",
+          "due_from": "project",
+          "created_by": "Bo",
+          "tasks": "0/1",
+          "labels": ["backend"],
+          "archived": true,
+          "updated": "2026-12-28T19:02:00.139Z"
+        },
+        {
+          "ref": "LOG-1",
+          "title": "Old booking page",
+          "work_project": "PRJ-4",
+          "summary": "The page as it is.",
+          "size": "S",
+          "status": "backlog",
+          "priority": "high",
+          "due": "2026-01-01",
+          "overdue": true,
+          "assignees": ["Bo"],
+          "assignee_emails": ["bo@acme.test"],
+          "created_by": "Bo",
+          "tasks": "0/1",
+          "labels": ["backend"],
+          "updated": "2026-12-28T19:02:00.053Z"
+        }
+      ],
+      "note": "Logbook's own hint for the agent."
+    }
+  ],
+  "read_project_plan": [
+    {"ref": "PRJ-4", "version": null, "message": "Logbook's own hint for the agent."},
+    {
+      "ref": "PRJ-4",
+      "note": "Logbook's own hint for the agent.",
+      "version": 3,
+      "state": "accepted",
+      "epics": 1,
+      "logs": 4,
+      "size": 2504,
+      "written_by": "claude (Ana)",
+      "written_at": "2026-12-28T19:02:00.082Z",
+      "copy_of": null,
+      "accepted": {"by": "Bo", "at": "2026-12-28T19:02:00.099Z", "complete": true},
+      "sent_back": {"version": 2, "by": "Bo", "at": "2026-12-28T19:02:00.063Z", "note": "Add a waiting list."},
+      "latest_version": 3,
+      "responses": [
+        {
+          "number": 1,
+          "kind": "answer",
+          "version": 1,
+          "question": "price",
+          "asked": "One price, or by size?",
+          "by": "Bo",
+          "at": "2026-12-28T19:01:59.667Z",
+          "text": "By size."
+        },
+        {"number": 2, "kind": "comment", "version": 1, "question": null, "asked": null, "by": "Bo", "at": "2026-12-28T19:01:59.676Z", "text": "The bank is slow."}
+      ],
+      "cursor": 2,
+      "more": false,
+      "filed": [
+        {"key": "site", "kind": "epic", "ref": "LOG-2", "title": "The booking page", "deleted": true, "in_project": false, "note": null},
+        {"key": "table", "kind": "log", "ref": "LOG-3", "title": "Table of plots", "deleted": false, "in_project": true, "note": null},
+        {"key": "page", "kind": "log", "ref": "LOG-4", "title": "Page of plots", "deleted": false, "in_project": false, "note": null},
+        {"key": "pay", "kind": "log", "ref": "LOG-5", "title": "Pay for a plot", "deleted": true, "in_project": false, "note": null},
+        {
+          "key": "waiting",
+          "kind": "log",
+          "ref": "LOG-7",
+          "title": "Waiting list",
+          "deleted": false,
+          "in_project": true,
+          "note": "Filed without waiting for \"pay\" (LOG-5), which was deleted. Filed without its epic \"site\" (LOG-2), which was deleted."
+        }
+      ],
+      "plan": {
+        "questions": [{"key": "price", "text": "One price, or by size?", "options": ["One", "By size"], "recommendation": "One", "reason": "It is simple."}],
+        "assumptions": ["One price for every plot."],
+        "risks": [{"level": "watch", "repo": "acme/plots", "node": "db/plots", "risk": "race", "note": "Two people pick one plot."}],
+        "epics": [
+          {
+            "key": "site",
+            "title": "The booking page",
+            "summary": "Rent a plot online",
+            "priority": "high",
+            "labels": ["front-end"],
+            "problem": "People phone.",
+            "overview": "One page to rent a plot.",
+            "description": "All of the booking page."
+          }
+        ],
+        "map": {
+          "nodes": [
+            {
+              "id": "db/plots",
+              "title": "plots",
+              "kind": "table",
+              "band": "data",
+              "parent": null,
+              "feature": "booking",
+              "order": 1,
+              "summary": "Each plot",
+              "description": "One row for each plot.",
+              "paths": ["db/plots.sql"]
+            }
+          ],
+          "edges": [{"from": "app/plots", "to": "db/plots", "how": "reads", "at": "app/plots/page.ts", "contract": true, "note": "to list them"}]
+        },
+        "jobs": [{"name": "Review", "model": "big-one", "effort": "high", "model_class": "strongest"}],
+        "logs": [
+          {
+            "key": "table",
+            "title": "Table of plots",
+            "summary": "Store the plots",
+            "priority": "medium",
+            "labels": ["backend"],
+            "epic": "site",
+            "size": "S",
+            "model": "small-one",
+            "effort": "low",
+            "touches": [{"repo": "acme/plots", "node": "db/plots", "paths": [], "change": "new", "why": "it holds the plots"}],
+            "tasks": ["The table is there."],
+            "links": [{"kind": "url", "value": "https://github.com/acme/plots"}],
+            "problem": "No table.",
+            "overview": "Stores each plot.",
+            "description": "Make the table.",
+            "model_class": "standard",
+            "blocked_by": []
+          },
+          {
+            "key": "page",
+            "title": "Page of plots",
+            "summary": "Show the plots",
+            "priority": "high",
+            "labels": ["front-end"],
+            "epic": "site",
+            "size": "M",
+            "model": "small-one",
+            "effort": "low",
+            "touches": [{"repo": "acme/plots", "node": null, "paths": ["app/plots"], "change": "changed", "why": "it shows them"}],
+            "tasks": ["The page shows them."],
+            "links": [{"kind": "url", "value": "https://github.com/acme/plots"}],
+            "problem": "No page.",
+            "overview": "Shows each plot.",
+            "description": "Make the page.",
+            "model_class": "standard",
+            "blocked_by": ["table"]
+          },
+          {
+            "key": "pay",
+            "title": "Pay for a plot",
+            "summary": "Pay by card",
+            "priority": "medium",
+            "labels": [],
+            "epic": "site",
+            "size": "M",
+            "model": null,
+            "effort": null,
+            "touches": [],
+            "tasks": ["Paid."],
+            "links": [],
+            "problem": "",
+            "overview": "",
+            "description": "Take the money.",
+            "model_class": null,
+            "blocked_by": []
+          },
+          {
+            "key": "waiting",
+            "title": "Waiting list",
+            "summary": "",
+            "priority": "medium",
+            "labels": [],
+            "epic": "site",
+            "size": "S",
+            "model": null,
+            "effort": null,
+            "touches": [],
+            "tasks": ["Waits."],
+            "links": [],
+            "problem": "",
+            "overview": "",
+            "description": "Wait.",
+            "model_class": null,
+            "blocked_by": ["pay"]
+          }
+        ]
+      }
+    },
+    {
+      "ref": "PRJ-4",
+      "note": "Logbook's own hint for the agent.",
+      "version": 2,
+      "state": "draft",
+      "epics": 1,
+      "logs": 3,
+      "size": 2236,
+      "written_by": "claude (Ana)",
+      "written_at": "2026-12-28T19:01:59.654Z",
+      "copy_of": 1,
+      "accepted": null,
+      "sent_back": {"version": 1, "by": "Bo", "at": "2026-12-28T19:01:59.684Z", "note": "Leave the price out."},
+      "latest_version": 3,
+      "responses": [
+        {
+          "number": 1,
+          "kind": "answer",
+          "version": 1,
+          "question": "price",
+          "asked": "One price, or by size?",
+          "by": "Bo",
+          "at": "2026-12-28T19:01:59.667Z",
+          "text": "By size."
+        },
+        {"number": 2, "kind": "comment", "version": 1, "question": null, "asked": null, "by": "Bo", "at": "2026-12-28T19:01:59.676Z", "text": "The bank is slow."}
+      ],
+      "cursor": 2,
+      "more": false
+    }
+  ],
+  "update_project": [
+    {
+      "changed": true,
+      "ref": "PRJ-4",
+      "title": "Rent a plot online",
+      "goal": "People rent a garden plot without phoning.",
+      "done_statement": "Anyone can rent a free plot and pay for it, without phoning.",
+      "launch_on": "2027-03-01",
+      "status": "open",
+      "people": [{"name": "Ana", "email": "ana@acme.test"}, {"name": "Bo", "email": "bo@acme.test"}],
+      "repos": ["acme/plots"],
+      "created_by": "Ana",
+      "created_at": "2026-12-28T19:01:59.418Z",
+      "updated_at": "2026-12-28T19:02:00.443Z",
+      "find": {"number": 2, "description": "The gate is locked.", "source": "LOG-1", "needed": false, "found_by": "claude (Ana)", "at": "2026-12-28T19:02:00.443Z"},
+      "spec": {
+        "new_version": true,
+        "name": "project-spec.md",
+        "version": 2,
+        "size": 14,
+        "for_agents": true,
+        "summary": "What is built.",
+        "saved_by": "claude (Ana)",
+        "saved_at": "2026-12-28T19:02:00.446Z"
+      }
+    }
+  ],
+  "write_project_plan": [
+    {
+      "ref": "PRJ-4",
+      "saved": true,
+      "new_version": false,
+      "version": 1,
+      "state": "ready",
+      "epics": 1,
+      "logs": 3,
+      "size": 2236,
+      "written_by": "claude (Ana)",
+      "written_at": "2026-12-28T19:01:59.654Z",
+      "copy_of": null,
+      "accepted": null,
+      "sent_back": null,
+      "next": "Logbook's own hint for the agent."
+    }
+  ]
+}
