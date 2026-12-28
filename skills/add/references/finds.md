@@ -8,14 +8,14 @@ needs is filed into the project. The rest is recorded on it, for a person to dec
 show it: `pull_item` (the claim too), `pull_items`, `get_item`, and a `list_backlog` row. Go by that
 key alone: one named `project` means a **board**. No `work_project` in one of those (the log is in no
 project, or this Logbook has none): stop reading, and do what the skill that sent you here says.
-Never call a tool to find out.
+Never call a tool to find out. Building several logs, go by the one whose work showed you the find.
 
 `update_items` and a `list_backlog` row at `verbosity: "refs"` never show it, so there its absence
 says nothing. If they are all you have, go by the triage table or the builder's report, which name
 the project when there is one. With neither, ask whoever pulled the log.
 
-**When a person asks you to file something, file it as they say.** They have decided. This
-page is for what you notice yourself.
+**When a person asks you to file something, file it as they say.** This page is for what you
+notice yourself.
 
 ## 1. Look for it
 
@@ -45,7 +45,7 @@ another agent is a `no`. Answer each question for itself: more than one log or e
 | `in_project` | Does an open log of the project cover it? | |
 | `on_list` | Is it one of the project's `finds`? | |
 | `elsewhere` | Does an open log of the board that is not in the project cover it? | |
-| `done` | Is there something in the done statement that can't be met without it? | `done_statement`, as `get_project` gave it, and `done_words`: the words of it that can't be met, copied. The reason shows the whole item or paragraph they stand in |
+| `done` | Is there something in the done statement that can't be met without it? | `done_statement`, as `get_project` gave it, and `done_words`: the words of it that can't be met, copied. The reason shows them where they stand |
 | `fault` | Did a change made for this project bring the fault in? | `fault_log`: the log of the project whose change did |
 | `blocks` | Is there another log of the project that can't be built without it? | `blocks_log`: that log |
 
@@ -91,10 +91,10 @@ already, and else record it with `needed: false`, and say that the script didn't
    the lower one what only the other says, and names the higher one in its report as the twin to
    close. The orchestrator or a person closes it, and only a person once somebody has claimed it.
 
-Two builders who record the same find at the same moment leave two entries. Both stay.
+Two builders who record the same find at once leave two entries. Both stay.
 
 **An open log is what holds the project.** It isn't finished while a log you filed is open.
-Logbook doesn't stop anyone from ending a project early yet, so the next rule matters.
+Logbook doesn't stop anyone from ending a project early yet.
 
 ## 4. What you never do
 

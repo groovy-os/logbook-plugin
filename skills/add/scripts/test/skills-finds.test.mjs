@@ -64,16 +64,17 @@ test("the command, run as the page prints it, files the find it describes", () =
   const r = command();
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^do=file\nneeded=true$/m);
-  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "They can pay by card\." \(at "pay by card"\)\.$/m);
+  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "pay by card", here: "- A visitor can book a bike for a day\. \/ - They can pay by card\."\.$/m);
 });
 
 test("what the project's own text says is never run by the shell", () => {
   const r = command((block) => block.replaceAll("pay by card", "pay `echo by` $(echo card)"));
-  assert.match(r.stdout, /says "They can pay `echo by` \$\(echo card\)\." \(at "pay `echo by` \$\(echo card\)"\)\.$/m);
+  assert.match(r.stdout, /says "pay `echo by` \$\(echo card\)", here: ".*They can pay `echo by` \$\(echo card\)\."\.$/m);
 });
 
 test("the page says which replies show a log's project, and never reads the others as a no", () => {
   assert.match(finds, /in the replies that show it: `pull_item` \(the claim too\), `pull_items`, `get_item`, and a `list_backlog` row\./);
+  assert.match(finds, /Building several logs, go by the one whose work showed you the find\./);
   assert.match(finds, /`update_items` and a `list_backlog` row at `verbosity: "refs"` never show it, so there its absence says nothing\./);
 });
 
