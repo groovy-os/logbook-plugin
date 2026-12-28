@@ -45,7 +45,7 @@ export const MODES_AUDIT = ["security"];
 export const MODE_PROJECT = "project";
 // The `project` record's keys, written by project-plan.mjs: which project, and
 // what this session last read and sent there.
-export const PROJECT_KEYS = ["ref", "board", "specs", "version", "written_at", "state", "heard", "shown", "sent", "saved"];
+export const PROJECT_KEYS = ["ref", "board", "specs", "version", "written_at", "state", "heard", "facts", "shown", "sent", "saved"];
 export const PLAN_STATES = ["draft", "ready", "accepted", "sent_back", "superseded"];
 // A key of a project's plan, as Logbook takes it.
 export const PLAN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -753,7 +753,7 @@ function checkProject(p, v) {
   if (p.state != null) v.oneOf(p.state, PLAN_STATES, "project.state");
   if (p.written_at != null && !isTime(p.written_at)) v.bad("project.written_at", "the time Logbook gave");
   if (p.heard != null && !(Number.isInteger(p.heard) && p.heard >= 0)) v.bad("project.heard", "the number of the last answer or comment read");
-  for (const k of ["specs", "shown", "sent"]) if (p[k] != null) v.object(p[k], `project.${k}`);
+  for (const k of ["specs", "facts", "shown", "sent"]) if (p[k] != null) v.object(p[k], `project.${k}`);
 }
 
 function checkAudit(a, v, err) {

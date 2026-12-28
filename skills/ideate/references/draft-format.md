@@ -398,8 +398,9 @@ place, its one log's ref is the source's ref.
 
 - `project` (required, only here): `{ "ref": "PRJ-4", "board": "plots", … }`. The script writes
   it: `specs` (the version of each spec this Mac last saw), `version`, `written_at` and `state`
-  (of the plan on Logbook), `heard` (the number of the last answer that was weighed),
-  `shown` (what of Logbook this Mac's session was last told), `sent` and `saved`
+  (of the plan on Logbook), `heard` (the number of the last answer that was weighed), `facts`
+  (the project's own words, date and status as they were then), `shown` (what of Logbook this
+  Mac's session was last told), `sent` and `saved`
   (fingerprints of what was sent and last saved whole).
 - `questions[].key`: required, kebab-case, never changed. An unanswered question is on the plan
   under it, where the team can answer.

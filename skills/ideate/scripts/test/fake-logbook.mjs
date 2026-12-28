@@ -11,7 +11,8 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * `t` closes it. Options: `off` (projects are not switched on), `noTools` (a
  * Logbook from before projects). On the answer: `calls` (every tool called),
  * `lose(name, times)` (do it, and drop the answer), `cut(name)` (drop the
- * request unread), `before(name, fn)` (something else happens first, once),
+ * request unread), `before(name, fn)` and `after(name, fn)` (something else
+ * happens first, or right after it, once),
  * `answer(name, status, type, body)` (it can't, once: this comes back instead),
  * `messages` (put in front of the next answer), `page` (how many answers one read
  * gives), `person` (what people do in the app), `state()` (all it holds, to give
@@ -29,11 +30,13 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   const lost = new Map();
   const cuts = new Set();
   const firsts = new Map();
+  const nexts = new Map();
   const answers = new Map();
   const self = { calls: [], messages: null, page: Infinity, tools: null, project, specs, versions, said, filed, busy: 0 };
   self.lose = (name, times = 1) => lost.set(name, times);
   self.cut = (name) => cuts.add(name);
   self.before = (name, fn) => firsts.set(name, fn);
+  self.after = (name, fn) => nexts.set(name, fn);
   self.answer = (name, ...reply) => answers.set(name, reply);
   self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, filed });
 
@@ -55,7 +58,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       return { ...project, specs: [...specs.values()].map((v) => view(v.at(-1))), plan: null };
     },
     update_project(a, me) {
-      for (const k of ["goal", "done_statement", "launch_on"]) if (k in a) project[k] = a[k];
+      for (const k of ["goal", "done_statement", "launch_on", "status"]) if (k in a) project[k] = a[k];
       const s = a.save_spec;
       if (!s) return { changed: true, ...project };
       const had = specs.get(s.name) ?? [];
@@ -67,12 +70,12 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       return { changed: true, ...project, spec: { new_version: true, ...view(next) } };
     },
     read_project_plan(a) {
-      const v = latest();
+      const v = a.version ? versions[a.version - 1] : latest();
       if (!v) return { ref: "PRJ-4", version: null, message: "no plan yet" };
       const back = versions.findLast((x) => x.sent_back);
       const responses = said.filter((r) => r.number > (a.since ?? 0)).slice(0, self.page);
       const cursor = responses.at(-1)?.number ?? a.since ?? 0;
-      const page = { ref: "PRJ-4", ...head(v), latest_version: v.version, sent_back: back ? { version: back.version, ...back.sent_back } : null, responses, cursor, more: cursor < said.length };
+      const page = { ref: "PRJ-4", ...head(v), latest_version: latest().version, sent_back: back ? { version: back.version, ...back.sent_back } : null, responses, cursor, more: cursor < said.length };
       return a.since === undefined ? { ...page, filed, plan: v.plan } : page;
     },
     write_project_plan(a, me) {
@@ -105,6 +108,8 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       Object.assign(v, { state: "sent_back", sent_back: { by, at: now(), note } });
       open("draft", v.plan, by, v.version);
     },
+    /** The project's own page: its goal, its date, whether it is open. */
+    edit: (fields) => Object.assign(project, fields),
     say: (by, text, question = null, asked = null) => said.push({ number: said.length + 1, kind: question ? "answer" : "comment", version: latest().version, question, asked, by, at: now(), text }),
   };
 
@@ -127,7 +132,8 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       if (!Object.hasOwn(tools, name) || (noTools && /project/.test(name))) v = `MCP error -32602: Tool ${name} not found`;
       else if (off && /project/.test(name)) v = { error: "not_enabled", message: "Projects are not switched on." };
       else if (self.busy > 0 && /^write/.test(name)) (self.busy -= 1), (v = { error: "busy", message: "busy", retry_after_seconds: 0.01 });
-      else v = tools[name](args, me);
+      else v = structuredClone(tools[name](args, me));
+      if (nexts.has(name)) (nexts.get(name)(), nexts.delete(name));
       if ((lost.get(name) ?? 0) > 0) {
         lost.set(name, lost.get(name) - 1);
         return req.socket.destroy();

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KEYS, fakeLogbook } from "./fake-logbook.mjs";
 import { PROJECT_PAGE as PAGE, projectDraft, projectFiles } from "./fixtures.mjs";
+import { PROJECT_FACTS } from "../project-rules.mjs";
 
 const SKILL = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(SKILL, "scripts", "project-plan.mjs");
@@ -611,6 +612,28 @@ describe("what happened there since is told by whichever command comes next", ()
       stops: { "put-forward": "news" },
       then: (_, __, book) => assert.equal(book.specs.get("project-spec.md").at(-1).text, "Bo's"),
     },
+    "another goal and date": {
+      do: (b) => b.person.edit({ goal: "People rent a plot,\nand a shed.", launch_on: "2027-05-01" }),
+      told: /^new=project\nThe project's goal was changed; Logbook doesn't say by whom\. It is now:\n> People rent a plot,\n> and a shed\.\nIt was:\n> People rent a garden plot without phoning\.\nnew=project\nThe project's launch date was changed; [^\n]*\n> 2027-05-01\nIt was:\n> \(empty\)$/m,
+      stops: { set: "news", "put-forward": "news" },
+      what: "the project's goal was changed, the project's launch date was changed",
+      then: (_, __, book) => assert.equal(book.project.launch_on, "2027-05-01"),
+    },
+    "the project is closed": {
+      do: (b) => b.person.edit({ status: "closed" }),
+      told: /^new=project\nThe project's status was changed; [^\n]*\n> closed\nIt was:\n> open$/m,
+      stops: { "put-forward": "closed" },
+      then(m, r) {
+        assert.equal(r.is("closed"), "closed");
+        assert.match(r.is("say"), /^PRJ-4 is closed on Logbook\. .*If it should go on, tell me and I open it again; if not, we end here\.$/);
+      },
+    },
+    "a find, and another spec": {
+      do: (b) => (b.project.finds.push({ number: 1, description: "Refunds\nare missing.", source: "LOG-9", needed: true, found_by: "claude (Bo)", at: "2026-12-28T12:00:00.000Z" }), spec(b, "prices.md", "Ten a year.")),
+      told: /^new=project\nNoticed while building LOG-9 \(the goal needs it\), by Bo:\n> Refunds\n> are missing\.\nnew=project\nBo saved prices\.md \(version 1\) on the project, .*:\n> \(no summary\)$/m,
+      stops: { "put-forward": "news" },
+      what: "Bo noted something while building, Bo saved prices.md",
+    },
   };
   const COMMANDS = { open: [], look: [], set: [[], { launch_on: "2027-03-01" }], save: [[], { "+said": ["More."] }], check: [], "put-forward": [] };
   const go = (m, cmd) => (cmd === "open" ? m.open() : m.run(cmd, ...COMMANDS[cmd]));
@@ -664,7 +687,8 @@ describe("what happened there since is told by whichever command comes next", ()
       for (const cmd of ["set", "save", "check", "put-forward"]) {
         test(`${cmd}, when it happens as an answer to a save is lost: said, and it ends the same`, async (t) => {
           const [book, m] = await start(t);
-          book.before("update_project", () => event.do(book));
+          // `set` writes the project's own words, and only what comes after them can still be seen there.
+          book[cmd === "set" ? "after" : "before"]("update_project", () => event.do(book));
           book.lose("update_project");
           const r = await go(m, cmd);
           assert.equal(r.is("stopped"), event.stops[cmd], r.out + r.err);
@@ -708,7 +732,7 @@ describe("what happened there since is told by whichever command comes next", ()
           event.do(book);
           const before = plan(book);
           const r = await go(m, "put-forward");
-          assert.match(r.is("say"), /^Nothing is put forward yet: Bo .* since you last heard\. Shall I change the plan for it, or put it forward as it is\?$/);
+          assert.match(r.is("say"), new RegExp(`^Nothing is put forward yet: ${event.what ?? "Bo .*"} since you last heard\\. Shall I change the plan for it, or put it forward as it is\\?$`));
           assert.deepEqual([r.code, plan(book).map((v) => v[1]), m.draft().status], [2, before.map((v) => v[1]), "drafting"]);
           assert.match(book.specs.get("planning-session.md").at(-1).text, /Cards only/);
           const next = await go(m, "put-forward");
@@ -759,7 +783,162 @@ describe("what happened there since is told by whichever command comes next", ()
   });
 });
 
+describe("the project itself, changed by someone else", () => {
+  const OTHER = {
+    status: ["done", /It is now:\n> done\nIt was:\n> open$/m],
+    title: ["Plots and sheds", /The project's title was changed.*\n> Plots and sheds\nIt was:\n> Rent a plot online$/m],
+    goal: ["Sheds too.", /The project's goal was changed.*\n> Sheds too\.$/m],
+    done_statement: ["Sheds can be rented.", /The project's done statement was changed.*\n> Sheds can be rented\.$/m],
+    launch_on: ["2027-06-01", /The project's launch date was changed.*\n> 2027-06-01$/m],
+    repos: [["acme/plots", "acme/sheds"], /The project's list of repositories was changed.*\n> acme\/plots, acme\/sheds\nIt was:\n> \(empty\)$/m],
+    finds: [[{ number: 1, description: "The gate is locked.", source: "LOG-9", needed: false, found_by: "claude (Bo)" }], /Noticed while building LOG-9, by Bo:\n> The gate is locked\.$/m],
+    specs: [null, /Bo saved sheds\.md \(version 1\) on the project, .*:\n> What a shed is\.$/m],
+  };
+  const change = (book, field) =>
+    field === "specs" ? book.tools.update_project({ save_spec: { name: "sheds.md", text: "Wood.", summary: "What a shed is." } }, { name: "Bo" }) : book.person.edit({ [field]: OTHER[field][0] });
+
+  test("each thing a command reads of it has its case here", () => {
+    assert.deepEqual(Object.keys(OTHER).sort(), Object.keys(PROJECT_FACTS).filter((k) => !PROJECT_FACTS[k].quiet).sort());
+  });
+  for (const field of Object.keys(OTHER)) {
+    test(`${field}: said once here, again to a session that begins before it was weighed, and on another Mac`, async (t) => {
+      const book = await fakeLogbook(t, { done: DONE });
+      const m = await planned(t, book);
+      change(book, field);
+      const [, words] = OTHER[field];
+      assert.match((await m.run("look")).out, words);
+      assert.doesNotMatch((await m.run("look")).out, /^new=/m);
+      assert.match((await m.open()).out, words);
+      assert.match((await mac(t, book.url).open()).out, words);
+      await m.run("save", [], {}); // going on is having weighed it
+      for (const r of [await m.open(), await mac(t, book.url).open()]) assert.doesNotMatch(r.out, /^new=/m);
+    });
+  }
+
+  test("set stops once when what it would replace is not what was shown, says what is there, and then does it", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    book.person.edit({ goal: "People rent sheds." });
+    const r = await m.run("set", [], { goal: "People rent plots.", launch_on: "2027-03-01" });
+    assert.deepEqual([r.code, r.is("stopped"), book.project.goal, book.project.launch_on], [2, "news", "People rent sheds.", null]);
+    assert.match(r.is("say"), /^Nothing was changed on PRJ-4: its goal is now "People rent sheds\."\. It said something else when you last saw it, and Logbook doesn't say who changed it\. Put yours in its place, or keep what is there\?$/);
+    assert.deepEqual([(await m.run("set", [], { goal: "People rent plots." })).code, book.project.goal], [0, "People rent plots."]);
+    // something else that changed doesn't stop it, and neither do the same words
+    book.person.edit({ title: "Sheds", goal: "People rent plots, fast." });
+    const same = await m.run("set", [], { goal: "People rent plots, fast." });
+    assert.deepEqual([same.code, same.all("new")], [0, ["project", "project"]]);
+  });
+
+  test("what this session set is never told as someone else's, though the answer was lost twice; put back to it by someone else, it is", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    book.lose("update_project", 2);
+    const r = await m.run("set", [], { goal: "People rent plots." });
+    assert.deepEqual([r.code, r.is("stopped"), book.project.goal], [2, "no-answer", "People rent plots."]);
+    assert.match(r.is("say"), /Whether the project has your words is not certain, and nothing else keeps them\. I send them again/);
+    for (const x of [r, await m.run("look")]) assert.doesNotMatch(x.out, /^new=/m);
+    // the answer lost, and stopped before it could look
+    book.after("update_project", () => book.lose("get_project"));
+    book.lose("update_project");
+    assert.equal((await m.run("set", [], { goal: "People rent plots online." })).is("stopped"), "no-answer");
+    assert.doesNotMatch((await m.run("look")).out, /^new=/m);
+    book.person.edit({ goal: "People rent sheds." });
+    assert.match((await m.run("look")).out, /> People rent sheds\./);
+    book.person.edit({ goal: "People rent plots online." });
+    assert.match((await m.run("look")).out, /It is now:\n> People rent plots online\.\nIt was:\n> People rent sheds\./);
+  });
+
+  test("a done statement or date that changes or goes takes its checklist item along, and leaves one the session settled itself", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE, launch: "2027-03-01" });
+    const m = mac(t, book.url);
+    await m.open();
+    const items = () => m.draft().readiness.filter((r) => ["done-statement", "date"].includes(r.id)).map((r) => [r.state, r.evidence]);
+    book.person.edit({ done_statement: "Sheds can be rented.", launch_on: null });
+    await m.run("look");
+    assert.deepEqual(items(), [["person", "on the project: Sheds can be rented."], ["open", ""]]);
+    await m.run("save", [], { "+readiness": [{ id: "date", state: "assumed", evidence: "no date: whenever it is done" }] });
+    book.person.edit({ launch_on: "2027-04-01" });
+    await m.run("look");
+    assert.deepEqual(items()[1], ["assumed", "no date: whenever it is done"]);
+  });
+
+  test("closed: every command says so and what is left, nothing goes forward, all is saved; opened again, it goes on", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    book.person.edit({ status: "closed" });
+    const says = /^PRJ-4 is closed on Logbook, so nothing more is put forward for it\. What was planned is kept on the project and on this Mac\. If it should go on, tell me and I open it again; if not, we end here\.$/;
+    for (const [cmd, input] of [["open"], ["look"], ["save", { "+said": ["Kept."] }], ["check"], ["set", { launch_on: "2027-03-01" }]]) {
+      const r = await (cmd === "open" ? m.open() : m.run(cmd, [], input));
+      assert.deepEqual([r.code, r.is("closed")], [0, "closed"], cmd + r.out);
+      assert.match(r.is("say"), says, cmd);
+    }
+    assert.equal((await m.run("check")).is("ready"), "not while the project is closed: the plan itself has no problems");
+    assert.match((await mac(t, book.url).open()).is("say"), says);
+    for (const _ of [1, 2]) {
+      const r = await m.run("put-forward");
+      assert.deepEqual([r.code, r.is("stopped"), r.all("say")[1], plan(book)], [2, "closed", "Nothing was put forward, because PRJ-4 is not open. All of it is saved.", [[1, "draft"]]]);
+    }
+    assert.match(book.specs.get("planning-session.md").at(-1).text, /Kept\./);
+    assert.equal((await m.run("set", [], { status: "closed" })).code, 1); // that isn't a planning session's to do
+    const opens = await m.run("set", [], { status: "open" });
+    assert.deepEqual([opens.code, opens.is("status"), opens.is("closed"), book.project.status], [0, "open", undefined, "open"]);
+    assert.equal((await m.run("put-forward")).is("put_forward"), "version 1 of PRJ-4: 2 epics, 4 logs");
+  });
+
+  test("closed while a version waits, and after one was accepted: what is left is said as it is", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    await m.run("put-forward");
+    book.person.edit({ status: "done" });
+    assert.match((await m.open()).is("say"), /^PRJ-4 is marked as done on Logbook\. Version 1 of its plan still waits there, and accepting it would still file its epics and logs: if the project is over, someone should send that version back\./);
+    book.person.accept("Bo");
+    assert.match((await m.open()).is("say"), /^PRJ-4 is marked as done on Logbook\. Its plan was accepted, so nothing is left to put forward, and what was filed stays as it is\.$/);
+  });
+});
+
 describe("words for what Logbook answered", () => {
+  test("a first open without an answer: nothing is here to save again, and it says to open again", async (t) => {
+    const book = await fakeLogbook(t);
+    const m = mac(t, book.url);
+    book.cut("get_project");
+    const r = await m.open();
+    assert.deepEqual([r.code, r.is("stopped"), existsSync(m.path)], [2, "no-answer", false]);
+    assert.match(r.is("say"), /The project isn't open here yet\. Nothing was lost: what an earlier session saved is still where it was\. I open it again in a moment\.$/);
+  });
+
+  test("projects switched off in the middle: what was planned is still here and there, and no feature is offered instead", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    const off = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ error: "not_enabled", message: "Projects are not switched on." }) }] } });
+    for (const [cmd, input] of [["open"], ["save", { "+said": ["Kept."] }], ["look"]]) {
+      book.answer("get_project", 200, "application/json", off);
+      const r = await (cmd === "open" ? m.open() : m.run(cmd, [], input));
+      assert.deepEqual([r.code, r.is("stopped")], [2, "not_enabled"], r.out + r.err);
+      assert.match(r.is("say"), /What was planned is still on this Mac and, as far as it was saved, on the project\./);
+    }
+    assert.deepEqual(m.draft().said, ["Kept."]);
+  });
+
+  test("before the briefs are written, check has no problem to report: it says what is still to write", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = mac(t, book.url);
+    await m.open();
+    await m.run("save", [], whole());
+    const r = await m.run("check");
+    assert.deepEqual([r.code, r.all("problem"), r.is("ready")], [0, [], "not yet: the plan has no problems, and what to_write= names is still to be written"]);
+    assert.deepEqual(r.all("to_write").map((x) => x.slice(0, 26)), ["There is no project-spec.m", "4 logs have no brief yet. "]);
+    const p = await m.run("put-forward");
+    assert.deepEqual([p.code, p.all("problem").length, p.is("put_forward"), plan(book)], [1, 2, "no", [[1, "draft"]]]);
+  });
+
+  test("after a send-back the plan is still its writer's, not whoever sent it back", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    await m.run("put-forward");
+    book.person.sendBack("Bo", "Smaller.");
+    for (const r of [await m.run("look"), await m.open()]) assert.match(r.is("written"), /^by claude \(Ana\), /);
+  });
+
   test("a put-forward that never arrived is not taken as done because the same plan is there as a draft", async (t) => {
     const book = await fakeLogbook(t, { done: DONE });
     const m = await planned(t, book);

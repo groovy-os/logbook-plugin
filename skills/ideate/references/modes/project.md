@@ -104,12 +104,12 @@ once, however often this runs. In the draft's `plan`:
 
 Beside the draft, in its folder:
 
-- `project-spec.md`, for every agent that builds a part: `../feature-spec-template.md`, with
-  logs named by title, since they have no numbers yet.
+- `project-spec.md`, for every agent that builds a part (each brief's first line sends them to
+  it): `../feature-spec-template.md`, with logs named by title, since they have no numbers yet.
 - `briefs/<log's key>.md`, one per log: `../log-template.md`, every section filled ("N/A, and
   why" where one doesn't apply), headings as they are there. **Leave out** Size, Acceptance
   criteria, Touches and Assumptions: they are written from the draft, with the project's
-  rules. An assumption that is only for some logs names them: `"logs": ["<key>"]`. A log with
+  rules and the way to the spec. An epic's is written from its overview. An assumption that is only for some logs names them: `"logs": ["<key>"]`. A log with
   `ux: "at-build"` also has `## What people see`: each state, the words, the main action. It
   names what it waits for by title, since no refs exist yet.
 
@@ -126,8 +126,10 @@ Everything goes through `<skill dir>/scripts/project-plan.mjs`, run from inside 
 the foreground. It keeps the draft on this Mac and the session, its specs and its plan on the
 project, in one command; so `draft.mjs` isn't used, and neither are the plan tools directly.
 Read all it prints. `say=` is a sentence to give the person as it is. What comes first
-(`new=`, `new_answers=`) is what others did on Logbook since the last command. It is printed
-**once**, so tell the person at once, whichever command it came with.
+(`new=`, `new_answers=`) is what others did on Logbook since the last command, to the project
+itself too. It is printed **once**, so tell the person at once, whichever command it came with.
+`closed=` (`closed` or `done`): the project was ended there. Give `say=`, and plan nothing more
+until they choose: open it again (`set` with `{ "status": "open" }`), or end here.
 
 | Command | When |
 |---|---|
@@ -136,7 +138,7 @@ Read all it prints. `say=` is a sentence to give the person as it is. What comes
 | `set --draft "<path>"` | The goal, done statement or date is settled |
 | `save --draft "<path>"` | After every step and every round, and before a round is asked |
 | `look --draft "<path>"` | Before every round |
-| `check --draft "<path>"` | The plan or a brief changed: the table in build order, and each `problem=` to fix |
+| `check --draft "<path>"` | The plan or a brief changed: the table in build order, each `problem=` to fix, and `to_write=`, what step 6 still has to write |
 | `put-forward --draft "<path>"` | The person said yes to the plan |
 
 `set` and `save` read JSON on stdin. Send `save` only what changed. A plain key replaces the
@@ -202,9 +204,10 @@ Give the person `say=`, let them choose, never choose for them:
 |---|---|
 | `not_enabled`, `no-tool`, `no-key`, `no-access`, `not_found` | End here. Save nothing elsewhere: no draft, no logs |
 | `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where). Yours: `save … --over`. Neither: stop |
-| `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is": `put-forward` again |
+| `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
+| `closed` | As `closed=`, above |
 | `accepted` | It is filed and locked. Show the refs and end |
-| `no-answer`, `unavailable` | Go on: the next `save` sends it all. After `put-forward`, run it again: it looks before it sends |
+| `no-answer`, `unavailable` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
 | any other | `say=` holds Logbook's own reason |
 
 ## Coming back

@@ -6,15 +6,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { MODES_BUILT, checkDraft, resumePoint } from "../draft-rules.mjs";
 import {
-  LIMITS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
-  planDigest, planTable, projectRef, projectSlug, readBrief, readSession, sessionText,
+  LIMITS, PROJECT_FACTS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
+  planDigest, planTable, projectRef, projectSlug, projectView, readBrief, readSession, sessionText,
 } from "../project-rules.mjs";
 import { PROJECT_PAGE, auditReadyDraft, brief, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
 
 const check = (d) => checkDraft(JSON.stringify(d));
 const errorsOf = (d) => check(d).errors.map((e) => `${e.key}: ${e.message}`);
 const labels = ["backend", "front-end"];
-const forward = (d = projectDraft(), files = projectFiles(), over = {}) => checkPlan(d, files, { forward: true, labels, done: "Anyone can rent a plot.", items: checklist(PROJECT_PAGE), ...over });
+const forward = (d = projectDraft(), files = projectFiles(), over = {}) => {
+  const { errors, unwritten, ...rest } = checkPlan(d, files, { forward: true, labels, done: "Anyone can rent a plot.", items: checklist(PROJECT_PAGE), ...over });
+  return { ...rest, errors: [...errors, ...unwritten] };
+};
 const only = (list, words) => {
   assert.equal(list.length, 1, JSON.stringify(list, null, 1));
   assert.match(list[0], words);
@@ -194,12 +197,24 @@ describe("a brief, as people write it", () => {
   test("the whole brief: the criteria, the touches, the project's rules and the assumptions come from the draft", () => {
     const d = projectDraft();
     const whole = buildPlan(d, projectFiles()).logs.find((l) => l.key === "pay").description;
-    assert.match(whole, /^## Size \/ risk tier\n\*\*Tier:\*\* M\n\n## Problem\nPeople promise to pay and don't\./);
+    assert.match(whole, /\n\n## Size \/ risk tier\n\*\*Tier:\*\* M\n\n## Problem\nPeople promise to pay and don't\./);
     assert.match(whole, /## Acceptance criteria\n- \[ \] Pay for a plot: someone can see it happened\n\n## Touches\n\*\*acme\/plots\*\*\n- `lib\/plots.ts` — changed \(renting has no lock today\)/);
     assert.match(whole, /## Rules for the whole project\n- \*\*Limits:\*\* One price for every plot\.\n- \*\*May change:\*\* [^\n]+\n- \*\*Must not change:\*\* The chair can still rent out a plot by hand\./);
     assert.match(whole, /## Assumptions\n- One price for every plot, until the committee decides\.$/);
     // an assumption that names its logs is in those only
     assert.match(buildPlan(d, projectFiles()).logs[0].description, /## Assumptions\nNone: every decision was made in the session\.$/);
+  });
+  test("every brief, an epic's too, begins with where the rest of the project is written down", () => {
+    const first = "**Read first:** `project-spec.md` on the project PRJ-4: what is built in all, how the parts fit, and what was decided for every log. Logbook's tool `get_project` gives it: `{\"board\":\"plots\",\"project\":\"PRJ-4\",\"spec\":\"project-spec.md\"}`. Without that tool, ask whoever gave you this for the text; don't guess what it says.";
+    const [d, files] = [projectDraft(), projectFiles()];
+    const plan = buildPlan(d, files);
+    for (const x of [...plan.logs, ...plan.epics]) assert.deepEqual(x.description.split("\n\n")[0], first, x.key);
+    // an epic nobody wrote a brief for has what the plan says of it, and is given back as having none
+    assert.deepEqual(plan.epics.map((e) => e.description.split("\n\n").slice(1).join("\n\n")), d.plan.epics.map((e) => e.overview));
+    assert.deepEqual(briefsOf(d, plan), files.briefs);
+    const own = { ...files, briefs: { ...files.briefs, site: "The site only shows; booking decides." } };
+    assert.equal(buildPlan(d, own).epics.find((e) => e.key === "site").description, `${first}\n\nThe site only shows; booking decides.`);
+    assert.deepEqual(briefsOf(d, buildPlan(d, own)), own.briefs);
   });
   test("read back, a brief is what was written, whatever style it has", () => {
     const d = projectDraft();
@@ -342,12 +357,27 @@ describe("the session on the project", () => {
     assert.notEqual(contentDigest({ ...d, said: ["x"] }, files), was);
     assert.notEqual(contentDigest(d, { ...files, spec: "x" }), was);
     assert.notEqual(contentDigest({ ...d, project: { ...d.project, heard: 1 } }, files), was);
+    assert.notEqual(contentDigest({ ...d, project: { ...d.project, facts: { goal: "x" } } }, files), was);
   });
   test("a plan another agent wrote becomes a draft with the same keys, epics and blockers", () => {
     const stored = buildPlan(projectDraft(), projectFiles());
     const d = { ...projectDraft(), ...draftFromPlan(stored) };
     assert.deepEqual(errorsOf(d), []);
-    assert.equal(planDigest(buildPlan(d, { briefs: Object.fromEntries(stored.logs.map((l) => [l.key, l.description])) })), planDigest(stored));
+    assert.equal(planDigest(buildPlan(d, { briefs: briefsOf(d, stored) })), planDigest(stored));
+  });
+});
+
+describe("what is read of a project", () => {
+  test("nothing can be read that isn't told of when it changes, or named as not worth telling, with why", () => {
+    const answer = { title: "Plots", people: [{ name: "Ana" }] };
+    assert.equal(projectView(answer).title, "Plots");
+    assert.throws(() => projectView(answer).people, /people is read, and PROJECT_FACTS doesn't say how a change of it is told/);
+    for (const [field, { quiet, keep, changes }] of Object.entries(PROJECT_FACTS)) assert.ok(quiet === undefined ? keep && changes : /\w+ \w+/.test(quiet), field);
+  });
+  test("a command reads a project through that and no other way", () => {
+    const calls = readFileSync(new URL("../project-plan.mjs", import.meta.url), "utf8").split("\n").filter((l) => /call\(conn, "(get|update)_project"/.test(l));
+    assert.equal(calls.length, 4);
+    for (const l of calls) assert.match(l, /projectView\(await call|\bspec: name\b|\bsave_spec\b/);
   });
 });
 

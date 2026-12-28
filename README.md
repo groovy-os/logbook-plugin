@@ -298,18 +298,20 @@ guess in the night: choices the code leaves open, limits, what may change and wh
 what to do when a guess can't be undone, and what only a person can do. The result is one plan:
 several epics and their logs in build order, each with a full brief.
 
-- **Everything is kept on the project** after every step (the session itself, a spec every
-  builder reads, the plan as a draft), so you can stop at any point and go on from another Mac.
+- **Everything is kept on the project** after every step (the session itself, the plan as a
+  draft, and a spec that every log's brief sends its builder to), so you can stop at any point
+  and go on from another Mac.
 - **Your team answers** the plan's open questions and comments on it in Logbook's app, where
-  that part of the app has reached them. Whatever comes in is read to you at the session's next
-  step; you decide what comes of it.
+  that part of the app has reached them. Whatever comes in, and any change to the project's own
+  goal, date or status, is read to you at the session's next step; you decide what comes of it.
+  Nothing goes forward for a project that was closed until it is open again.
 - **It files nothing.** It puts the plan forward as a version; a person signed in to Logbook
   accepts it or sends it back with a note. Accepting is what files the epics and logs, once.
   If the app shows no plan on the project, that part of it hasn't reached your team yet: the
   plan waits safely until then.
 - **Two people at once:** the second is told who is planning and where it stands. The first is
   told, at their session's next step, once someone else has saved it. Nothing is written over
-  unasked, and every version is kept.
+  unasked, and every version of the session, the spec and the plan is kept.
 - It needs your Logbook key, or the `logbook` command line signed in: a script saves the plan.
 
 **A security audit** (`/logbook:ideate security`, or pick it when the session asks) reads
