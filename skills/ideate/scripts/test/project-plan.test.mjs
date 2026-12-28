@@ -6,7 +6,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,11 +27,13 @@ function mac(t, url, who = "ana") {
   mkdirSync(repo);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/plots.git"], { cwd: repo });
-  if (who) writeFileSync(join(HOME, ".claude.json"), JSON.stringify({ mcpServers: { logbook: { type: "http", url, headers: { Authorization: `Bearer ${KEYS[who]}` } } } }));
+  const entry = (to, key = who) => ({ logbook: { type: "http", url: to, ...(key && { headers: { Authorization: `Bearer ${KEYS[key]}` } }) } });
+  const connect = (config) => writeFileSync(join(HOME, ".claude.json"), JSON.stringify(config));
+  if (who) connect({ mcpServers: entry(url) });
   const env = { PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME };
   const node = (script, args, input = "") =>
     new Promise((resolve) => {
-      const p = spawn(process.execPath, [script, ...args], { cwd: repo, env: { ...env, ...self.env } });
+      const p = spawn(process.execPath, [script, ...args], { cwd: self.cwd, env: { ...env, ...self.env } });
       let out = "";
       let err = "";
       p.stdout.on("data", (d) => (out += d));
@@ -42,7 +44,7 @@ function mac(t, url, who = "ana") {
     });
   const path = join(HOME, ".logbook", "ideate", "plots", "plots-prj-4", "draft.json");
   const self = {
-    HOME, repo, path, env: {}, node,
+    HOME, repo, cwd: repo, path, env: {}, node, entry, connect,
     run: (cmd, args = [], input) => node(SCRIPT, [cmd, ...(["open", "list"].includes(cmd) ? [] : ["--draft", path]), ...args], input),
     open: (...args) => self.run("open", ["PRJ-4", ...args]),
     draft: () => JSON.parse(readFileSync(path, "utf8")),
@@ -203,10 +205,10 @@ describe("saving after every step", () => {
     const r = await m.run("save", [], { "+said": ["Said on the train."] });
     assert.deepEqual([r.code, r.is("stopped"), m.draft().said], [2, "no-answer", ["Said on the train."]]);
     assert.match(r.is("say"), /safe there/);
-    const m2 = await fakeLogbook(t); // the same Mac, once it is reachable again
-    writeFileSync(join(m.HOME, ".claude.json"), readFileSync(join(m.HOME, ".claude.json"), "utf8").replace(book.url, m2.url));
+    assert.doesNotMatch(book.specs.get("planning-session.md").at(-1).text, /Said on the train/);
+    book.cut("get_project", false);
     assert.equal((await m.run("save", [], {})).code, 0);
-    assert.match(m2.specs.get("planning-session.md")[0].text, /Said on the train/);
+    assert.match(book.specs.get("planning-session.md").at(-1).text, /Said on the train/);
   });
 });
 
@@ -325,13 +327,25 @@ describe("a session that stops, and goes on elsewhere", () => {
       assert.equal(r.code, 0, r.out);
       assert.equal(book.specs.get("planning-session.md").length, 2);
       assert.deepEqual(plan(book), [[1, "draft"]]);
-      book.lose(name, 9); // and now nothing about it can be read back either
+    });
+    test(`the answer to ${what} is lost, and nothing about it can be read back either: it stops and says so, and the next save finds it there`, async (t) => {
+      const book = await fakeLogbook(t);
+      const m = await planned(t, book);
+      book.lose(name);
+      book.after(name, () => book.lose("get_project", Infinity));
+      const r = await m.run("save", [], { "+said": ["Once."], "+risks": [{ level: "info", note: "Once." }] });
+      assert.deepEqual([r.code, r.is("stopped"), r.is("saved")], [2, "no-answer", undefined]);
+      assert.match(r.is("say"), /the next save sends it all again, and nothing is written twice\.$/);
+      const wrote = () => writes(book).map((c) => c.name);
+      const before = wrote();
+      assert.equal(before.at(-1), name);
       book.lose("get_project", 0);
-      const lost = await m.run("save", [], { "+said": ["Twice."] });
-      assert.ok([0, 2].includes(lost.code));
-      book.lose(name, 0);
-      assert.equal((await m.run("save", [], {})).code, 0);
-      assert.equal(book.specs.get("planning-session.md").length, 3);
+      const next = await m.run("save", [], {});
+      assert.deepEqual([next.code, next.all("new"), next.is("saved")], [0, [], "PRJ-4 on plots"], next.out);
+      // The session goes again in the same words, which makes no new version of it; the plan that is there is not written again.
+      assert.deepEqual(wrote().slice(before.length), name === "update_project" ? ["update_project", "update_project", "write_project_plan"] : []);
+      assert.equal(book.specs.get("planning-session.md").length, 2);
+      assert.deepEqual([plan(book), book.versions[0].plan.risks.map((x) => x.note)], [[[1, "draft"]], ["Once."]]);
     });
   }
 
@@ -647,13 +661,14 @@ describe("what happened there since is told by whichever command comes next", ()
     await m.run("put-forward");
     await m.run("save", [], { "+logs": [{ key: "pay", title: TITLE }] });
     m.briefs({ pay: `${projectFiles().briefs.pay}\n\nCards only.` });
-    seed = { state: book.state(), folder: dirname(m.path) };
+    seed = { state: book.state(), folder: dirname(m.path), server: new URL(book.url).origin };
   });
   after(() => cleanups.forEach((fn) => fn()));
   const start = async (t) => {
     const book = await fakeLogbook(t, { from: seed.state });
     const m = mac(t, book.url);
     cpSync(seed.folder, dirname(m.path), { recursive: true });
+    writeFileSync(m.path, readFileSync(m.path, "utf8").replaceAll(seed.server, new URL(book.url).origin)); // the same Logbook, at another port
     return [book, m];
   };
   /** Told, before any other line of the command's, and never again to this session. */
@@ -990,30 +1005,165 @@ describe("the tools it uses", () => {
     assert.ok(!readFileSync(m.path, "utf8").includes("ana@acme.test") && !book.specs.get("planning-session.md").at(-1).text.includes("ana@acme.test"));
     for (const c of book.calls.filter((x) => x.name !== "whoami")) assert.equal(c.args.board, "plots");
   });
+});
 
-  test("with no key it goes through the person's logbook command line, a long plan too", async (t) => {
-    const book = await fakeLogbook(t, { done: DONE });
-    const m = mac(t, book.url, null);
+describe("the person's logbook command line, when there is no key", () => {
+  const origin = (book) => new URL(book.url).origin;
+  /**
+   * A stand-in for it, signed in to these books, the last one most recently. As
+   * it is used here: `logbook whoami`, and `logbook call <tool> - --json [--board b] [--server s]`
+   * with the arguments on stdin. It asks only a server it is signed in to.
+   */
+  function signIn(m, ...books) {
     const bin = join(m.HOME, "bin");
-    mkdirSync(bin);
-    // The command line as it is used here: logbook call <tool> - --json [--board b], the arguments on stdin.
+    mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "logbook"), `#!${process.execPath}
+const servers = ${JSON.stringify(books.map(origin))};
+const at = process.argv.indexOf("--server");
+const server = at > 0 ? process.argv[at + 1] : servers.at(-1);
+if (!servers.includes(server)) (process.stderr.write("Not signed in to " + server + ". Run \`logbook login\`.\\n"), process.exit(3));
+if (process.argv[2] === "whoami") (process.stdout.write("Ana <ana@acme.test>\\nOrganizations: Acme\\nSigned in to " + server + ' as "ana\\'s Mac" (fingerprint ab12), kept in the keychain.\\n'), process.exit(0));
 let body = "";
 process.stdin.on("data", (d) => (body += d)).on("end", async () => {
   const [call, name, dash] = process.argv.slice(2);
   if (call !== "call" || dash !== "-") process.exit(9);
-  const r = await fetch(${JSON.stringify(book.url)}, { method: "POST", headers: { Authorization: "Bearer ${KEYS.ana}" }, body: JSON.stringify({ params: { name, arguments: JSON.parse(body) } }) });
+  const r = await fetch(server + "/api/mcp", { method: "POST", headers: { Authorization: "Bearer ${KEYS.ana}" }, body: JSON.stringify({ params: { name, arguments: JSON.parse(body) } }) });
   process.stderr.write("warning: an old sign-in\\n");
   process.stdout.write(JSON.stringify(JSON.parse((await r.text()).split("data: ")[1]).result));
 });
 `);
     chmodSync(join(bin, "logbook"), 0o755);
     m.env = { PATH: `${bin}:/usr/bin:/bin` };
+  }
+  const names = (m, server, board = "plots") => (mkdirSync(join(m.repo, ".logbook"), { recursive: true }), writeFileSync(join(m.repo, ".logbook", "logbook.json"), JSON.stringify({ version: 1, board, server })));
+
+  test("a whole session goes through it, a long plan too", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = mac(t, book.url, null);
+    signIn(m, book);
     assert.equal((await m.open()).code, 0);
     const long = `${projectFiles().briefs.table}\n\n${"ord ".repeat(100_000)}`;
     m.briefs({ ...projectFiles().briefs, table: long });
     assert.equal((await m.run("save", [], whole())).code, 0);
     assert.ok(book.versions[0].plan.logs[0].description.includes("ord ord ord"));
+  });
+
+  for (const [what, set] of [
+    ["their own entry's, though the repository's file names another", (m, theirs, other) => (m.connect({ mcpServers: m.entry(theirs.url, null) }), names(m, origin(other)))],
+    ["their own entry's, though nothing names a board", (m, theirs) => m.connect({ mcpServers: m.entry(theirs.url, null) })],
+    ["their own entry's, though another board is in the shell", (m, theirs) => (m.connect({ mcpServers: m.entry(theirs.url, null) }), (m.env.LOGBOOK_BOARD = "plots"))],
+    ["the repository's, with no entry of their own", (m, theirs) => names(m, origin(theirs))],
+    ["a key's, filed for the repository they work in a folder of", (m, theirs) => {
+      m.connect({ projects: Object.fromEntries([m.repo, realpathSync(m.repo)].map((dir) => [dir, { mcpServers: m.entry(theirs.url, "ana") }])) });
+      mkdirSync((m.cwd = join(m.repo, "app")));
+    }],
+  ]) {
+    test(`it asks the server that is named, never the one signed in to last: ${what}`, async (t) => {
+      const [theirs, other] = [await fakeLogbook(t), await fakeLogbook(t)];
+      const m = mac(t, theirs.url, null);
+      signIn(m, theirs, other);
+      set(m, theirs, other);
+      assert.equal((await m.open("--board", "plots")).code, 0);
+      assert.equal((await m.run("save", [], whole())).code, 0);
+      assert.deepEqual([other.calls, theirs.versions.length, m.draft().project.server], [[], 1, origin(theirs)]);
+    });
+  }
+
+  test("not signed in to the one that is named, or none that can be: nothing is asked of another", async (t) => {
+    const [theirs, other] = [await fakeLogbook(t), await fakeLogbook(t)];
+    const m = mac(t, theirs.url, null);
+    signIn(m, other);
+    m.connect({ mcpServers: m.entry(theirs.url, null) });
+    const r = await m.open("--board", "plots");
+    assert.deepEqual([r.code, r.is("stopped")], [2, "no-answer"]);
+    assert.ok(r.is("say").includes(`Not signed in to ${origin(theirs)}. Run \`logbook login\``), r.is("say"));
+    m.connect({});
+    names(m, "ftp://logbook.acme.test");
+    const bad = await m.open("--board", "plots");
+    assert.equal(bad.code, 3);
+    assert.match(bad.err, /the server in \.logbook\/logbook\.json is not an address/);
+    assert.deepEqual([theirs.calls, other.calls, existsSync(join(m.HOME, ".logbook"))], [[], [], false]);
+  });
+
+  test("none is named: the one signed in to, and the draft stays with it when they sign in to another later", async (t) => {
+    const [first, later] = [await fakeLogbook(t), await fakeLogbook(t)];
+    const m = mac(t, first.url, null);
+    signIn(m, first);
+    assert.equal((await m.open()).code, 0);
+    signIn(m, first, later);
+    assert.equal((await m.run("save", [], whole())).code, 0);
+    assert.deepEqual([later.calls, first.versions.length], [[], 1]);
+    signIn(m, later);
+    const r = await m.run("save", [], { "+said": ["One more thing."] });
+    assert.deepEqual([r.code, r.is("stopped"), later.calls, m.draft().said.at(-1)], [2, "no-answer", [], "One more thing."]);
+  });
+});
+
+describe("the Logbook a draft was started on", () => {
+  const commands = [["save", { "+said": ["Kept here."] }], ["check", undefined], ["put-forward", undefined], ["look", undefined], ["set", { goal: "Theirs?" }]];
+  const origin = (book) => new URL(book.url).origin;
+
+  test("is the only one it is sent to: connected to another, every command says so and stops, and nothing is asked there", async (t) => {
+    const [first, second] = [await fakeLogbook(t, { done: DONE }), await fakeLogbook(t, { done: DONE })];
+    second.project.title = "Mend the pump";
+    const m = await planned(t, first);
+    assert.equal(m.draft().project.server, origin(first));
+    m.connect({ mcpServers: m.entry(second.url) });
+    for (const [cmd, input] of commands) {
+      const r = await m.run(cmd, [], input);
+      assert.deepEqual([r.code, r.is("stopped")], [2, "other-server"], cmd);
+      assert.ok(r.is("say").includes(origin(first)) && r.is("say").includes(origin(second)), r.is("say"));
+    }
+    assert.deepEqual(second.calls, []);
+    assert.equal(m.draft().said.at(-1), "Kept here.");
+    const was = readFileSync(m.path, "utf8");
+    const r = await m.open();
+    assert.deepEqual([r.code, r.is("stopped"), second.calls.map((c) => c.name)], [2, "other-server", ["whoami"]]);
+    assert.equal(readFileSync(m.path, "utf8"), was);
+    // The one there gets a draft of its own, which open finds by itself from then on.
+    const own = r.is("own_draft");
+    const there = await m.open("--draft", own);
+    assert.deepEqual([there.code, there.is("title"), there.is("session")], [0, "Mend the pump", "new"]);
+    assert.deepEqual([(await m.open()).is("path"), (await m.open()).is("session")], [own, "resumed"]);
+    m.connect({ mcpServers: m.entry(first.url) });
+    const back = await m.open();
+    assert.deepEqual([back.is("path"), back.is("session"), m.draft().said.at(-1), m.aside()], [m.path, "resumed", "Kept here.", []]);
+  });
+
+  /** As an earlier plugin left it. */
+  const unnamed = (m) => {
+    const d = m.draft();
+    delete d.project.server;
+    writeFileSync(m.path, JSON.stringify(d));
+  };
+  test("isn't in an older draft: nothing is sent before open found it out, by the session the project holds", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    unnamed(m);
+    const calls = book.calls.length;
+    for (const [cmd, input] of commands) {
+      const r = await m.run(cmd, [], input);
+      assert.deepEqual([r.code, r.is("stopped")], [2, "other-server"], cmd);
+      assert.match(r.is("say"), /doesn't say which Logbook it was started on.*I open the project again first/);
+    }
+    assert.equal(book.calls.length, calls);
+    const r = await m.open();
+    assert.deepEqual([r.code, r.is("session"), m.draft().project.server, m.draft().said.at(-1), m.aside()], [0, "resumed", origin(book), "Kept here.", []]);
+    assert.equal((await m.run("save", [], {})).code, 0);
+  });
+  test("isn't in an older draft, and the project here doesn't hold that session: the person decides, and nothing is lost", async (t) => {
+    const [first, second] = [await fakeLogbook(t, { done: DONE }), await fakeLogbook(t, { done: DONE })];
+    const m = await planned(t, first);
+    unnamed(m);
+    m.connect({ mcpServers: m.entry(second.url) });
+    const r = await m.open();
+    assert.deepEqual([r.code, r.is("stopped"), writes(second), m.aside()], [2, "other-server", [], []]);
+    assert.ok(r.is("say").includes(`the PRJ-4 at ${origin(second)} doesn't hold it`), r.is("say"));
+    const over = await m.open("--take-over");
+    assert.deepEqual([over.code, over.is("session"), m.draft().plan, existsSync(join(dirname(m.path), "briefs"))], [0, "new", null, false]);
+    const [aside] = m.aside();
+    assert.equal(over.is("set_aside"), aside);
+    assert.deepEqual([JSON.parse(readFileSync(join(aside, "draft.json"), "utf8")).plan.logs.length, readdirSync(join(aside, "briefs")).length, existsSync(join(aside, "project-spec.md"))], [4, 4, true]);
   });
 });
 

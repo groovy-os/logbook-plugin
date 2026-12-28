@@ -162,9 +162,9 @@ is missing, ask for it now, before anything else and before you read any code**,
 text: "How will you know it's finished? Tell me what someone can do then that they can't do
 today. And is there a date it has to be ready by?" Turn the answer into one to three sentences
 a stranger could check, read them back, and `set` them once the person agrees
-(that settles both items). A wish ("better
-booking") needs one follow-up: "What would I see that tells me it worked?" "No date" is an
-answer; write it down as an assumption. Then the invitation and the restatement, as in SKILL.md.
+(that settles both items). "No date" is an answer: `save` the item `date` as `assumed`, with
+an assumption of the same words. A wish ("better
+booking") needs one follow-up: "What would I see that tells me it worked?" Then the invitation and the restatement, as in SKILL.md.
 
 **2 and 3 · Reading, and where it lands**: as in SKILL.md.
 
@@ -206,6 +206,7 @@ Give the person `say=`, let them choose, never choose for them:
 | `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where). Yours: `save … --over`. Neither: stop |
 | `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
 | `closed` | As `closed=`, above |
+| `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4 --draft <own_draft=>` for the one here; or, for a draft that names no server, `open`, and `--take-over` if they say this is the right one |
 | `accepted` | It is filed and locked. Show the refs and end |
 | `no-answer`, `unavailable` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
 | any other | `say=` holds Logbook's own reason |

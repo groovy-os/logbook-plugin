@@ -5,7 +5,7 @@
 // project-plan.mjs does the reading, sending and saving.
 
 import { createHash } from "node:crypto";
-import { PLAN_KEY_RE, SLUG_MAX } from "./draft-rules.mjs";
+import { HOWS, PLAN_KEY_RE, SLUG_MAX, SUMMARY_MAX } from "./draft-rules.mjs";
 
 /** The session itself on the project: for people to read, and for a session to go on from. */
 export const SESSION_SPEC = "planning-session.md";
@@ -22,6 +22,7 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const list = (v) => (Array.isArray(v) ? v : []);
 const some = (v) => typeof v === "string" && v.trim() !== "";
 const count = (n) => n.toLocaleString("en-US");
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---------------------------------------------------------------------------
 // Text, as Logbook stores it: what is sent is already clean, so what comes back
@@ -50,10 +51,17 @@ export function projectRef(text) {
   return m ? `PRJ-${m[1]}` : null;
 }
 
-/** The folder a project's draft has on every Mac when no path was handed in. */
-export function projectSlug(board, ref) {
+/**
+ * The folder a project's draft has on every Mac when no path was handed in. A
+ * board whose name can't be a folder's as it is (`a--b`, a long one) gets a
+ * mark of its own, so no two boards share one; so does `server`, for a second
+ * Logbook that has the same board and ref.
+ */
+export function projectSlug(board, ref, server = null) {
   const tail = `-${ref.toLowerCase()}`;
-  return board.slice(0, SLUG_MAX - tail.length).replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-") + tail;
+  const plain = board.replace(/-{2,}/g, "-").replace(/^-|-$/g, "");
+  const end = plain === board && plain.length + tail.length <= SLUG_MAX && !server ? tail : `-${digest([board, server]).slice(0, 6)}${tail}`;
+  return plain.slice(0, SLUG_MAX - end.length).replace(/-$/, "") + end;
 }
 
 // ---------------------------------------------------------------------------
@@ -82,47 +90,73 @@ const SECTION_OF = new Map(SECTIONS.flatMap((s) => s.names.map((n) => [n, s.id])
 const headingName = (s) =>
   s.normalize("NFKC").toLowerCase().replace(/&/g, " and ").replace(/\((?:ideate|optional)\)/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/^\d+ /, "");
 
-/** A line without its comments, and whether one goes on after it: [text, open]. A `<!--` in inline code is code. */
-function uncomment(line, open) {
+// What ends a paragraph: inline code never goes on past it.
+const NEW_BLOCK = /^\s*(?:$|#{1,6}\s|[-*+]\s|\d+[.)]\s|`{3,}|~{3,})/;
+
+/**
+ * Line `i` without its comments, and what goes on after it: [text, open], `open`
+ * being "<!--", the backticks of inline code that ends on a later line, or null.
+ * A `<!--` in inline code is code; backticks nothing closes are only backticks.
+ */
+function uncomment(lines, i, open) {
+  const line = lines[i];
+  const closes = (ticks, text, from = 0) => {
+    const run = /`+/g;
+    run.lastIndex = from;
+    for (let m; (m = run.exec(text)); ) if (m[0] === ticks) return run.lastIndex;
+    return -1;
+  };
   let text = "";
-  let i = 0;
-  while (i < line.length) {
-    if (open) {
-      const end = line.indexOf("-->", i);
-      if (end < 0) return [text, true];
-      open = false;
-      i = end + 3;
+  let at = 0;
+  while (at < line.length) {
+    if (open === "<!--") {
+      const end = line.indexOf("-->", at);
+      if (end < 0) return [text, open];
+      at = end + 3;
+    } else if (open) {
+      const end = closes(open, line, at);
+      if (end < 0) return [text + line.slice(at), open];
+      text += line.slice(at, end);
+      at = end;
+    }
+    open = null;
+    const next = /`+|<!--/g;
+    next.lastIndex = at;
+    const m = next.exec(line);
+    if (!m) return [text + line.slice(at), null];
+    if (m[0] === "<!--") {
+      text += line.slice(at, m.index);
+      at = next.lastIndex;
+      open = m[0];
       continue;
     }
-    const next = /`+|<!--/g;
-    next.lastIndex = i;
-    const m = next.exec(line);
-    if (!m) return [text + line.slice(i), false];
-    let to = m.index;
-    if (m[0] === "<!--") open = true;
-    else {
-      const end = line.indexOf(m[0], next.lastIndex);
-      to = (end < 0 ? m.index : end) + m[0].length;
+    let end = closes(m[0], line, next.lastIndex);
+    if (end < 0) {
+      const stop = lines.findIndex((l, n) => n > i && NEW_BLOCK.test(l));
+      if (closes(m[0], lines.slice(i + 1, stop < 0 ? undefined : stop).join("\n")) >= 0) return [text + line.slice(at), m[0]];
+      end = next.lastIndex;
     }
-    text += line.slice(i, to);
-    i = open ? next.lastIndex : to;
+    text += line.slice(at, end);
+    at = end;
   }
   return [text, open];
 }
 
 /**
- * A brief's sections: { found: Map(id → text), unclosed }. A heading is a line
+ * A brief's sections: { found: Map(id → text), at, unclosed }. A heading is a line
  * with # signs, an underlined one, or a bold one, alone or with its text after
  * it; only the template's names start a section, so any other heading is part of
  * the section it stands in. Nothing in a code fence or a comment is a heading.
  * `unclosed`: "code fence" or "comment", when one never ends and would swallow
- * whatever follows it.
+ * whatever follows it. `at`: the section each line of the text stands in, by its
+ * place; none for a heading.
  */
 export function readBrief(text) {
   const found = new Map();
   let into = null;
   let fence = null;
-  let comment = false;
+  let open = null; // a comment, or inline code, that goes on over the lines
+  const at = [];
   const put = (line) => {
     if (into !== null) found.set(into, `${found.get(into)}${line}\n`);
   };
@@ -135,7 +169,8 @@ export function readBrief(text) {
   };
   const lines = cleanBody(text).split("\n");
   lines.forEach((line, i) => {
-    const mark = comment ? null : /^\s*(?:>\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
+    at[i] = into;
+    const mark = open ? null : /^\s*(?:>\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && mark[2].trim() === "") fence = null;
       return put(line);
@@ -144,17 +179,16 @@ export function readBrief(text) {
       fence = mark[1];
       return put(line);
     }
-    const [bare, open] = uncomment(line, comment);
-    comment = open;
+    let bare;
+    [bare, open] = uncomment(lines, i, open);
     const hash = /^ {0,3}#{1,6}\s*(.+?)\s*#*\s*$/.exec(bare);
-    if (hash && start(hash[1])) return;
-    if (/^ {0,3}(?:=+|-{3,})\s*$/.test(lines[i + 1] ?? "") && start(bare)) return;
-    if (/^ {0,3}(?:=+|-{3,})\s*$/.test(bare) && i > 0 && SECTION_OF.has(headingName(lines[i - 1]))) return;
     const bold = /^\s*(?:[-*+]\s+)?(\*\*|__)(.+?)\1\s*:?\s*(.*)$/.exec(bare);
-    if (bold && start(bold[2])) return bold[3] && put(bold[3]);
-    put(bare);
+    const line2 = /^ {0,3}(?:=+|-{3,})\s*$/;
+    if ((hash && start(hash[1])) || (line2.test(lines[i + 1] ?? "") && start(bare)) || (line2.test(bare) && i > 0 && SECTION_OF.has(headingName(lines[i - 1])))) at[i] = null;
+    else if (bold && start(bold[2])) (at[i] = null), bold[3] && put(bold[3]);
+    else put(bare);
   });
-  return { found, unclosed: fence ? "code fence" : comment ? "comment" : null };
+  return { found, at, unclosed: fence ? "code fence" : open === "<!--" ? "comment" : null };
 }
 
 /** Whether a section says something: letters or numbers of any script, and more than "TBD" or a bare "N/A". */
@@ -168,11 +202,12 @@ const words = (s) => cleanBody(s).normalize("NFKC").replace(/\[[ xX]\]/g, " ").r
 
 // The sections written from the draft, so a brief and its log can't disagree.
 // A brief that has one of its own keeps it.
+const NONE_ASSUMED = "None: every decision was made in the session.";
 const generated = (d, l) => [
   ["criteria", list(l.acceptance).length ? `## Acceptance criteria\n${l.acceptance.map((a) => `- [ ] ${cleanLine(a)}`).join("\n")}` : ""],
   ["touches", touchesText(d, l)],
   ["rules", rulesText(d)],
-  ["assumptions", `## Assumptions\n${assumed(d, l).map((a) => `- ${cleanLine(a.text)}`).join("\n") || "None: every decision was made in the session."}`],
+  ["assumptions", `## Assumptions\n${assumed(d, l).map((a) => `- ${cleanLine(a.text)}`).join("\n") || NONE_ASSUMED}`],
 ];
 const sizeText = (l) => `## Size / risk tier\n**Tier:** ${l.size}`;
 
@@ -193,12 +228,64 @@ export const PROJECT_RULES = [
   ["must-not-change", "Must not change"],
   ["cannot-be-undone", "When a guess can't be undone"],
 ];
-function rulesText(d) {
-  const lines = PROJECT_RULES.flatMap(([id, title]) => {
+/** Those that are settled: Map(id → text). */
+const rulesOf = (d) =>
+  new Map(PROJECT_RULES.flatMap(([id]) => {
     const r = list(d.readiness).find((x) => x?.id === id);
-    return r && r.state !== "open" && some(r.evidence) ? [`- **${title}:** ${cleanLine(r.evidence)}`] : [];
-  });
+    return r && r.state !== "open" && some(r.evidence) ? [[id, cleanLine(r.evidence)]] : [];
+  }));
+const ruleLine = (id, text) => `- **${new Map(PROJECT_RULES).get(id)}:** ${text}`;
+function rulesText(d) {
+  const lines = [...rulesOf(d)].map(([id, text]) => ruleLine(id, text));
   return lines.length ? `## Rules for the whole project\n${lines.join("\n")}` : "";
+}
+
+const RULE_OF = new Map(PROJECT_RULES.map(([id, title]) => [headingName(title), id]));
+const indent = (line) => /^\s*/.exec(line)[0].length;
+/** The rule a line begins, by its name, as { id, text }: `- **Limits:** one price`, `2. Limits: one price`, `### Limits`. Null for any other line. */
+function ruleAt(line) {
+  const m = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:#{1,6}\s*)?(?:(\*\*|__)(.+?)\1\s*:?|([^:]+?)\s*(?::|#*$))\s*(.*)$/.exec(line);
+  const id = m && RULE_OF.get(headingName(m[2] ?? m[3]));
+  return id ? { id, text: m[4] } : null;
+}
+/**
+ * The project's rules where a brief says them itself: { at, rules }, the place
+ * after the last line of that section (-1: it has none) and each rule there as
+ * { id, text, from, to }, wrapped lines and all. A rule whose name stands alone
+ * has all that follows, up to the next one or a heading.
+ */
+function ownRules(text) {
+  const lines = text.split("\n");
+  const { at } = readBrief(text);
+  const rules = [];
+  let last = lines.findIndex((l, i) => at[i] === null && headingName(l).startsWith("rules for the whole project"));
+  let now = null;
+  lines.forEach((line, i) => {
+    if (at[i] !== "rules") return void (now = null);
+    if (line.trim() === "") return;
+    last = i;
+    const rule = ruleAt(line);
+    if (rule) return void rules.push((now = { ...rule, alone: rule.text === "", from: i, to: i + 1 }));
+    if (!now) return;
+    const inside = now.alone ? !/^\s*#/.test(line) : now.to === i ? !NEW_BLOCK.test(line) || indent(line) > indent(lines[now.from]) : indent(line) > indent(lines[now.from]);
+    if (!inside) return void (now = null);
+    Object.assign(now, { text: `${now.text}\n${line}`, to: i + 1 });
+  });
+  return { at: last < 0 ? -1 : last + 1, rules: rules.map(({ alone, ...r }) => ({ ...r, text: cleanLine(r.text.replace(/^\s*[-*+]\s+/gm, "")) })) };
+}
+/** A brief with the project's rules as they are settled now, where it says them itself. What else that section says stays. */
+function withRules(d, text) {
+  const { at, rules } = ownRules(text);
+  const now = rulesOf(d);
+  if (at < 0) return text;
+  const lines = text.split("\n");
+  const said = new Set(rules.map((r) => r.id));
+  lines.splice(at, 0, ...[...now].filter(([id]) => !said.has(id)).map(([id, rule]) => ruleLine(id, rule)));
+  for (const [i, { id, text: was, from, to }] of [...rules.entries()].reverse()) {
+    if (!now.has(id) || was === now.get(id)) continue;
+    lines.splice(from, to - from, ...(rules.findIndex((r) => r.id === id) === i ? [ruleLine(id, now.get(id))] : []));
+  }
+  return lines.join("\n");
 }
 
 /** How every brief begins: an agent that has only this one learns where the rest of the project is written down. */
@@ -211,7 +298,7 @@ const withoutFirst = (d, whole) => {
 
 /** A log's whole brief: what was written for it, and the sections the draft holds. "" while nothing was written. */
 export function fullBrief(d, l, text) {
-  const own = cleanBody(text);
+  const own = withRules(d, withoutFirst(d, text));
   if (!own) return "";
   const has = readBrief(own).found;
   return [readFirst(d), ...(has.has("size") ? [] : [sizeText(l)]), own, ...generated(d, l).flatMap(([id, block]) => (block && !has.has(id) ? [block] : []))].join("\n\n");
@@ -219,12 +306,12 @@ export function fullBrief(d, l, text) {
 
 /** An epic's: what was written for it, else what the plan says of it. */
 const epicSays = (e) => cleanBody(e.overview) || cleanLine(e.summary);
-const epicBrief = (d, e, text) => [readFirst(d), cleanBody(text) || epicSays(e)].filter(Boolean).join("\n\n");
+const epicBrief = (d, e, text) => [readFirst(d), withRules(d, withoutFirst(d, text)) || epicSays(e)].filter(Boolean).join("\n\n");
 
-/** What was written for it, out of the whole brief: fullBrief, back. */
+/** What was written for it, out of the whole brief: fullBrief, back. A section that isn't as the script would write it now stays, and hides none before it. */
 export function ownBrief(d, l, whole) {
   let text = withoutFirst(d, whole);
-  for (const [, block] of generated(d, l).reverse()) if (block && text.endsWith(`\n\n${block}`)) text = text.slice(0, -block.length).trimEnd();
+  for (const [, block] of generated(d, l)) if (block) text = `${text}\n\n`.replace(`\n\n${block}\n\n`, () => "\n\n").trimEnd();
   const size = sizeText(l);
   return text.startsWith(`${size}\n\n`) ? text.slice(size.length).trimStart() : text;
 }
@@ -281,9 +368,12 @@ const mapNode = (n) => ({
   ...(n.risks && { risks: list(n.risks).map((r) => mapPart(pick(r, ["id", "level", "kind", "note"]))) }),
 });
 const MODEL = ["model_class", "model", "effort"];
+const repoLink = (repo) => ({ kind: "url", value: `https://github.com/${repo}` });
 
 /** The plan as Logbook takes it: `files` is { briefs: {key: text} }. Logs in build order, epics by their first log. */
-export function buildPlan(d, files = {}) {
+export const buildPlan = (d, files) => putBack(planOf(d, files), d.project?.as_read);
+
+function planOf(d, files = {}) {
   const briefs = files.briefs ?? {};
   const p = isObject(d.plan) ? d.plan : {};
   const all = list(p.logs);
@@ -317,7 +407,7 @@ export function buildPlan(d, files = {}) {
         blocked_by: [...new Set(list(l.blocked_by).map((b) => all[b]?.key).filter(Boolean))].sort(),
         touches: touchesOf(d, l),
         tasks: list(l.acceptance).map(cleanLine),
-        links: repos.size > 1 && repo ? [{ kind: "url", value: `https://github.com/${repo}` }] : [],
+        links: [...(repos.size > 1 && repo ? [repoLink(repo)] : []), ...list(l.links)],
         ...pick(l, MODEL),
       };
     }),
@@ -328,20 +418,57 @@ export function buildPlan(d, files = {}) {
 /** Whether a draft plan would say anything yet. */
 export const planSays = (p) => ["questions", "assumptions", "risks", "epics", "logs"].some((k) => p[k].length > 0) || p.map.nodes.length > 0;
 
+/** A plan, or a part of it, without what says nothing (Logbook answers a field that was left out as null or empty) and in one order. A node's `parent: null` says it is at the top of the map. */
+function tidy(v) {
+  if (Array.isArray(v)) return v.map(tidy);
+  if (!isObject(v)) return v;
+  const said = Object.keys(v).sort().map((k) => [k, k === "blocked_by" && Array.isArray(v[k]) ? [...v[k]].sort() : tidy(v[k])]);
+  return Object.fromEntries(said.filter(([k, x]) => x !== undefined && (x !== null || k === "parent") && x !== "" && !(typeof x === "object" && x !== null && !Object.keys(x).length)));
+}
+
 /** A plan's fingerprint, the same for one built here and for the same one read back from Logbook. */
-export function planDigest(plan) {
-  const models = (x) => ({ model_class: x.model_class ?? null, model: x.model ?? null, effort: x.effort ?? null });
-  const work = (x) => pick(x, ["key", "title", "summary", "priority", "labels", "problem", "overview", "description"]);
-  return digest([
-    list(plan.questions).map((q) => [q.key, q.text, q.options, q.recommendation, q.reason]),
-    plan.assumptions,
-    list(plan.risks).map((r) => [r.level, r.repo, r.node, r.risk, r.note]),
-    list(plan.jobs).map((j) => [j.name, models(j)]),
-    list(plan.epics).map((e) => Object.entries(work(e)).sort()),
-    list(plan.logs).map((l) => [Object.entries(work(l)).sort(), l.epic, l.size, [...list(l.blocked_by)].sort(), list(l.touches).map((t) => [t.repo, t.node, t.paths, t.change, t.why]), l.tasks, list(l.links).map((x) => [x.kind, x.value]), models(l)]),
-    list(plan.map?.nodes).map(mapNode).map(mapPart),
-    list(plan.map?.edges).map(mapPart),
-  ]);
+export const planDigest = (plan) => digest(tidy(plan));
+
+// A draft can't hold every plan Logbook takes: another agent may write a log
+// with no summary, words in `problem` that its brief lacks, or a field this
+// script has never heard of. What would come out of the draft another way is
+// kept beside it (`project.as_read`), as [path, mark of what the draft gives there,
+// the plan's own], and goes back into its place for as long as the draft still
+// gives that same thing. So a plan read and written back unchanged is the same plan, and
+// one that was changed here is as it was changed.
+
+const markOf = (name, v) => digest(tidy({ [name]: v })).slice(0, 16);
+const keysOf = (v) => (Array.isArray(v) && v.length && v.every((x) => some(x?.key)) ? v.map((x) => x.key) : null);
+
+/** Where `built`, made from the draft of a plan, differs from that plan. A brief is no difference: the script adds what every brief has. */
+function unlike(built, is, path = []) {
+  const name = path.at(-1) ?? "";
+  if (markOf(name, built) === markOf(name, is) || (name === "description" && ["epics", "logs"].includes(path[0]))) return [];
+  const kept = (v, was = built, to = path) => [[to, markOf(to.at(-1), was), ...(v === undefined ? [] : [v])]];
+  if (isObject(built) && isObject(is)) return [...new Set([...Object.keys(built), ...Object.keys(is)])].flatMap((k) => unlike(built[k], is[k], [...path, k]));
+  const [ours, theirs] = [keysOf(built), keysOf(is)];
+  if (ours && theirs) return [...(same(ours, theirs) ? [] : kept(theirs, ours, [...path, "order"])), ...theirs.flatMap((k) => unlike(built.find((x) => x.key === k), is.find((x) => x.key === k), [...path, k]))];
+  if (Array.isArray(built) && Array.isArray(is) && built.length === is.length && is.every(isObject)) return is.flatMap((x, i) => (markOf("", built[i]) === markOf("", x) ? [] : [[[...path, i], markOf("", built[i]), x]]));
+  return kept(is);
+}
+
+/** A plan built from the draft, with what `unlike` kept back in its place. */
+function putBack(plan, kept) {
+  for (const [path, was, ...value] of list(kept)) {
+    const name = path.at(-1);
+    const into = path.slice(0, -1).reduce((v, k) => (Array.isArray(v) ? v.find((x) => x?.key === k) : isObject(v) && Object.hasOwn(v, k) ? v[k] : undefined), plan);
+    if (Array.isArray(into) && Number.isInteger(name)) {
+      const is = (x) => markOf("", x) === was;
+      const i = is(into[name]) ? name : into.findIndex(is);
+      if (i >= 0) into[i] = value[0];
+    } else if (Array.isArray(into)) {
+      if (markOf("order", keysOf(into)) === was) into.sort((a, b) => value[0].indexOf(a.key) - value[0].indexOf(b.key));
+    } else if (isObject(into) && markOf(name, into[name]) === was) {
+      if (value.length) into[name] = value[0];
+      else delete into[name];
+    }
+  }
+  return plan;
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +511,6 @@ export function projectView(answer) {
   });
 }
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** Whether `value` is what the project was last known to have there. */
 export const isFact = (field, value, known) => same(PROJECT_FACTS[field].keep(value), known);
 
@@ -559,6 +685,9 @@ export function checkPlan(d, files, { forward = false, labels = null, done = "",
   }
   if (bare.length) unwritten.push(`${bare.length === 1 ? `Log ${nameOf(bare[0])} has` : `${bare.length} logs have`} no brief yet. Write, beside the draft: ${bare.map((l) => `briefs/${l.key}.md`).join(", ")}`);
   for (const a of list(d.assumptions)) if (Array.isArray(a.logs) && !a.logs.length) errors.push(`The assumption "${cleanLine(a.text).slice(0, 60)}…" is in no log: name the logs it affects, or leave "logs" out for all of them`);
+  const now = rulesOf(d);
+  const older = plan.logs.filter((l) => ownRules(cleanBody(files?.briefs?.[l.key])).rules.some((r) => now.has(r.id) && r.text !== now.get(r.id)));
+  if (older.length) warnings.push(`Under "Rules for the whole project" the ${older.length === 1 ? "brief" : "briefs"} of ${older.map(nameOf).join(", ")} said something else than what is decided, and ${older.length === 1 ? "goes" : "go"} out with what is decided. A rule for one log alone goes under another heading of its brief`);
   for (const q of plan.questions) warnings.push(`Still open: ${cleanLine(q.text)} Without an answer: ${cleanLine(q.recommendation)}`);
   return { errors, unwritten, warnings, plan, bytes };
 }
@@ -641,7 +770,7 @@ export function merge(draft, patch) {
 /** What a session holds that would be lost with this Mac: one fingerprint for all of it. */
 export function contentDigest(d, files) {
   const { project, updated_at, ...rest } = d;
-  return digest([rest, project?.heard ?? 0, project?.facts ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
+  return digest([rest, project?.heard ?? 0, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
 }
 
 /** Whether Logbook has all of it. The plan there moves the status between these three; that is nothing of this Mac's. */
@@ -654,7 +783,7 @@ export const isSaved = (d, files) => [d.status, "drafting", "ready", "filed"].so
  * fingerprint of who saved it, never their address.
  */
 export function sessionText(d, files, { by, facts = {}, stored = null }) {
-  const { specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
+  const { server, specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
   const plan = buildPlan(d, files);
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));
@@ -704,24 +833,70 @@ export function briefsOf(d, plan) {
   ]);
 }
 
-/** The parts of a draft a plan read from Logbook can fill: used when another agent wrote it and no session was saved. */
-export function draftFromPlan(plan) {
-  const at = new Map(list(plan.logs).map((l, i) => [l.key, i]));
+/** Each project rule as the logs' briefs have it: what they all say, or open again when they say different things. One no brief has is left as the draft has it. */
+function rulesRead(readiness, logs) {
+  const said = new Map();
+  for (const r of logs.flatMap((l) => ownRules(cleanBody(l.description)).rules)) said.set(r.id, new Set([...(said.get(r.id) ?? []), r.text]));
+  const items = PROJECT_RULES.filter(([id]) => said.has(id) && !list(readiness).some((r) => r.id === id)).map(([id, title]) => ({ id, title, state: "open", evidence: "" }));
+  return [...list(readiness), ...items].map((r) => {
+    const [text, other] = said.get(r.id) ?? [];
+    if (!text || (r.state !== "open" && cleanLine(r.evidence) === text && !other)) return r;
+    return other ? { ...r, state: "open", evidence: "" } : { ...r, state: "person", evidence: text };
+  });
+}
+
+/** The logs an assumption is for, as `assumptions[].logs` has it, by the briefs that list it; nothing when all do. One no brief lists is for those that don't say: not written yet, or in words of their own. */
+function assumedIn(logs) {
+  const lists = logs.map((l) => [l.key, (readBrief(l.description).found.get("assumptions") ?? "").split("\n").filter(Boolean)]);
+  const told = lists.filter(([, all]) => all.length && all.every((x) => x.startsWith("- ") || x === NONE_ASSUMED));
+  const silent = logs.map((l) => l.key).filter((key) => !told.some(([k]) => k === key));
+  return (assumption) => {
+    const those = told.filter(([, all]) => all.includes(`- ${cleanLine(assumption)}`)).map(([key]) => key);
+    if (those.length === told.length || (!those.length && !silent.length)) return {};
+    return { logs: those.length ? those : silent };
+  };
+}
+
+/** A draft with a plan read from Logbook in it: used when another agent wrote it. All of the plan is kept, in the draft's own places or as it was read. */
+export function draftFromPlan(d, plan) {
+  const [logs, epics, nodes, edges] = [list(plan.logs), list(plan.epics), list(plan.map?.nodes), list(plan.map?.edges)];
+  const at = new Map(logs.map((l, i) => [l.key, i]));
   const touches = new Map();
-  for (const t of list(plan.logs).flatMap((l) => l.touches)) touches.set(JSON.stringify([t.repo, t.node, t.paths]), { repo: t.repo, node: t.node, ...(t.node ? {} : { paths: t.paths }), change: t.change ?? "changed", why: t.why });
-  return {
+  for (const t of logs.flatMap((l) => list(l.touches))) touches.set(JSON.stringify([t.repo, t.node, t.paths]), { repo: t.repo ?? null, node: t.node ?? null, ...(t.node ? {} : { paths: t.paths }), change: t.change ?? "changed", why: t.why ?? "" });
+  const inThese = assumedIn(logs);
+  const repoOf = (l) => {
+    const link = list(l.links).map((x) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(x.kind === "url" ? x.value : "")?.[1]).find(Boolean);
+    const [only, other] = new Set(list(l.touches).map((t) => t.repo ?? null));
+    return link ?? (other === undefined && only && only !== cleanRepo(d.repo) ? only : undefined);
+  };
+  const next = {
+    ...d,
     touches: [...touches.values()],
+    proposed: {
+      nodes: nodes.map((n) => ({ ...n, kind: n.kind || "module", band: n.band || "unplaced", parent: n.parent ?? null, summary: [...(n.summary || n.title)].slice(0, SUMMARY_MAX).join("") })),
+      edges: edges.map((e) => ({ ...e, how: HOWS.includes(e.how) ? e.how : "calls" })),
+    },
     questions: list(plan.questions).map((q) => ({ key: q.key, round: 1, readiness: null, text: q.text, options: q.options, recommended: q.recommendation || "None given", reason: q.reason || "None given", answer: null })),
-    assumptions: list(plan.assumptions).map((text) => ({ readiness: null, text })),
+    readiness: rulesRead(d.readiness, logs),
+    assumptions: list(plan.assumptions).map((text) => ({ readiness: null, text, ...inThese(text) })),
     risks: list(plan.risks).map((r) => ({ ...pick(r, ["repo", "node", "risk"]), level: r.level ?? "watch", note: r.note })),
     plan: {
       epic: null,
-      epics: list(plan.epics).map((e) => ({ ...pick(e, ["key", "title", "priority", "labels", "overview"]), summary: e.summary || e.title })),
-      logs: list(plan.logs).map((l) => ({
-        key: l.key, epic: l.epic, title: l.title, summary: l.summary || l.title.slice(0, LIMITS.summary), size: l.size, labels: l.labels, priority: l.priority,
-        touches: l.touches.map((t) => ({ repo: t.repo, node: t.node, ...(t.node ? {} : { paths: t.paths }) })),
-        blocked_by: l.blocked_by.map((k) => at.get(k)), acceptance: l.tasks, overview: l.overview, ux: "none", ...pick(l, MODEL),
-      })),
+      epics: epics.map((e) => ({ ...pick(e, ["key", "title", "priority", "labels", "overview"]), summary: e.summary || e.title })),
+      logs: logs.map((l) => {
+        const repo = repoOf(l);
+        const links = list(l.links).filter((x) => !repo || !same(tidy(x), repoLink(repo)));
+        return {
+          key: l.key, epic: l.epic ?? null, title: l.title, summary: l.summary || l.title.slice(0, LIMITS.summary), size: l.size, labels: list(l.labels), priority: l.priority,
+          ...(repo && { repo }), ...(links.length && { links }),
+          touches: list(l.touches).map((t) => ({ repo: t.repo ?? null, node: t.node ?? null, ...(t.node && !t.paths?.length ? {} : { paths: t.paths }), ...pick(t, ["change", "why"]) })),
+          blocked_by: list(l.blocked_by).map((k) => at.get(k)), acceptance: list(l.tasks), overview: l.overview ?? "", ux: "none", ...pick(l, MODEL),
+        };
+      }),
+      ...(plan.jobs?.length && { jobs: plan.jobs.map((j) => pick(j, ["name", ...MODEL])) }),
     },
   };
+  const { as_read, ...project } = d.project;
+  const kept = unlike(planOf({ ...next, project }, { briefs: briefsOf({ ...next, project }, plan) }), plan);
+  return { ...next, project: { ...project, ...(kept.length && { as_read: kept }) } };
 }

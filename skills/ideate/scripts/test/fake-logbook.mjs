@@ -10,8 +10,8 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
 /**
  * `t` closes it. Options: `off` (projects are not switched on), `noTools` (a
  * Logbook from before projects). On the answer: `calls` (every tool called),
- * `lose(name, times)` (do it, and drop the answer), `cut(name)` (drop the
- * request unread), `before(name, fn)` and `after(name, fn)` (something else
+ * `lose(name, times)` (do it, and drop the answer), `cut(name, on)` (drop
+ * its requests unread, until it is mended with false), `before(name, fn)` and `after(name, fn)` (something else
  * happens first, or right after it, once),
  * `answer(name, status, type, body)` (it can't, once: this comes back instead),
  * `messages` (put in front of the next answer), `page` (how many answers one read
@@ -34,7 +34,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   const answers = new Map();
   const self = { calls: [], messages: null, page: Infinity, tools: null, project, specs, versions, said, filed, busy: 0 };
   self.lose = (name, times = 1) => lost.set(name, times);
-  self.cut = (name) => cuts.add(name);
+  self.cut = (name, on = true) => (on ? cuts.add(name) : cuts.delete(name));
   self.before = (name, fn) => firsts.set(name, fn);
   self.after = (name, fn) => nexts.set(name, fn);
   self.answer = (name, ...reply) => answers.set(name, reply);

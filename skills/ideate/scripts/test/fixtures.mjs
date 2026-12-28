@@ -336,3 +336,96 @@ export const projectFiles = () => ({
   briefs: { table: brief(), hold: brief(), pay: brief("People promise to pay and don't."), page: `${brief("People phone to ask which plots are free.")}\n\n## What people see\nA list of free plots. None: "Every plot is rented."` },
   spec: "## Project spec: Rent a plot online\nAnyone rents a free plot.",
 });
+
+// ---------------------------------------------------------------------------
+// Plans by chance, the same ones every time
+
+/** What a plan may hold, as write_project_plan's own description lists it. */
+const WORK = ["key", "title", "summary", "priority", "labels", "problem", "overview", "description"];
+const MODEL = ["model_class", "model", "effort"];
+export const PLAN_SHAPE = {
+  plan: ["epics", "logs", "jobs", "map", "risks", "assumptions", "questions"],
+  epic: WORK,
+  log: [...WORK, "epic", "size", "blocked_by", "touches", "tasks", "links", ...MODEL],
+  job: ["name", ...MODEL],
+  touch: ["repo", "node", "paths", "change", "why"],
+  link: ["kind", "value"],
+  risk: ["level", "note", "repo", "node", "risk"],
+  question: ["key", "text", "options", "recommendation", "reason"],
+  node: ["id", "title", "kind", "band", "parent", "feature", "order", "summary", "description", "paths", "uses", "risks", "contract", "shared", "repo"],
+  edge: ["from", "to", "how", "at", "contract", "note"],
+};
+
+/** Chance with a seed: `n(max)`, `one(list)`, `often(p)`, `some(max, make)`. */
+export function chance(seed) {
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const r = { n: (max) => Math.floor(next() * max), often: (p) => next() < p, one: (list) => list[Math.floor(next() * list.length)] };
+  r.some = (max, make) => Array.from({ length: r.n(max + 1) }, (_, i) => make(i));
+  return r;
+}
+
+const LINES = ["Rent a plot", "Leie en jordlapp på nett", "植物を借りる", "**Done when** it rains", "A `<!-- mark` in code", "Limits: two a year", "50 % off, \"today\"", "- not a list", "## not a heading", "x"];
+const PROSE = [...LINES, "Two people\nrent it.\n\nThen a third.", "## Problem\nThey phone.\n\n## Assumptions\n- The chair answers.", "Before `code that\ngoes on <!-- over` lines.\n\n## Rules for the whole project\n- **Limits:** one a year\n  and family\n- Mine alone.\n\nAfter.", "It lets.\n\n**Done when**\n- somebody says so\n\nAnd more."];
+
+/**
+ * One plan as Logbook could hold it, written by any agent: every field of
+ * PLAN_SHAPE is there in some, left out or empty in others, and nothing is as
+ * this skill would have written it.
+ */
+export function anyPlan(r) {
+  const line = () => `${r.one(LINES)}${r.often(0.3) ? ` ${r.n(99)}` : ""}`;
+  const maybe = (make, none = null) => (r.often(0.7) ? make() : none);
+  const model = () => ({ model_class: maybe(() => r.one(["light", "standard", "strongest"])), model: maybe(() => "opus"), effort: maybe(() => r.one(["low", "max"])) });
+  const repo = () => maybe(() => r.one(["acme/plots", "acme/plots-mac", "acme/.site"]));
+  const work = (key) => ({ key, title: line(), summary: maybe(line, ""), priority: r.one(["low", "medium", "high", "urgent"]), labels: [...new Set(r.some(2, () => r.one(["backend", "front-end", "植物"])))], problem: maybe(() => r.one(PROSE), ""), overview: maybe(() => r.one(PROSE), ""), description: maybe(() => r.one(PROSE), "") });
+  const epics = r.some(3, (i) => work(`E.${i}`));
+  const keys = r.some(6, (i) => `${r.one(["log", "constructor", "order", "9_"])}-${i}`);
+  const logs = keys.map((key, i) => ({
+    ...work(key), epic: epics.length ? maybe(() => r.one(epics).key) : null, size: r.one(["S", "M", "L", "XL"]), blocked_by: keys.filter((_, b) => b > i && r.often(0.3)).reverse(),
+    touches: r.some(3, () => ({ repo: repo(), ...r.one([{ node: "Plot Page", paths: [] }, { node: "plots", paths: ["lib/plots.ts"] }, { node: null, paths: ["app/", "lib/a b.ts"] }]), change: maybe(() => r.one(["changed", "new", "read"])), why: maybe(line, "") })),
+    tasks: r.some(3, line), links: r.some(3, () => ({ kind: r.one(["url", "pr", "branch", "file"]), value: r.one(["https://github.com/acme/plots-mac", "https://github.com/acme/plots/pull/3", "docs/plots.md"]) })), ...model(),
+  }));
+  const edge = () => ({ to: "plots", ...(r.often(0.6) && { how: r.one(["calls", "phones"]) }), ...(r.often(0.3) && { at: "Row 3", contract: r.often(0.5), note: line() }) });
+  const node = () => ({
+    id: r.one(["plots", "Plot Page"]), title: line(), ...(r.often(0.5) && { kind: r.one(["table", "shed"]), band: "data", summary: r.one([line(), "long ".repeat(40).trim()]) }), ...(r.often(0.6) && { parent: r.one([null, "Plot Page"]) }),
+    ...(r.often(0.5) && { feature: "Rent a plot", order: r.n(50), description: r.one(PROSE), paths: ["app/"], contract: true, shared: false, repo: repo() ?? "acme/plots" }), ...(r.often(0.4) && { uses: r.some(2, edge), risks: [{ id: "Late", level: "watch", kind: "people", note: line() }] }),
+  });
+  return {
+    questions: r.some(3, (i) => ({ key: `Q${i}`, text: r.one(PROSE), options: r.some(2, line), recommendation: maybe(() => r.one(PROSE), ""), reason: maybe(line, "") })),
+    assumptions: r.some(3, () => r.one(PROSE)),
+    risks: r.some(3, () => ({ level: maybe(() => r.one(["info", "watch", "high"])), repo: repo(), node: maybe(() => "Plot Page"), risk: maybe(() => "Late rain"), note: r.one(PROSE) })),
+    jobs: r.some(2, (i) => ({ name: `Final review ${i}`, ...model() })),
+    epics, logs,
+    map: { nodes: r.some(3, node), edges: r.some(3, () => ({ from: "Plot Page", ...edge() })) },
+  };
+}
+
+/** One project session's draft and files with every part this skill can put in a plan, some of them left out. */
+export function anySession(r) {
+  const d = projectDraft();
+  const { briefs, spec } = projectFiles();
+  const model = () => (r.often(0.3) ? { model_class: "light", model: "haiku", effort: "low" } : {});
+  for (const l of d.plan.logs) {
+    Object.assign(l, model(), { size: r.one(["S", "M", "L"]), acceptance: [...new Set(["Someone can see it", ...r.some(3, () => r.one(LINES))])], priority: r.one(["low", "high"]) });
+    if (r.often(0.3)) l.repo = "acme/plots-mac";
+    if (r.often(0.3)) l.links = [{ kind: "file", value: "docs/plots.md" }];
+    if (r.often(0.3)) l.touches = [{ repo: "acme/plots", node: "plots", change: "read", why: r.one(LINES) }, ...l.touches];
+    if (r.often(0.2)) delete briefs[l.key];
+    else if (r.often(0.3)) briefs[l.key] += "\n\n## Assumptions\nMy own words.";
+  }
+  if (r.often(0.5)) briefs.site = "The site only shows; booking decides.";
+  d.assumptions = r.some(4, (i) => ({ readiness: null, text: `${r.one(PROSE)} (${i})`, ...(r.often(0.5) && { logs: d.plan.logs.filter(() => r.often(0.5)).map((l) => l.key) }) })).filter((a) => a.logs?.length !== 0);
+  d.risks = r.some(3, () => ({ level: r.one(["info", "watch", "high"]), note: r.one(PROSE), ...(r.often(0.5) && { repo: "acme/plots", node: "plots", risk: "late-rain" }) }));
+  if (r.often(0.6)) d.plan.jobs = [{ name: "Final review", ...model() }, { name: "Words", ...model() }];
+  d.proposed = {
+    nodes: r.some(2, (i) => ({ id: `node-${i}`, title: "Plots", kind: "table", band: "data", parent: r.one([null, "database"]), summary: "One row per plot.", ...(r.often(0.5) && { feature: "booking", order: 10 * i, description: r.one(PROSE), paths: ["db/001.sql"], uses: [{ to: "mail", how: "calls", at: "send", contract: true, note: "n" }], risks: [{ id: "late", level: "watch", kind: "data", note: "n" }], contract: true, shared: true, repo: "acme/plots" }) })),
+    edges: r.some(2, () => ({ from: "plots", to: "node-0", how: "reads", ...(r.often(0.5) && { at: "find", contract: false, note: "n" }) })),
+  };
+  return [d, { briefs, spec }];
+}

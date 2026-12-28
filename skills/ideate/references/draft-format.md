@@ -397,11 +397,13 @@ place, its one log's ref is the source's ref.
 `draft.mjs`, and keeps a copy on the project after every save. What is different:
 
 - `project` (required, only here): `{ "ref": "PRJ-4", "board": "plots", … }`. The script writes
-  it: `specs` (the version of each spec this Mac last saw), `version`, `written_at` and `state`
+  it: `server` (the Logbook it was started on, and the only one it is sent to; a draft an earlier
+  plugin saved has none until `open` found it out), `specs` (the version of each spec this Mac last saw), `version`, `written_at` and `state`
   (of the plan on Logbook), `heard` (the number of the last answer that was weighed), `facts`
   (the project's own words, date and status as they were then), `shown` (what of Logbook this
   Mac's session was last told), `sent` and `saved`
-  (fingerprints of what was sent and last saved whole).
+  (fingerprints of what was sent and last saved whole), `as_read` (what a plan another agent
+  wrote says that a draft has no place for; it goes back as it was).
 - `questions[].key`: required, kebab-case, never changed. An unanswered question is on the plan
   under it, where the team can answer.
 - `assumptions[].logs` (optional): keys of the logs it is written into. Absent: into all.
@@ -409,7 +411,8 @@ place, its one log's ref is the source's ref.
   "overview", "labels", "priority" }`, the last two optional.
 - `plan.logs[]` also has `epic` (an epic's key, required) and `overview` (required to put the
   plan forward); optional `priority` (`low`, `medium`, `high`, `urgent`), and `model_class`,
-  `model` and `effort`, which this session never sets and passes on unchanged. `blocked_by` may
+  `model` and `effort`, which this session never sets and passes on unchanged, like `links` and
+  `plan.jobs` (work that is no log). A touch here may have a `change` and `why` of its own. `blocked_by` may
   cross epics. `ux` is `none` or `at-build`. No `source` on the plan.
 - `status: "ready"` means the plan is **put forward and waiting for people**, not that filing
   has begun; a change, or a send-back, returns it to `drafting`. `filed`: a person accepted it,
@@ -451,7 +454,8 @@ settled in step 2). Show it as a new,
   (questions); `drafting` → step 5 (the plan is shown, waiting for approval); `ready` →
   approved, step 6 (filing) in progress (a project's plan: put forward, waiting for people);
   `filed` → done, `filed` holds the refs. Status only
-  moves forward, except that a change at step 5 may send it back to `asking`. It may pass
+  moves forward, except that a change at step 5 may send it back to `asking`, and that a
+  project's goes from `ready` back to `drafting` when the plan is changed or sent back. It may pass
   over a status when a step asked nothing (an audit whose every default was taken has no
   `asking` or `drafting` save), but `ready` is always saved, with the plan, before the
   first log is filed.

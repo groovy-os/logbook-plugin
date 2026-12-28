@@ -45,7 +45,7 @@ export const MODES_AUDIT = ["security"];
 export const MODE_PROJECT = "project";
 // The `project` record's keys, written by project-plan.mjs: which project, and
 // what this session last read and sent there.
-export const PROJECT_KEYS = ["ref", "board", "specs", "version", "written_at", "state", "heard", "facts", "shown", "sent", "saved"];
+export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "facts", "shown", "sent", "saved", "as_read"];
 export const PLAN_STATES = ["draft", "ready", "accepted", "sent_back", "superseded"];
 // A key of a project's plan, as Logbook takes it.
 export const PLAN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -226,6 +226,8 @@ export function checkDraft(text, { folder } = {}) {
   const opening = status === "understanding";
   const auditLed = MODES_AUDIT.includes(d.mode);
   const ofProject = d.mode === MODE_PROJECT;
+  // A project's plan names parts of a map as Logbook takes them: another agent may have written it.
+  const mapId = (x, key) => (ofProject ? v.nonEmpty(x, key) : v.id(x, key));
   // mode: null only while the session opens (status understanding), before the
   // person has said what kind of session it is.
   if (v.has(d, "mode")) {
@@ -322,7 +324,7 @@ export function checkDraft(text, { folder } = {}) {
       if (!v.object(t, k)) return;
       if (v.has(t, "repo", k) && t.repo !== null && !isRepo(t.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
       let node = null;
-      if (v.has(t, "node", k) && t.node !== null && v.id(t.node, `${k}.node`)) node = t.node;
+      if (v.has(t, "node", k) && t.node !== null && mapId(t.node, `${k}.node`)) node = t.node;
       if (t.node === null) {
         if (!("paths" in t)) err("missing-key", `${k}.paths`, `missing "${k}.paths": a touch with no node names the paths it changes`);
         else if (v.array(t.paths, `${k}.paths`)) {
@@ -362,13 +364,13 @@ export function checkDraft(text, { folder } = {}) {
       p.nodes.forEach((n, i) => {
         const k = `proposed.nodes[${i}]`;
         if (!v.object(n, k)) return;
-        const idOk = v.has(n, "id", k) && v.id(n.id, `${k}.id`);
+        const idOk = v.has(n, "id", k) && mapId(n.id, `${k}.id`);
         if (v.has(n, "title", k)) v.nonEmpty(n.title, `${k}.title`);
         if (v.has(n, "kind", k) && v.nonEmpty(n.kind, `${k}.kind`) && !KINDS.includes(n.kind)) warn("unknown-kind", `${k}.kind`, `kind "${n.kind}" is not a map kind; viewers draw it as a module`);
         if (v.has(n, "band", k)) v.nonEmpty(n.band, `${k}.band`);
-        if (v.has(n, "parent", k) && n.parent !== null) v.id(n.parent, `${k}.parent`);
+        if (v.has(n, "parent", k) && n.parent !== null) mapId(n.parent, `${k}.parent`);
         if (v.has(n, "summary", k) && v.nonEmpty(n.summary, `${k}.summary`) && [...n.summary].length > SUMMARY_MAX) v.bad(`${k}.summary`, `at most ${SUMMARY_MAX} characters`);
-        if ("feature" in n) v.id(n.feature, `${k}.feature`);
+        if ("feature" in n) mapId(n.feature, `${k}.feature`);
         if (idOk && ![...touched].some((t) => t.endsWith(`\n${n.id}\nnew`))) warn("untracked-touch", k, `proposed node "${n.id}" is not in touches with change "new"`);
       });
     }
@@ -376,10 +378,10 @@ export function checkDraft(text, { folder } = {}) {
       p.edges.forEach((e, i) => {
         const k = `proposed.edges[${i}]`;
         if (!v.object(e, k)) return;
-        if (v.has(e, "from", k)) v.id(e.from, `${k}.from`);
-        if (v.has(e, "to", k)) v.id(e.to, `${k}.to`);
+        if (v.has(e, "from", k)) mapId(e.from, `${k}.from`);
+        if (v.has(e, "to", k)) mapId(e.to, `${k}.to`);
         if (v.has(e, "how", k)) v.oneOf(e.how, HOWS, `${k}.how`);
-        if ("at" in e) v.id(e.at, `${k}.at`);
+        if ("at" in e) mapId(e.at, `${k}.at`);
         if ("contract" in e) v.boolean(e.contract, `${k}.contract`);
         if ("note" in e) v.string(e.note, `${k}.note`);
       });
@@ -469,8 +471,8 @@ export function checkDraft(text, { folder } = {}) {
       const k = `risks[${i}]`;
       if (!v.object(r, k)) return;
       if ("repo" in r && r.repo !== null && !isRepo(r.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
-      if ("node" in r && r.node !== null) v.id(r.node, `${k}.node`);
-      if ("risk" in r && r.risk !== null) v.id(r.risk, `${k}.risk`);
+      if ("node" in r && r.node !== null) mapId(r.node, `${k}.node`);
+      if ("risk" in r && r.risk !== null) mapId(r.risk, `${k}.risk`);
       if (v.has(r, "level", k)) v.oneOf(r.level, LEVELS, `${k}.level`);
       if (v.has(r, "note", k)) v.nonEmpty(r.note, `${k}.note`);
     });
@@ -554,7 +556,7 @@ export function checkDraft(text, { folder } = {}) {
                     }
                   });
                 }
-              } else if (v.id(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
+              } else if (mapId(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
                 warn("untracked-touch", tk, `"${t.node}" is not in the draft's touches`);
               }
             });
@@ -749,6 +751,8 @@ function checkProject(p, v) {
   for (const k of Object.keys(p)) if (!PROJECT_KEYS.includes(k)) v.bad(`project.${k}`, `project holds only ${PROJECT_KEYS.join(", ")}`);
   if (v.has(p, "ref", "project") && !(isString(p.ref) && PROJECT_REF_RE.test(p.ref))) v.bad("project.ref", "a project's ref, such as PRJ-4");
   if (v.has(p, "board", "project") && !(isString(p.board) && BOARD_RE.test(p.board))) v.bad("project.board", "the board's slug");
+  if (p.server != null && !isOrigin(p.server)) v.bad("project.server", "the Logbook's address, such as https://www.logbk.dev");
+  if (p.as_read != null && v.array(p.as_read, "project.as_read") && !p.as_read.every((x) => Array.isArray(x) && Array.isArray(x[0]) && x[0].length > 0 && isString(x[1]))) v.bad("project.as_read", "what the script kept of a plan it read");
   if (p.version != null) v.positiveInt(p.version, "project.version");
   if (p.state != null) v.oneOf(p.state, PLAN_STATES, "project.state");
   if (p.written_at != null && !isTime(p.written_at)) v.bad("project.written_at", "the time Logbook gave");

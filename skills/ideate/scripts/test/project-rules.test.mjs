@@ -9,7 +9,7 @@ import {
   LIMITS, PROJECT_FACTS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
   planDigest, planTable, projectRef, projectSlug, projectView, readBrief, readSession, sessionText,
 } from "../project-rules.mjs";
-import { PROJECT_PAGE, auditReadyDraft, brief, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
+import { PLAN_SHAPE, PROJECT_PAGE, anyPlan, anySession, auditReadyDraft, brief, chance, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
 
 const check = (d) => checkDraft(JSON.stringify(d));
 const errorsOf = (d) => check(d).errors.map((e) => `${e.key}: ${e.message}`);
@@ -86,11 +86,14 @@ describe("names", () => {
   });
   test("a project has one folder per board, at most 60 characters", () => {
     assert.equal(projectSlug("plots", "PRJ-4"), "plots-prj-4");
-    for (const board of ["x".repeat(64), `${"x".repeat(53)}-y-z`, "a--b"]) {
-      const slug = projectSlug(board, "PRJ-12");
+    const boards = ["x".repeat(64), "x".repeat(63), `${"x".repeat(53)}-y-z`, `${"x".repeat(53)}-y`, "a--b", "a-b", "a---b", "a-b-", "a"];
+    const slugs = [...boards.map((b) => projectSlug(b, "PRJ-12")), projectSlug("a-b", "PRJ-12", "https://logbook.acme.test"), projectSlug("a-b", "PRJ-12", "https://other.acme.test")];
+    for (const slug of slugs) {
       assert.match(slug, /^[a-z0-9]+(-[a-z0-9]+)*$/);
       assert.ok(slug.length <= 60);
     }
+    assert.equal(new Set(slugs).size, slugs.length, "two boards, or two servers, share a folder");
+    assert.equal(projectSlug("a-b", "PRJ-12"), "a-b-prj-12");
   });
 });
 
@@ -359,11 +362,140 @@ describe("the session on the project", () => {
     assert.notEqual(contentDigest({ ...d, project: { ...d.project, heard: 1 } }, files), was);
     assert.notEqual(contentDigest({ ...d, project: { ...d.project, facts: { goal: "x" } } }, files), was);
   });
-  test("a plan another agent wrote becomes a draft with the same keys, epics and blockers", () => {
-    const stored = buildPlan(projectDraft(), projectFiles());
-    const d = { ...projectDraft(), ...draftFromPlan(stored) };
-    assert.deepEqual(errorsOf(d), []);
-    assert.equal(planDigest(buildPlan(d, { briefs: briefsOf(d, stored) })), planDigest(stored));
+});
+
+describe("a plan read back into a draft", () => {
+  /** The draft of a session that just began on another Mac: it knows the project and nothing else. */
+  const fresh = (over = {}) => ({ ...openingDraft("plots-prj-4"), mode: "project", repo: "acme/plots", title: "Rent a plot online", status: "drafting", project: { ref: "PRJ-4", board: "plots", specs: {}, heard: 0 }, readiness: checklist(PROJECT_PAGE), ...over });
+  /** As Logbook stores and answers it: what was left out is null or empty. */
+  const stored = (plan) => ({ ...structuredClone(plan), jobs: plan.jobs.map((j) => ({ model: null, model_class: null, effort: null, ...j })), logs: plan.logs.map((l) => ({ model: null, model_class: null, effort: null, ...structuredClone(l) })) });
+  /** What a plan says: a field that is null or empty says the same as one that isn't there, but a node's parent. */
+  const says = (v) => JSON.stringify(v, (k, x) => (k === "blocked_by" ? [...x].sort() : x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().filter((y) => x[y] !== "" && (x[y] !== null || y === "parent") && !(Array.isArray(x[y]) && !x[y].length)).map((y) => [y, x[y]])) : x), 1);
+  const back = (d, plan) => buildPlan(d, { briefs: briefsOf(d, plan) });
+  const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
+  /** The fields each part of these plans has between them. */
+  const fields = (plans) => {
+    const all = (list) => [...new Set(list.flatMap((x) => Object.keys(x)))].sort();
+    const logs = plans.flatMap((p) => p.logs);
+    const nodes = plans.flatMap((p) => p.map.nodes);
+    return { plan: all(plans), epic: all(plans.flatMap((p) => p.epics)), log: all(logs), job: all(plans.flatMap((p) => p.jobs)), touch: all(logs.flatMap((l) => l.touches)), link: all(logs.flatMap((l) => l.links)), risk: all(plans.flatMap((p) => p.risks)), question: all(plans.flatMap((p) => p.questions)), node: all(nodes), edge: all(plans.flatMap((p) => p.map.edges)) };
+  };
+  const shape = Object.fromEntries(Object.entries(PLAN_SHAPE).map(([k, v]) => [k, [...v].sort()]));
+
+  test("what this skill wrote comes back whole, briefs too, in the draft's own places", () => {
+    const plans = seeds.map((seed) => {
+      const [d, files] = anySession(chance(seed));
+      assert.deepEqual(errorsOf(d), [], `seed ${seed}`);
+      const plan = stored(buildPlan(d, files));
+      const next = draftFromPlan(fresh(), plan);
+      assert.deepEqual(errorsOf(next), [], `seed ${seed}`);
+      assert.equal(says(back(next, plan)), says(plan), `seed ${seed}`);
+      assert.equal(next.project.as_read, undefined, `seed ${seed}: the draft has no place for ${JSON.stringify(next.project.as_read)}`);
+      assert.deepEqual(briefsOf(next, plan), files.briefs, `seed ${seed}`);
+      return plan;
+    });
+    // Every field the script can write was in one of them: a new one goes into anySession and PLAN_SHAPE, and is then read back or fails here.
+    assert.deepEqual(fields(plans), shape);
+  });
+  test("any plan Logbook takes comes back as it was, whoever wrote it; only a brief gains what every brief has", () => {
+    const plans = seeds.map((seed) => {
+      const plan = anyPlan(chance(seed));
+      const d = draftFromPlan(fresh(), plan);
+      assert.deepEqual(errorsOf(d), [], `seed ${seed}`);
+      const again = back(d, plan);
+      for (const part of ["epics", "logs"]) {
+        again[part].forEach((x, i) => {
+          const said = plan[part][i].description;
+          assert.ok(cleanLine(x.description).includes(cleanLine(said)), `seed ${seed}: ${x.key} lost some of its brief\n${said}\n---\n${x.description}`);
+          x.description = said;
+        });
+      }
+      assert.equal(says(again), says(plan), `seed ${seed}`);
+      // and what was written then is read back the same, brief and all
+      const second = back(d, plan);
+      assert.equal(says(back(draftFromPlan(fresh(), second), second)), says(second), `seed ${seed}`);
+      return plan;
+    });
+    assert.deepEqual(fields(plans), shape);
+  });
+  test("a field this script has never heard of goes back too", () => {
+    const plan = { ...stored(buildPlan(projectDraft(), projectFiles())), phases: ["spring"] };
+    plan.logs[2].reviewer = "Bo";
+    plan.risks = [{ level: "high", note: "Rain", owner: "Ana" }];
+    assert.equal(says(back(draftFromPlan(fresh(), plan), plan)), says(plan));
+  });
+  test("what is changed here is as it was changed, and all the rest stays as it was read", () => {
+    const plan = stored(buildPlan(projectDraft(), projectFiles()));
+    Object.assign(plan.logs[1], { summary: "", overview: "In one line", problem: "Not in its brief" });
+    plan.risks = [{ level: null, note: "Rain" }, { level: null, note: "Snow" }];
+    const d = draftFromPlan(fresh(), plan);
+    d.plan.logs[1].overview = "Another line.";
+    d.risks.shift();
+    d.plan.jobs = [{ name: "Final review" }];
+    const now = back(d, plan);
+    assert.equal(now.logs[1].overview, "Another line.\n\n**Done when**\n- Hold a plot: someone can see it happened");
+    assert.deepEqual([now.logs[1].summary, now.logs[1].problem, now.risks, now.jobs], ["", "Not in its brief", [{ level: null, note: "Snow" }], [{ name: "Final review" }]]);
+    assert.equal(says(now.logs.toSpliced(1, 1)), says(plan.logs.toSpliced(1, 1)));
+  });
+  test("a log of another repository is still built there when one of this repository joins it", () => {
+    const only = change(projectDraft, (d) => d.plan.logs.forEach((l) => l.touches.forEach((t) => (t.repo = "acme/plots-mac"))));
+    only.repo = "acme/plots-mac";
+    for (const [plan, repos] of [
+      [buildPlan(change(projectDraft, (d) => (d.plan.logs[3].repo = "acme/plots-mac"))), ["plots", "plots", "plots", "plots-mac"]],
+      [buildPlan(only), ["plots-mac", "plots-mac", "plots-mac", "plots-mac"]],
+    ]) {
+      const d = draftFromPlan(fresh(), stored(plan));
+      d.plan.logs.push({ ...projectDraft().plan.logs[0], key: "more" });
+      assert.deepEqual(buildPlan(d).logs.map((l) => l.links.map((x) => x.value).join()), [...repos, "plots"].map((x) => `https://github.com/acme/${x}`));
+    }
+  });
+});
+
+describe("a project rule that changes", () => {
+  const rule = (d, id, evidence) => ({ ...d, readiness: d.readiness.map((r) => (r.id === id ? { ...r, state: "person", evidence } : r)) });
+  const section = (text) => /## Rules for the whole project\n([^]*?)(?=\n\n## |$)/.exec(text)?.[1];
+  const [OLD, NEW] = ["One price for every plot.", "A price for each size."];
+
+  test("is in every brief: one written here, one read back from the project, and one a person edited", () => {
+    const [first, files] = [projectDraft(), projectFiles()];
+    const plan = buildPlan(first, files);
+    const read = draftFromPlan({ ...first, readiness: checklist(PROJECT_PAGE) }, plan);
+    const edited = { ...briefsOf(read, plan), hold: plan.logs[1].description.replace("One price for every plot.", "One price for every plot,\n  whatever its size."), page: `${brief()}\n\n## Rules for the whole project\n1. **Limits**: ${OLD}\n2. Ask Bo about the pump.\n\n## What people see\nA list.`, pay: plan.logs[3].description };
+    for (const [d, briefs, how] of [[first, files.briefs, "written here"], [read, briefsOf(read, plan), "read back"], [first, briefsOf(first, plan), "read back into the same draft"], [read, edited, "edited"]]) {
+      const now = buildPlan(rule(d, "limits", NEW), { briefs });
+      for (const l of now.logs) {
+        assert.equal(l.description.split(NEW).length, 2, `${how}: ${l.key}\n${l.description}`);
+        assert.ok(section(l.description).includes(`- **Limits:** ${NEW}`) && l.description.split("Limits").length === 2, `${how}: ${l.key}\n${l.description}`);
+        assert.ok(section(l.description).includes("The chair can still rent out a plot by hand."), `${how}: ${l.key}`);
+      }
+      if (how === "edited") assert.match(now.logs[2].description, /1?\.? ?\*\*Limits[^\n]*\n2\. Ask Bo about the pump\.\n[^]*\n\n## What people see\nA list\./);
+    }
+  });
+  test("however the brief has it, and whatever else stands there stays", () => {
+    const d = rule(projectDraft(), "limits", NEW);
+    const l = d.plan.logs[0];
+    for (const old of ["- **Limits:** One\n  price\n  - for all", "* __Limits__: One price", "Limits: One price", "### Limits\nOne price.\n\n- for all", "- **limits**\n  One price", "1. **LIMITS:** One\nprice", "- **Limits:** One price\n- **Limits:** Two prices"]) {
+      const whole = fullBrief(d, l, `${brief()}\n\n## Rules for the whole project\nMy line.\n${old}\n\n### Mine\nAlso mine.\n\n## What people see\nPlots.`);
+      assert.equal(whole.split("Limits:").length, 2, `${old}\n---\n${whole}`);
+      assert.doesNotMatch(whole, /One\s+price|for all|Two prices/, old);
+      assert.match(whole, /My line\.\n[^]*A price for each size\.[^]*### Mine\nAlso mine\.[^]*## What people see\nPlots\./, old);
+    }
+    const epic = buildPlan(d, { briefs: { site: "The site.\n\n## Rules for the whole project\n- **Limits:** One price" } }).epics.find((e) => e.key === "site");
+    assert.match(epic.description, /The site\.\n\n## Rules for the whole project\n- \*\*Limits:\*\* A price for each size\./);
+  });
+  test("one that is still open leaves the briefs alone; one the briefs disagree on is open again, and the leader is told what his answer changed", () => {
+    const [d, files] = [projectDraft(), projectFiles()];
+    const plan = buildPlan(d, files);
+    plan.logs[1].description = plan.logs[1].description.replace(OLD, "Two prices.");
+    const read = draftFromPlan(d, plan);
+    assert.deepEqual(read.readiness.filter((r) => ["limits", "must-not-change"].includes(r.id)).map((r) => [r.state, r.evidence]), [["open", ""], ["person", "The chair can still rent out a plot by hand."]]);
+    const briefs = briefsOf(read, plan);
+    assert.deepEqual(buildPlan(read, { briefs }).logs.map((l) => /Limits:\*\* (.*)/.exec(l.description)[1]), [OLD, "Two prices.", OLD, OLD]);
+    const settled = rule(read, "limits", OLD);
+    assert.ok(buildPlan(settled, { briefs }).logs.every((l) => l.description.includes(OLD) && !l.description.includes("Two prices")));
+    const { warnings } = forward(settled, { ...files, briefs });
+    assert.match(warnings[0], /^Under "Rules for the whole project" the brief of "Hold a plot" \(hold\) said something else than what is decided, and goes out with what is decided/);
+    assert.equal(forward(d, files).warnings.length, 1);
   });
 });
 

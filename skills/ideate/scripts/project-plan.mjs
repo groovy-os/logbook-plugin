@@ -38,14 +38,15 @@
 //
 // The key is found as the harness loader finds it, goes only to the person's own
 // Logbook server, and is never printed. With no key it asks the `logbook`
-// command line. Rules live in project-rules.mjs and draft-rules.mjs.
+// command line, for the server the person or the repository named. A draft is
+// only ever sent to the server it was started on. Rules live in project-rules.mjs and draft-rules.mjs.
 
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isatty } from "node:tty";
-import { cliFor, findCli, readBoard, readMcpConfig, sessionServer, topServer } from "../../harness/scripts/harness-io.mjs";
-import { ownServer, resolveBoard, resolveServer } from "../../harness/scripts/harness-rules.mjs";
+import { findCli, readBoard, readMcpConfig, run, sessionServer, topServer } from "../../harness/scripts/harness-io.mjs";
+import { DEFAULT_ORIGIN, originOf, ownServer, resolveBoard, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
 import { rpcResult } from "../../_shared/scripts/session-status.mjs";
 import { replyParts } from "../../_shared/scripts/session-rules.mjs";
 import { CannotRun, home, repoFullName, repoName, writeAtomic } from "./draft-io.mjs";
@@ -107,23 +108,63 @@ class Problems extends Error {}
 // ---------------------------------------------------------------------------
 // Logbook
 
-/** How to reach Logbook, and which board: { board, ask(name, args) → text blocks }. */
-async function connect(board) {
+const hosted = (origin) => (sameLogbookHost(DEFAULT_ORIGIN, origin) ? DEFAULT_ORIGIN : origin); // as the command line records it
+const sameServer = (a, b) => sameLogbookHost(a, b) && sameLogbookHost(b, a);
+
+/**
+ * How to reach Logbook, and which board: { server, board, ask(name, args) → text
+ * blocks }. A key this session has goes first, to the server it was filed with;
+ * then the `logbook` command line. `d`, a draft's `project`: it goes to the
+ * server that draft was started on, or nowhere.
+ */
+async function connect(board, d = null) {
   const dir = process.cwd();
   const mcp = readMcpConfig(dir);
   const found = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
-  const program = found.skip === "no-key" ? findCli(dir) : null;
-  const cli = program && ((await cliFor(dir, mcp)) ?? { program, server: null });
   const server = found.skip ? sessionServer(mcp) || topServer(mcp) : found;
+  const cli = !server && found.skip === "no-key" ? await commandLine(dir, mcp) : null;
   if (!cli && !server) {
     throw new Stop("no-key", "I can't reach Logbook from here: this session has no key of its own that a script may use. Run `logbook login` in a terminal (or add the Logbook server with your key), then go on. Nothing went to Logbook.");
   }
-  const { board: own } = resolveBoard({ bs: await readBoard(dir, server?.origin ?? ownServer(mcp)), boardUrl: server?.boardUrl ?? null });
-  const conn = { board: board ?? own ?? cli?.board ?? null, messages: [], ask: server && !cli ? overHttp(server) : overCli(cli) };
+  if (d && !d.server) throw new Stop("other-server", `This Mac's copy of ${d.ref} doesn't say which Logbook it was started on: an earlier plugin didn't write that down. Nothing was sent. I open the project again first, which only reads, and find out.`);
+  if (cli) cli.server ??= d?.server ?? (await signedInTo(cli));
+  const conn = { server: hosted(cli?.server ?? server.origin), messages: [], ask: cli ? overCli(cli) : overHttp(server) };
+  if (d && !sameServer(d.server, conn.server)) throw otherServer(d, conn.server);
+  const { board: own } = resolveBoard({ bs: await readBoard(dir, conn.server), boardUrl: server?.boardUrl ?? ownUrl(mcp) });
   conn.me = await whoami(conn);
-  conn.board ??= conn.me.board;
+  conn.board = board ?? own ?? conn.me.board;
   if (!conn.board) throw new CannotRun("no board: name it with --board <slug>");
   return conn;
+}
+
+const otherServer = (d, now) => new Stop("other-server", `The planning of ${d.ref} on this Mac belongs to the Logbook at ${d.server}, and this session is connected to ${now}. Nothing was sent. Connect to the first one again and we go on there; or I begin with the ${d.ref} that is on this one, and leave that copy as it is.`);
+const ownUrl = (mcp) => (mcp.local || mcp.user)?.url ?? null;
+
+/**
+ * The person's `logbook` command line, as { program, server }, or null when they
+ * have none. `server` is the one named for this session, which it then asks or
+ * nothing: their own entry's, else the one the repository's file names beside
+ * its board; null when none is, and then it is the one they signed in to.
+ */
+async function commandLine(dir, mcp) {
+  const program = findCli(dir);
+  if (!program) return null;
+  if (ownServer(mcp)) return { program, server: hosted(ownServer(mcp)) };
+  const bs = await readBoard(dir, null);
+  if (bs.source === "file" || bs.reason === "bad-server") {
+    const server = originOf(bs.file_server);
+    if (!server) throw new CannotRun("the server in .logbook/logbook.json is not an address, so which Logbook is meant is not known; correct it there, or add the Logbook server to Claude Code");
+    return { program, server: hosted(server) };
+  }
+  return { program, server: null };
+}
+
+/** The server the command line is signed in to, in its own words. */
+async function signedInTo({ program }) {
+  const said = await run(program, ["whoami"], TIMEOUT_MS, { cwd: home() });
+  const server = originOf(/https?:\/\/[^\s"'<>)]+/.exec(said ?? "")?.[0]);
+  if (!server) throw new Stop("no-key", "The `logbook` command line doesn't say which Logbook it is signed in to. Run `logbook login` in a terminal (or add the Logbook server with your key), then go on. Nothing went to Logbook.");
+  return server;
 }
 
 const overHttp = (server) => async (name, args) => {
@@ -277,17 +318,14 @@ const EMPTY = { briefs: {}, spec: null };
 function replace(s, next, files, { kept = false } = {}) {
   if (files !== s.files) files = { ...files, briefs: Object.fromEntries(Object.entries(files.briefs).map(([key, text]) => [key, `${text.trimEnd()}\n`])) };
   if (kept) next = { ...next, project: { ...next.project, saved: contentDigest(next, files) } };
+  const [wrong] = checkDraft(JSON.stringify(next)).errors;
+  if (wrong) throw new CannotRun(`what ${s.ref} holds on Logbook can't be worked on from this Mac (${wrong.key}: ${wrong.message}). Nothing on this Mac was changed`);
   const all = { ...files, spec: files.spec ?? s.files.spec }; // a spec only this Mac has stays
   const holds = (d, f) => contentDigest({ ...d, status: "", filed: null, readiness: [], project: null }, f);
   const lost = s.d
     ? holds(s.d, s.files) !== holds(next, all) && !(kept && isSaved(s.d, s.files))
     : (s.said ?? []).some((x) => !next.said?.includes(x));
-  if (lost) {
-    const to = join(folder(s.path), `before-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}`);
-    mkdirSync(to, { recursive: true });
-    for (const f of ["draft.json", "briefs", PROJECT_SPEC]) if (existsSync(join(folder(s.path), f))) cpSync(join(folder(s.path), f), join(to, f), { recursive: true });
-    say("set_aside", to);
-  }
+  if (lost) setAside(s.path);
   if (files !== s.files) {
     rmSync(join(folder(s.path), "briefs"), { recursive: true, force: true });
     for (const [key, text] of Object.entries(files.briefs)) writeAtomic(join(folder(s.path), "briefs", `${key}.md`), text);
@@ -295,6 +333,14 @@ function replace(s, next, files, { kept = false } = {}) {
   }
   Object.assign(s, { d: next, files: all });
   writeDraft(s.path, next);
+}
+
+const PARTS = ["draft.json", "briefs", PROJECT_SPEC];
+function setAside(path) {
+  const to = join(folder(path), `before-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}`);
+  mkdirSync(to, { recursive: true });
+  for (const f of PARTS) if (existsSync(join(folder(path), f))) cpSync(join(folder(path), f), join(to, f), { recursive: true });
+  say("set_aside", to);
 }
 
 /** The session --draft names, opened by `open` before: { path, ref, d, files }. */
@@ -354,7 +400,7 @@ const settled = (readiness, project) => {
 /** The draft once the plan was accepted: the accepted plan itself, and the refs its epics and logs were filed under. */
 function filedDraft(d, plan) {
   const same = planDigest(buildPlan(d, { briefs: briefsOf(d, plan.plan) })) === planDigest(plan.plan);
-  const base = same ? d : { ...d, ...draftFromPlan(plan.plan) };
+  const base = same ? d : draftFromPlan(d, plan.plan);
   const refs = (kind) => (plan.filed ?? []).filter((f) => f.kind === kind).map((f) => ({ key: f.key, ref: f.ref }));
   const filed = { epic: null, epics: refs("epic"), logs: refs("log") };
   const complete = base.plan.logs.every((l) => filed.logs.some((f) => f.key === l.key));
@@ -525,11 +571,24 @@ async function open(args) {
   const conn = await connect(args.board);
   return finish(conn, async () => {
     const handed = args.draft || process.env.LOGBOOK_DRAFT || null;
-    const { path, slug } = handed ? givenDraft(handed, home()) : draftPath({ env: {}, home: home(), repoName: repoName(), slug: projectSlug(conn.board, ref) });
-    const local = readDraft(path, slug);
+    const usual = (server) => draftPath({ env: {}, home: home(), repoName: repoName(), slug: projectSlug(conn.board, ref, server) });
+    let { path, slug } = handed ? givenDraft(handed, home()) : usual();
+    let local = readDraft(path, slug);
+    const isOther = () => local?.project?.server && !sameServer(local.project.server, conn.server);
+    if (isOther()) {
+      const own = usual(conn.server); // where this one's goes, beside it
+      if (handed || !existsSync(own.path)) {
+        if (!handed) say("own_draft", own.path);
+        throw otherServer(local.project, conn.server);
+      }
+      ({ path, slug } = own);
+      local = readDraft(path, slug);
+      if (isOther()) throw otherServer(local.project, conn.server);
+    }
     if (local?.project && (local.project.ref !== ref || local.project.board !== conn.board)) throw new CannotRun(`${path} plans ${local.project.ref} on ${local.project.board}; give ${ref} a draft of its own`);
-    if (local && !local.project && local.status !== "understanding") throw new CannotRun(`${path} holds another session (${local.title || local.slug}); give ${ref} a draft of its own`);
     args.planned = Boolean(local?.project);
+    if (local?.project && !local.project.server) local = await claimed(local);
+    if (local && !local.project && local.status !== "understanding") throw new CannotRun(`${path} holds another session (${local.title || local.slug}); give ${ref} a draft of its own`);
     const s = { path, ref, d: local?.project ? local : null, files: local ? readFiles(path) : EMPTY, said: local?.said };
     const now = await meet(conn, s, { anew: true });
     const { project, plan, stored } = now;
@@ -559,6 +618,16 @@ async function open(args) {
     if (plan.state === "ready") say("say", `Version ${plan.version} of the plan is waiting for someone to accept it or send it back. It stays that way while we talk; only a whole new version, put forward when you say so, takes its place.`);
     return 0;
 
+    /** A draft from before the server was written down: this one's when the project here holds the very session it last saved, else set aside once the person says so. */
+    async function claimed(d) {
+      const { specs } = await readProject(conn, ref);
+      const holds = (specs ?? []).some((x) => x.name === SESSION_SPEC) && digest((await readSpec(conn, ref, SESSION_SPEC)).text) === d.project.sent?.[SESSION_SPEC];
+      if (holds) return { ...d, project: { ...d.project, server: conn.server } };
+      if (!args.takeOver) throw new Stop("other-server", `This Mac's copy of ${ref} doesn't say which Logbook it was started on (an earlier plugin didn't write that down), and the ${ref} at ${conn.server} doesn't hold it as it was last saved. Nothing was sent. Is that the right Logbook? Then I go on from what is there and set this copy aside, not deleted. If not, connect to the right one first.`);
+      setAside(path);
+      for (const f of PARTS) rmSync(join(folder(path), f), { recursive: true, force: true });
+      return null;
+    }
     /** Which draft this session goes on with, put on this Mac: how it came by it. */
     async function begin() {
       if (s.d) {
@@ -597,7 +666,7 @@ async function open(args) {
       return {
         version: 1, mode: MODE_PROJECT, depth: local?.depth ?? "standard", slug, repo: local?.repo ?? repoFullName(),
         title: project.title, pitch: local?.pitch ?? "", said: local?.said ?? [], status: "understanding", updated_at: new Date().toISOString(), map: false,
-        project: { ref, board: conn.board, specs: versions(), heard: 0, facts: now.shown.facts, shown: now.shown },
+        project: { ref, board: conn.board, server: conn.server, specs: versions(), heard: 0, facts: now.shown.facts, shown: now.shown },
         touches: [], proposed: { nodes: [], edges: [] }, questions: [], readiness: settled(pageItems(), project), assumptions: [], risks: [], plan: null, filed: null,
       };
     }
@@ -613,7 +682,7 @@ async function open(args) {
     /** Someone wrote the plan outside this session: its epics, logs and briefs take the place of the draft's, once the person says so. */
     function fromPlan(d, spec) {
       if (!args.takeOver && plan.state !== "accepted") throw new Stop("newer-plan", `${who(plan.writer.by)} wrote version ${plan.version} of the plan for ${ref} (${plan.logs} logs, ${when(plan.writer.at)}), and this planning session doesn't have it. Go on from that plan${s.d ? " (this Mac's copy is set aside, not deleted)" : ""}, or leave it?`);
-      const next = { ...d, ...draftFromPlan(plan.plan), status: "drafting" };
+      const next = { ...draftFromPlan(d, plan.plan), status: "drafting" };
       const files = { briefs: briefsOf(next, plan.plan), spec };
       replace(s, placed(next, files), files);
     }
@@ -622,7 +691,7 @@ async function open(args) {
       const { errors } = checkDraft(JSON.stringify({ ...stored.draft, slug }));
       if (errors.length) throw new CannotRun(`the planning session saved on ${ref} can't be read by this plugin (${errors[0].key}: ${errors[0].message}); update the plugin and open it again. Nothing on this Mac was changed`);
       const heard = Math.max(stored.draft.project?.heard ?? 0, s.d?.project.heard ?? 0);
-      const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, specs: versions(), heard, shown: now.shown } };
+      const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server, specs: versions(), heard, shown: now.shown } };
       const files = { briefs: { ...briefsOf(d, plan.plan), ...stored.briefs }, spec: await specText() };
       const rewritten = plan.version !== null && plan.copy_of === null && plan.state !== "accepted" && plan.written_at > stored.saved_at && planDigest(buildPlan(d, files)) !== planDigest(plan.plan);
       if (rewritten) return fromPlan(d, files.spec);
@@ -650,7 +719,7 @@ async function save(args, forward) {
   if (contentDigest(s.d, s.files) !== contentDigest(before, s.files)) s.d.updated_at = new Date().toISOString();
   const warnings = writeDraft(s.path, s.d);
   try {
-    const conn = await connect(s.d.project.board);
+    const conn = await connect(s.d.project.board, s.d.project);
     return await finish(conn, () => exchange(conn, s, (now, again) => deliver(conn, s, now, { over: args.over, forward, again })));
   } finally {
     for (const w of warnings) say("warning", `${w.code}  ${w.message}`);
@@ -770,7 +839,7 @@ async function deliver(conn, s, now, { over, forward, again }) {
 
 async function look(args) {
   const s = opened(args);
-  const conn = await connect(s.d.project.board);
+  const conn = await connect(s.d.project.board, s.d.project);
   return finish(conn, async () => {
     const now = await meet(conn, s);
     const { plan, session } = now;
@@ -789,7 +858,7 @@ async function set(args) {
   const strange = fields.filter((k) => !["goal", "done_statement", "launch_on", "status"].includes(k));
   if (strange.length || !fields.length) throw new Problems(`error    set takes goal, done_statement, launch_on and status${strange.length ? `, not ${strange.join(", ")}` : ""}. Nothing was saved\n`);
   if ("status" in given && given.status !== "open") throw new Problems('error    set takes "status" only as "open", to open a project again. Nothing was saved\n');
-  const conn = await connect(s.d.project.board);
+  const conn = await connect(s.d.project.board, s.d.project);
   const remember = (project) => writeDraft(s.path, (s.d = { ...s.d, project: { ...s.d.project, ...project } }));
   return finish(conn, () =>
     exchange(conn, s, async (now) => {
