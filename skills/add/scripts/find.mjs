@@ -30,9 +30,9 @@ function read() {
 
 try {
   const { do: what, needed, why, reason } = decide(read());
-  const lines = { do: what, needed: needed === undefined ? undefined : needed ? "yes" : "no", why, reason };
+  const lines = { do: what, needed, why, reason };
   process.stdout.write(Object.entries(lines).map(([k, v]) => (v === undefined ? "" : `${k}=${v}\n`)).join(""));
 } catch (e) {
-  process.stderr.write(`find: ${e.message}\nNo answer is never a yes: file nothing until this answers, and if it can't, record the find.\n`);
+  process.stderr.write(`find: ${e.message}\nNo answer is never a yes: file nothing until this answers. If it can't, record the find with needed: false.\n`);
   process.exitCode = 3;
 }

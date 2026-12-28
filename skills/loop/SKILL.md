@@ -29,7 +29,7 @@ The pattern, in order:
 
 **Single-writer rule.** Only the orchestrator writes to logbook. Triage, review, and planning subagents are **read-only against logbook** — they return findings as text and *you* record them (`update_item`, `add_note`, `create_item`, and `report_run` when this session lists it). The one sanctioned exception is `logbook:build`, which owns the item it was dispatched for while it holds it (its own `complete_task` / `add_links` / `add_note` / `status=stuck`, and `report_run` when its session lists it). A reviewer never calls `report_run`: you report its verdict. A builder or a reviewer may also call `report_harness_usage` and `propose_harness_change` ("Tell the harness what you learned" in their skills): they write to the board's harness, not to an item, so leave both out of any brief that tells them what not to write. Everything else routes through you. Two agents writing the same item is how progress bars start lying.
 
-**A log in a project** (its row or its `pull_item` reply carries `work_project`; a key named `project` means a board): work found on the way goes by `../add/references/finds.md`, from this skill's directory. The builder files or records what it noticed. You do the same for what a reviewer noticed outside the pull request's own change, and close the twin a builder names, while nobody has claimed it.
+**A log in a project** (the triage table or the builder's report names its `work_project`; a key named `project` means a board, and `update_items` never shows it): work found on the way goes by `../add/references/finds.md`, from this skill's directory. The builder files or records what it noticed. You do the same for what a reviewer noticed outside the pull request's own change, and close the twin a builder names, while nobody has claimed it.
 
 ## Step 0 — Resolve this repo's conventions (do this before anything else)
 
@@ -91,7 +91,7 @@ Rules:
 
 **This is the single highest-leverage step for avoiding the merge cascade.** Before choosing execution mode, predict which items will collide and **fuse the colliders into one build unit**. Two items that edit the same file are far cheaper to build as one branch/PR/review (the author resolves the overlap *while building*, with full context) than as two standalones that a merge-time agent must reconcile blind.
 
-**Run this as a triage subagent**, not inline: dispatch one agent with the batch's refs, have it `pull_items` in its own context (on another board: `pull_item(board, ref)` per ref, with the hard rule in its brief), and return only the table below. That keeps the payloads out of yours.
+**Run this as a triage subagent**, not inline: dispatch one agent with the batch's refs, have it `pull_items` in its own context (on another board: `pull_item(board, ref)` per ref, with the hard rule in its brief), and return only the table below, with each log's `work_project` or "none" beside its ref. That keeps the payloads out of yours.
 
 **1. Predict each item's file footprint.** For every item, derive the set of files/modules it will touch:
 - Primary source: the spec's **`Affected files`** / **`Affected modules`** section and the file refs in its **`Evidence (file refs verified against code)`** lines (the `logbook:add` template captures these — if an item lacks them, that's a thinness signal; flesh it out first).

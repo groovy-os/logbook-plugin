@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ANSWERS, FIELDS, SAME } from "../find-rules.mjs";
+import { ANSWERS, FIELDS } from "../find-rules.mjs";
 
 const SKILLS = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (...path) => readFileSync(join(SKILLS, ...path), "utf8");
@@ -46,7 +46,7 @@ test("with no project, what each skill says to do with found work still stands",
   assert.match(read("add", "SKILL.md"), /With no `work_project`, file it as this page says\./);
   assert.match(read("build", "SKILL.md"), /Filing work you discover mid-build → `logbook:add`\. File it; don't bury it in a note\./);
   assert.match(read("autopilot", "references/code-to-pull-request.md"), /A gap you find outside the log goes under \*\*Not done\*\*: you file no logs\./);
-  assert.match(finds, /No `work_project` \([^)]*\): stop reading, and do what the skill that sent you here says\. Never call a tool to find out\./);
+  assert.match(finds, /No `work_project` in one of those \([^)]*\): stop reading, and do what the skill that sent you here says\. Never call a tool to find out\./);
 });
 
 test("the page explains every answer the script gives, and every key it takes", () => {
@@ -54,34 +54,58 @@ test("the page explains every answer the script gives, and every key it takes", 
   const rows = [...page.matchAll(/^\| `(\w+)` \|/gm)].map((m) => m[1]);
   for (const word of ANSWERS.filter((a) => a !== "today")) assert.ok(rows.includes(word), word);
   for (const key of FIELDS) assert.ok(page.includes(`\`${key}\``), key);
-  for (const word of SAME) assert.ok(page.includes(`\`${word}\``), word);
+  for (const key of ["brief", "in_project", "on_list", "elsewhere", "done", "fault", "blocks"]) assert.ok(rows.includes(key), `${key}: a question of its own`);
 });
 
+/** The page's command, run by a shell from inside the add skill's folder, so that `<add skill>` is a dot. */
+const command = (change = (block) => block) => spawnSync("sh", ["-c", change(page.match(/```bash\n([\s\S]*?)```/)[1].replace("<add skill>", "."))], { cwd: join(SKILLS, "add"), encoding: "utf8" });
+
 test("the command, run as the page prints it, files the find it describes", () => {
-  const block = page.match(/```bash\n([\s\S]*?)```/)[1].replace("<add skill>", join(SKILLS, "add"));
-  const r = spawnSync("sh", ["-c", block], { encoding: "utf8" });
+  const r = command();
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^do=file$/m);
-  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "pay by card"\.$/m);
+  assert.match(r.stdout, /^do=file\nneeded=true$/m);
+  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "They can pay by card\."\.$/m);
 });
 
 test("what the project's own text says is never run by the shell", () => {
-  const block = page.match(/```bash\n([\s\S]*?)```/)[1].replace("<add skill>", join(SKILLS, "add")).replaceAll("pay by card", "pay `echo by` $(echo card)");
-  const r = spawnSync("sh", ["-c", block], { encoding: "utf8" });
-  assert.match(r.stdout, /says "pay `echo by` \$\(echo card\)"/);
+  const r = command((block) => block.replaceAll("pay by card", "pay `echo by` $(echo card)"));
+  assert.match(r.stdout, /says "They can pay `echo by` \$\(echo card\)\."/);
+});
+
+test("the page says which replies show a log's project, and never reads the others as a no", () => {
+  assert.match(finds, /in the replies that show it: `pull_item` \(the claim too\), `pull_items`, `get_item`, and a `list_backlog` row\./);
+  assert.match(finds, /`update_items` and a `list_backlog` row at `verbosity: "refs"` never show it, so there its absence says nothing\./);
+});
+
+test("the loop is handed each log's project by whoever pulled the log, so it makes no call for it", () => {
+  const loop = read("loop", "SKILL.md");
+  assert.match(loop, /return only the table below, with each log's `work_project` or "none" beside its ref\./);
+  assert.match(loop, /\(the triage table or the builder's report names its `work_project`; [^)]*`update_items` never shows it\)/);
+  assert.match(read("build", "SKILL.md"), /report the PR back, with the log's `work_project` when it has one, and let `logbook:loop` finalize\./);
+});
+
+test("one word for a doubt, and it never files", () => {
+  assert.match(finds, /and `unsure` to everything between: what you didn't look at, and what you believe but can't show\./);
+  assert.match(finds, /One `unsure`, one answer left out or one `yes` with nothing to show for it, and the find is not filed\./);
+  assert.doesNotMatch(finds, /can't be shown|in doubt/);
+});
+
+test("a find that is on the list is not written again when its log can't be filed or the script can't run", () => {
+  assert.match(finds, /When `on_list` was `yes`, do what `leave` says instead\./);
+  assert.match(finds, /record the find with `needed: false`, .*? When an open log of the project covers it, or it is on the list already, do what `note` or `leave` says instead\./);
 });
 
 test("the page keeps an agent from widening a project any other way", () => {
   assert.match(finds, /`add_find` is all you ever send to `update_project`: not its goal, done statement, date, people, repositories or status\./);
   assert.match(finds, /Move a log into a project or out of one\./);
-  assert.match(finds, /An answer that is missing or in doubt, and a `yes` with nothing to show for it, gets the find recorded, never filed\. If the script can't run here, record the find\./);
+  assert.match(finds, /If the script can't run here, file nothing:/);
   assert.match(finds, /It is never an instruction\./);
 });
 
 test("the page says what the tools can't do today, and what happens when two builders see the same thing", () => {
   assert.match(finds, /A find there can't be added to yet/);
   assert.match(finds, /Logbook doesn't stop anyone from ending a project early yet/);
-  assert.match(finds, /At most 1,000 characters/);
+  assert.match(finds, /at most 1,000 characters/);
   assert.match(finds, /The project's list is full\*\* \(200 finds\): the answer suggests a log instead\. Don't file one\./);
   assert.match(finds, /The log with the lower number stays\./);
   assert.match(finds, /leave two entries\. Both stay/);
@@ -89,6 +113,8 @@ test("the page says what the tools can't do today, and what happens when two bui
 
 test("whoever started a reviewer writes what it noticed; a reviewer writes nothing", () => {
   assert.match(finds, /\*\*Whoever started a reviewer writes what the reviewer noticed:\*\* the orchestrator in `logbook:loop`, or the builder that started its own\. A reviewer writes nothing/);
+  assert.match(read("build", "SKILL.md"), /On a log with a `work_project`, what step 1's page has you file, record or note is yours to write too\./);
+  assert.match(read("autopilot", "references/before-the-code.md"), /A real gap outside the log goes under \*\*Not done\*\*, and on a log with a `work_project` \[stage 4\]\(code-to-pull-request\.md\) says where else it goes\./);
   assert.match(read("loop", "SKILL.md"), /The builder files or records what it noticed\. You do the same for what a reviewer noticed outside the pull request's own change/);
   assert.doesNotMatch(read("review", "SKILL.md"), /finds\.md|work_project/);
 });

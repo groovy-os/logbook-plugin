@@ -40,7 +40,7 @@ Nothing in the repository changes in these three stages. "Stop" is the page's "E
 3. **Medium and large: one critique by a fresh agent,** given only what [critique-brief.md](critique-brief.md) says. It is owed when the plan (`read_plan`) has no critique, and its research no **Critique** and no **Answers** line. Store the text it returns with `critique_plan` on that version. Then settle it, point by point:
    - **It may cut, never add.** Take a cut unless a criterion needs what it cuts. A cut never removes an acceptance criterion: when the critique says one is wrong, ask on the run and keep it meanwhile.
    - A criterion the plan misses, a harness rule it breaks or a fact it has wrong is a fault: correct it.
-   - Anything else it wants added is declined. A real gap outside the log goes under **Not done**.
+   - Anything else it wants added is declined. A real gap outside the log goes under **Not done**, and on a log with a `work_project` [stage 4](code-to-pull-request.md) says where else it goes.
    - Where you and the critique disagree, you decide, and the plan says why.
 4. **If that changed the plan,** report, ask the script again, and store the new version if it still says `store=yes`. If a person has approved the one that is there, build that one. **One critique, one revision, then go on.**
 5. Report `plan` done, and ask the script: build, or wait.

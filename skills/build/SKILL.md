@@ -169,7 +169,7 @@ Any agent holding a run id may run the script by hand, for a log of any kind; on
 
 8. **Wire the PR back.** `update_item add_links [{kind:"pr", value:"<pr-url>"}]`.
 
-   **Do not decide the item's final status yourself.** If a merge webhook is wired, it crosses the item off and writes the resolution stub when the PR merges — marking done now turns that into a no-op and loses the stub. If no webhook is wired, the orchestrator closes the item after merge. Either way your job ends at *attach the PR*; report the PR back and let `logbook:loop` finalize.
+   **Do not decide the item's final status yourself.** If a merge webhook is wired, it crosses the item off and writes the resolution stub when the PR merges — marking done now turns that into a no-op and loses the stub. If no webhook is wired, the orchestrator closes the item after merge. Either way your job ends at *attach the PR*; report the PR back, with the log's `work_project` when it has one, and let `logbook:loop` finalize.
 
 9. **Write a build completion note** (`add_note` on the item). This is the performance-tracking and changelog breadcrumb — write it like the entry you'd want to find in six months, and make it answer the first principle: **"what problem were we solving?"** Use this structure:
 
@@ -207,7 +207,7 @@ Any agent holding a run id may run the script by hand, for a log of any kind; on
 
 ## Writes you own
 
-You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, `status=stuck`, `report_run` (when this session lists it), and the screenshots you upload to a UI log's run. Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
+You are the one worker permitted to write to logbook, and only for the item(s) you were dispatched for: `complete_task`, `add_task`, `add_links`, `add_note`, `status=stuck`, `report_run` (when this session lists it), and the screenshots you upload to a UI log's run. On a log with a `work_project`, what step 1's page has you file, record or note is yours to write too. Everything else — closing items, recording batch decisions, filing the merge plan — belongs to the orchestrator.
 
 ## Handoff
 
