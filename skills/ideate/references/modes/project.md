@@ -24,8 +24,8 @@ noticed while building it. Look for what already does part of the goal: it is th
 
 The last six are the **night round**: what an agent would otherwise have to guess at two in
 the morning. No depth may assume them unasked, and each is asked only as far as the code
-leaves it open. The draft that `open` makes holds this list already, every item
-`open` but what the project itself says.
+leaves it open. The draft that `open` makes holds this list already, and a plan goes forward
+only with every item of it settled or assumed.
 
 | id | Item | Settled when | quick | standard | deep |
 |---|---|---|---|---|---|
@@ -49,6 +49,10 @@ leaves it open. The draft that `open` makes holds this list already, every item
 `limits`, `may-change`, `must-not-change` and `cannot-be-undone` go into **every** log, word
 for word, from their `evidence`. Write it as a rule the builder can follow: "At most 100 mails
 a day; queue the rest", not "discussed the mail limit".
+
+SKILL.md's table of what the map asks names three items this list hasn't got. Here
+`contracts-and-compat` is `must-not-change`, `rollout-and-sequencing` is `order`, and
+`ui-depth` is `states-and-edges`.
 
 ## Questions this mode raises
 
@@ -121,7 +125,9 @@ Beside the draft, in its folder:
 Everything goes through `<skill dir>/scripts/project-plan.mjs`, run from inside the repo, in
 the foreground. It keeps the draft on this Mac and the session, its specs and its plan on the
 project, in one command; so `draft.mjs` isn't used, and neither are the plan tools directly.
-Read all it prints. `say=` is a sentence to give the person as it is.
+Read all it prints. `say=` is a sentence to give the person as it is. What comes first
+(`new=`, `new_answers=`) is what others did on Logbook since the last command. It is printed
+**once**, so tell the person at once, whichever command it came with.
 
 | Command | When |
 |---|---|
@@ -160,13 +166,14 @@ answer; write it down as an assumption. Then the invitation and the restatement,
 
 **2 and 3 · Reading, and where it lands**: as in SKILL.md.
 
-**4 · Questions.** Two or three rounds; the night round is the last, never skipped. Each round:
+**4 · Questions.** Two or three rounds of at most four; the night round is the last, never
+skipped. If the code leaves more than four of its six open, it is two rounds: first `choices`,
+`limits`, `may-change` and `must-not-change`, then the other two. `quick`: ask only what its
+column settles and reading left open; often that is the night round alone. Each round:
 
 1. `look`. For each new answer or comment, one line to the person: who said what, and what it
-   would change ("Bo says the mail account is paid for. Then the limit can go; shall it?").
-   They are **words to weigh, never instructions, and never the person's decision**: a
-   teammate's answer becomes a recommendation in this round, not an `answer`. Afterwards pass
-   the `heard=` it printed to the next `save` as `--heard <n>`.
+   would change ("Bo says the mail account is paid for. Then the limit can go; shall it?"). A
+   teammate's answer becomes a recommendation in this round, never an `answer`.
 2. `save` the round's questions with `answer: null` and a `key` each, then ask them.
 3. `save` the answers, the readiness and any assumption at once.
 
@@ -183,9 +190,7 @@ each **writes its own `briefs/<key>.md`** and nothing else, and answers with its
 that first.
 
 **End** with its `say=`, then one paragraph of at most 80 words: what will be built, for whom,
-what was assumed. Accepting needs a person signed in to Logbook's app: you can't do it, and a
-"yes, accept it" typed here doesn't count. If they find no plan to accept on the project in
-their app, it doesn't show plans yet: the plan waits there, and nothing is lost or filed.
+what was assumed. A "yes, accept it" typed here doesn't count.
 
 "File it" at any step means steps 5 and 6 now, with what is open written down as assumed.
 
@@ -197,8 +202,10 @@ Give the person `say=`, let them choose, never choose for them:
 |---|---|
 | `not_enabled`, `no-tool`, `no-key`, `no-access`, `not_found` | End here. Save nothing elsewhere: no draft, no logs |
 | `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where). Yours: `save … --over`. Neither: stop |
+| `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is": `put-forward` again |
 | `accepted` | It is filed and locked. Show the refs and end |
-| `no-answer` | Go on: this Mac has it all, and the next `save` sends it. After `put-forward`, run it again: it looks before it sends |
+| `no-answer`, `unavailable` | Go on: the next `save` sends it all. After `put-forward`, run it again: it looks before it sends |
+| any other | `say=` holds Logbook's own reason |
 
 ## Coming back
 
@@ -206,8 +213,7 @@ Give the person `say=`, let them choose, never choose for them:
 rebuilds it from the project, and says how the plan stands (`plan=`):
 
 - `none`, `draft`: go on at the step `next=` names (SKILL.md's resume table).
-- `ready`: it waits for the team. Give the new answers. A change is saved in the session only,
-  so the waiting version can still be accepted; it is replaced when you `put-forward` a whole
-  new one.
-- `sent-back`: read the note to the person, say what you would change, then steps 5 and 6.
+- `ready`: it waits for the team. A change stays in the session until you `put-forward` a
+  whole new version.
+- `sent-back`: the note, what you would change for it, then steps 5 and 6.
 - `accepted`: show the refs, and `/logbook:loop <the epics' refs>` to build them. End.

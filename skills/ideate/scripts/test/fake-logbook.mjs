@@ -11,24 +11,31 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * `t` closes it. Options: `off` (projects are not switched on), `noTools` (a
  * Logbook from before projects). On the answer: `calls` (every tool called),
  * `lose(name, times)` (do it, and drop the answer), `cut(name)` (drop the
- * request unread), `before(name, fn)` (something else happens first, once), `messages` (put in front of the next answer), `person` (what
- * people do in the app).
+ * request unread), `before(name, fn)` (something else happens first, once),
+ * `answer(name, status, type, body)` (it can't, once: this comes back instead),
+ * `messages` (put in front of the next answer), `page` (how many answers one read
+ * gives), `person` (what people do in the app), `state()` (all it holds, to give
+ * another one as `from`).
  */
-export async function fakeLogbook(t, { off = false, noTools = false, done = "", launch = null } = {}) {
-  let clock = Date.parse("2026-12-28T10:00:00.000Z");
+export async function fakeLogbook(t, { off = false, noTools = false, done = "", launch = null, from = null } = {}) {
+  const had = structuredClone(from ?? {});
+  let clock = had.clock ?? Date.parse("2026-12-28T10:00:00.000Z");
   const now = () => new Date((clock += 1000)).toISOString();
-  const project = { ref: "PRJ-4", title: "Rent a plot online", goal: "People rent a garden plot without phoning.", done_statement: done, launch_on: launch, status: "open", people: [], repos: [], finds: [] };
-  const specs = new Map(); // name -> versions
-  const versions = []; // { version, state, plan, written_by, written_at, copy_of, sent_back, accepted }
-  const said = [];
-  const filed = [];
+  const project = had.project ?? { ref: "PRJ-4", title: "Rent a plot online", goal: "People rent a garden plot without phoning.", done_statement: done, launch_on: launch, status: "open", people: [], repos: [], finds: [] };
+  const specs = new Map(had.specs); // name -> versions
+  const versions = had.versions ?? []; // { version, state, plan, written_by, written_at, copy_of, sent_back, accepted }
+  const said = had.said ?? [];
+  const filed = had.filed ?? [];
   const lost = new Map();
   const cuts = new Set();
   const firsts = new Map();
-  const self = { calls: [], messages: null, tools: null, project, specs, versions, said, filed, busy: 0 };
+  const answers = new Map();
+  const self = { calls: [], messages: null, page: Infinity, tools: null, project, specs, versions, said, filed, busy: 0 };
   self.lose = (name, times = 1) => lost.set(name, times);
   self.cut = (name) => cuts.add(name);
   self.before = (name, fn) => firsts.set(name, fn);
+  self.answer = (name, ...reply) => answers.set(name, reply);
+  self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, filed });
 
   const latest = () => versions.at(-1);
   const head = (v) => ({ version: v.version, state: v.state, epics: v.plan.epics.length, logs: v.plan.logs.length, size: 1, written_by: v.written_by, written_at: v.written_at, copy_of: v.copy_of, accepted: v.accepted ?? null, sent_back: v.sent_back ?? null });
@@ -63,7 +70,9 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       const v = latest();
       if (!v) return { ref: "PRJ-4", version: null, message: "no plan yet" };
       const back = versions.findLast((x) => x.sent_back);
-      const page = { ref: "PRJ-4", ...head(v), latest_version: v.version, sent_back: back ? { version: back.version, ...back.sent_back } : null, responses: said.filter((r) => r.number > (a.since ?? 0)), cursor: said.length, more: false };
+      const responses = said.filter((r) => r.number > (a.since ?? 0)).slice(0, self.page);
+      const cursor = responses.at(-1)?.number ?? a.since ?? 0;
+      const page = { ref: "PRJ-4", ...head(v), latest_version: v.version, sent_back: back ? { version: back.version, ...back.sent_back } : null, responses, cursor, more: cursor < said.length };
       return a.since === undefined ? { ...page, filed, plan: v.plan } : page;
     },
     write_project_plan(a, me) {
@@ -82,11 +91,12 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   };
   self.tools = tools;
   self.person = {
-    accept(by) {
+    /** `first`: only so many are filed for now. */
+    accept(by, first = Infinity) {
       const v = latest();
-      if (v.state !== "ready") throw new Error(`version ${v.version} is ${v.state}: nobody can accept it`);
-      Object.assign(v, { state: "accepted", accepted: { by, at: now(), complete: true } });
-      for (const [kind, x] of [...v.plan.epics.map((e) => ["epic", e]), ...v.plan.logs.map((l) => ["log", l])]) {
+      if (v.state !== "ready" && v.accepted?.complete !== false) throw new Error(`version ${v.version} is ${v.state}: nobody can accept it`);
+      Object.assign(v, { state: "accepted", accepted: { by, at: v.accepted?.at ?? now(), complete: first === Infinity } });
+      for (const [kind, x] of [...v.plan.epics.map((e) => ["epic", e]), ...v.plan.logs.map((l) => ["log", l])].slice(0, first)) {
         if (!filed.some((f) => f.key === x.key)) filed.push({ key: x.key, kind, ref: `LOG-${filed.length + 1}`, title: x.title, deleted: false, in_project: true, note: null });
       }
     },
@@ -108,6 +118,11 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       if (cuts.has(name)) return req.socket.destroy();
       if (firsts.has(name)) (firsts.get(name)(), firsts.delete(name));
       self.calls.push({ name, args, by: me.name });
+      if (answers.has(name)) {
+        const [status, type, text] = answers.get(name);
+        answers.delete(name);
+        return res.writeHead(status, { "Content-Type": type }).end(text);
+      }
       let v;
       if (!Object.hasOwn(tools, name) || (noTools && /project/.test(name))) v = `MCP error -32602: Tool ${name} not found`;
       else if (off && /project/.test(name)) v = { error: "not_enabled", message: "Projects are not switched on." };

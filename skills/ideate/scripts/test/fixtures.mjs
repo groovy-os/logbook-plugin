@@ -1,3 +1,9 @@
+import { readFileSync } from "node:fs";
+import { checklist } from "../project-rules.mjs";
+
+/** The page a project session follows; its table is the checklist. */
+export const PROJECT_PAGE = readFileSync(new URL("../../references/modes/project.md", import.meta.url), "utf8");
+
 // A complete, valid draft (status `ready`) for an invented feature, used by
 // the rule tests. Each test copies it and breaks one thing. It carries the
 // optional `said`, `ui_label` and `reading`; `source` is added by the tests
@@ -276,11 +282,14 @@ export function projectDraft() {
       { key: "same-plot", round: 1, readiness: "choices", text: "Two people pick one plot at once: who gets it?", options: ["First to pay", "First to click"], recommended: "First to pay", reason: "Clicks that never pay are today's problem.", answer: "First to pay" },
       { key: "price", round: 2, readiness: "limits", text: "One price, or by size?", options: ["One price", "By size"], recommended: "One price", reason: "Plots have no sizes today.", answer: null },
     ],
-    readiness: [
-      { id: "choices", title: "Choices the code leaves open", state: "person", evidence: "first to pay gets it" },
-      { id: "limits", title: "Limits", state: "assumed", evidence: "One price for every plot." },
-      { id: "must-not-change", title: "What must not change", state: "person", evidence: "The chair can still rent out a plot by hand." },
-    ],
+    readiness: checklist(PROJECT_PAGE).map((r) => ({
+      ...r, state: "code", evidence: `${r.title}: lib/plots.ts:12`,
+      ...{
+        choices: { state: "person", evidence: "first to pay gets it" },
+        limits: { state: "assumed", evidence: "One price for every plot." },
+        "must-not-change": { state: "person", evidence: "The chair can still rent out a plot by hand." },
+      }[r.id],
+    })),
     assumptions: [{ readiness: "limits", text: "One price for every plot, until the committee decides.", logs: ["pay"] }],
     plan: {
       epic: null,

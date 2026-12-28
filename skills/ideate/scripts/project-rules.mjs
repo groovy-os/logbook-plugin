@@ -333,6 +333,53 @@ export function planDigest(plan) {
 }
 
 // ---------------------------------------------------------------------------
+// What is new on Logbook
+
+/** Whether the plan on Logbook is the one this session last read or sent there. A copy a send-back opened holds the same plan. */
+export function planKnown(d, plan) {
+  const p = d.project;
+  if (plan.version === null) return true;
+  if (plan.version === p.version && plan.written_at === p.written_at) return true;
+  if (plan.copy_of !== null && plan.copy_of === p.version) return true;
+  return p.sent?.plan !== undefined && planDigest(plan.plan) === p.sent.plan;
+}
+
+/** The version someone else wrote between the one this session had read (`was`) and its own on top of it (`is`); null when there is none. */
+export const passedOver = (was, is) => (is > (was ?? 0) + 1 ? is - 1 : null);
+
+/**
+ * What happened on Logbook that this session has not shown the person: the one
+ * place that says so, for every command, so none forgets what another remembers.
+ * `now`, as just read: { plan, session, spec }, the last two someone's newer save
+ * of the session or the project spec ({ version, by, at }), or null. `anew`: an
+ * agent that begins knows none of it, so it hears all that still counts: a note
+ * the plan was sent back with counts until a version after it was put forward.
+ *
+ * Returns { events, shown }: `shown` is for the draft's record once every event
+ * was printed, and not before.
+ */
+export function newsOf(d, { plan, session = null, spec = null }, { anew = false } = {}) {
+  const before = d?.project?.shown ?? {};
+  const events = [];
+  const shown = { ...before };
+  const tell = (kind, id, event, counts = true) => {
+    if ((anew && counts) || before[kind] !== id) events.push({ kind, ...event });
+    shown[kind] = id;
+  };
+  if (plan.sent_back) tell("sent-back", `${plan.sent_back.version} ${plan.sent_back.at}`, plan.sent_back, plan.state === "draft");
+  if (plan.accepted) tell("accepted", `${plan.version} ${plan.accepted.at} ${list(plan.filed).length}`, { version: plan.version, by: plan.accepted.by, at: plan.accepted.at });
+  if (d && !planKnown(d, plan)) tell("plan", `${plan.version} ${plan.written_at}`, { version: plan.version, by: plan.written_by, at: plan.written_at });
+  const passed = d && plan.copy_of === null && passedOver(Math.max(d.project.version ?? 0, Number.parseInt(before.plan, 10) || 0), plan.version);
+  if (passed && planKnown(d, plan)) tell("passed", passed, { version: passed });
+  if (session) tell("session", session.version, session);
+  if (spec) tell("spec", spec.version, spec);
+  const last = anew ? (d?.project?.heard ?? 0) : Math.max(d?.project?.heard ?? 0, before.said ?? 0);
+  for (const r of list(plan.said)) if (r.number > last) events.push({ ...r, said: r.kind, kind: "said" });
+  shown.said = Math.max(before.said ?? 0, last, ...list(plan.said).map((r) => r.number));
+  return { events, shown };
+}
+
+// ---------------------------------------------------------------------------
 // The checks
 
 const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x.title ? ` (${x.key})` : ""}`;
@@ -343,8 +390,9 @@ const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x
  * refuse. With `forward` (the plan is about to be put forward for people to
  * accept): also what would leave the agent that builds a log guessing, since
  * accepting files every log as it is. `labels`: the board's, when known.
+ * `items`: the checklist of the mode's page, all of which a plan put forward has.
  */
-export function checkPlan(d, files, { forward = false, labels = null, done = "" } = {}) {
+export function checkPlan(d, files, { forward = false, labels = null, done = "", items = [] } = {}) {
   const errors = [];
   const warnings = [];
   const plan = buildPlan(d, files);
@@ -402,7 +450,8 @@ export function checkPlan(d, files, { forward = false, labels = null, done = "" 
   if (!some(done)) errors.push("The project has no done statement: ask for it and save it (project-plan.mjs set)");
   if (!some(files?.spec)) errors.push(`There is no ${PROJECT_SPEC} beside the draft: write what is built and what was decided`);
   for (const r of list(d.readiness)) if (r.state === "open") errors.push(`"${r.title}" is still open: settle it, or write down what is assumed`);
-  if (!list(d.readiness).length) errors.push("The readiness checklist is empty");
+  const lacking = items.filter((x) => !list(d.readiness).some((r) => r?.id === x.id));
+  if (lacking.length) errors.push(`The checklist lacks ${lacking.map((x) => `"${x.title}" (${x.id})`).join(", ")}: add each to readiness, settled or assumed`);
   if (!plan.logs.length) errors.push("The plan has no logs, so there is nothing to accept");
   const titles = new Map();
   const unwritten = [];
@@ -521,8 +570,11 @@ export function merge(draft, patch) {
 /** What a session holds that would be lost with this Mac: one fingerprint for all of it. */
 export function contentDigest(d, files) {
   const { project, updated_at, ...rest } = d;
-  return digest([rest, project?.heard ?? 0, files.briefs, files.spec ?? ""]);
+  return digest([rest, project?.heard ?? 0, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
 }
+
+/** Whether Logbook has all of it. The plan there moves the status between these three; that is nothing of this Mac's. */
+export const isSaved = (d, files) => [d.status, "drafting", "ready", "filed"].some((status) => contentDigest({ ...d, status }, files) === d.project?.saved);
 
 /**
  * The session as a spec: what stands where, for people, then one line that holds
@@ -531,7 +583,7 @@ export function contentDigest(d, files) {
  * fingerprint of who saved it, never their address.
  */
 export function sessionText(d, files, { by, facts = {}, stored = null }) {
-  const { specs, sent, saved, version, written_at, state, ...project } = d.project;
+  const { specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
   const plan = buildPlan(d, files);
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));

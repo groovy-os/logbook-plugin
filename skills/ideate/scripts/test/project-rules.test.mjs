@@ -9,12 +9,12 @@ import {
   LIMITS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
   planDigest, planTable, projectRef, projectSlug, readBrief, readSession, sessionText,
 } from "../project-rules.mjs";
-import { auditReadyDraft, brief, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
+import { PROJECT_PAGE, auditReadyDraft, brief, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
 
 const check = (d) => checkDraft(JSON.stringify(d));
 const errorsOf = (d) => check(d).errors.map((e) => `${e.key}: ${e.message}`);
 const labels = ["backend", "front-end"];
-const forward = (d = projectDraft(), files = projectFiles(), over = {}) => checkPlan(d, files, { forward: true, labels, done: "Anyone can rent a plot.", ...over });
+const forward = (d = projectDraft(), files = projectFiles(), over = {}) => checkPlan(d, files, { forward: true, labels, done: "Anyone can rent a plot.", items: checklist(PROJECT_PAGE), ...over });
 const only = (list, words) => {
   assert.equal(list.length, 1, JSON.stringify(list, null, 1));
   assert.match(list[0], words);
@@ -105,7 +105,7 @@ describe("what a session sends", () => {
     assert.equal(draft.status, "asking");
     assert.deepEqual(draft.said, ["More."]);
     assert.deepEqual(draft.questions.map((q) => [q.key, q.answer]), [["same-plot", "First to pay"], ["price", "By size"], ["new", undefined]]);
-    assert.deepEqual(draft.readiness.map((r) => [r.id, r.state, r.evidence]).at(1), ["limits", "person", "One price for every plot."]);
+    assert.deepEqual(draft.readiness.map((r) => [r.id, r.state, r.evidence]).find(([id]) => id === "limits"), ["limits", "person", "One price for every plot."]);
     assert.deepEqual([draft.plan.logs[1].size, draft.plan.logs[1].title, draft.plan.logs.length, draft.plan.epics.length], ["S", "Hold a plot", 4, 3]);
   });
   test("a key that is mistyped, or not the session's to write, is refused by name", () => {
@@ -196,7 +196,7 @@ describe("a brief, as people write it", () => {
     const whole = buildPlan(d, projectFiles()).logs.find((l) => l.key === "pay").description;
     assert.match(whole, /^## Size \/ risk tier\n\*\*Tier:\*\* M\n\n## Problem\nPeople promise to pay and don't\./);
     assert.match(whole, /## Acceptance criteria\n- \[ \] Pay for a plot: someone can see it happened\n\n## Touches\n\*\*acme\/plots\*\*\n- `lib\/plots.ts` — changed \(renting has no lock today\)/);
-    assert.match(whole, /## Rules for the whole project\n- \*\*Limits:\*\* One price for every plot\.\n- \*\*Must not change:\*\* The chair can still rent out a plot by hand\./);
+    assert.match(whole, /## Rules for the whole project\n- \*\*Limits:\*\* One price for every plot\.\n- \*\*May change:\*\* [^\n]+\n- \*\*Must not change:\*\* The chair can still rent out a plot by hand\./);
     assert.match(whole, /## Assumptions\n- One price for every plot, until the committee decides\.$/);
     // an assumption that names its logs is in those only
     assert.match(buildPlan(d, projectFiles()).logs[0].description, /## Assumptions\nNone: every decision was made in the session\.$/);
@@ -274,7 +274,9 @@ describe("before it is put forward", () => {
     ["an epic without logs", (d) => d.plan.epics.push({ key: "later", title: "Later", summary: "s", overview: "o" }), /^Epic "Later" \(later\) has no logs/],
     ["an epic without an overview", (d) => delete d.plan.epics[0].overview, /^Epic "Booking" \(booking\) has no overview/],
     ["a label the board doesn't have", (d) => (d.plan.logs[1].labels = ["Back End"]), /^Log "Hold a plot" \(hold\): the board has no label "back-end"\. It has backend, front-end/],
-    ["an item still open", (d) => (d.readiness[0] = { ...d.readiness[0], state: "open" }), /^"Choices the code leaves open" is still open/],
+    ["an item still open", (d) => (d.readiness[0] = { ...d.readiness[0], state: "open" }), /^"What done looks like" is still open/],
+    ["an item of the checklist that was left out", (d) => (d.readiness = d.readiness.filter((r) => !["limits", "cannot-be-undone"].includes(r.id))), /^The checklist lacks "Limits" \(limits\), "Guesses that can't be undone" \(cannot-be-undone\): add each/],
+    ["no checklist at all", (d) => (d.readiness = []), /^The checklist lacks "What done looks like" \(done-statement\).*\(needs-a-person\)/],
     ["an assumption no log has", (d) => (d.assumptions[0].logs = []), /^The assumption "One price.*is in no log/],
     ["a summary over the limit", (d) => (d.plan.logs[1].summary = "x".repeat(121)), /^Log "Hold a plot" \(hold\): its summary is 121 characters, and Logbook takes at most 120/],
     ["a criterion over the limit", (d) => (d.plan.logs[1].acceptance = ["x".repeat(501)]), /^Log "Hold a plot" \(hold\): criterion 1 is 501 characters/],
@@ -350,7 +352,7 @@ describe("the session on the project", () => {
 });
 
 describe("the page and the rules agree", () => {
-  const page = readFileSync(new URL("../../references/modes/project.md", import.meta.url), "utf8");
+  const page = PROJECT_PAGE;
   test("the checklist a session starts with is the page's table", () => {
     const items = checklist(page);
     assert.deepEqual(items.map((r) => r.id), ["done-statement", "date", "who-and-job", "where-it-lives", "data-and-migrations", "permissions-and-tenancy", "first-version", "order", "states-and-edges", "tests", "choices", "limits", "may-change", "must-not-change", "cannot-be-undone", "needs-a-person"]);
