@@ -2,8 +2,8 @@
 // their own, and the script run there as a session runs it.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, fork, spawn } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,32 +15,65 @@ export const SCRIPT = join(SKILL, "scripts", "project-plan.mjs");
 export const DRAFT = join(SKILL, "scripts", "draft.mjs");
 export const DONE = "Anyone can rent a free plot and pay for it, without phoning.";
 
-/** A Mac with a person's own Logbook entry and a checkout of an invented repo. */
-export function mac(t, url, who = "ana") {
+/** The checkout every Mac here has a copy of. */
+let checkout = null;
+function checkedOut() {
+  if (checkout) return checkout;
+  checkout = mkdtempSync(join(tmpdir(), "ideate-checkout-"));
+  process.on("exit", () => rmSync(checkout, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: checkout });
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/plots.git"], { cwd: checkout });
+  return checkout;
+}
+
+/** Processes that take one command after another (warm.mjs), as many as are busy at once. */
+const idle = [];
+async function warm(job) {
+  const p = idle.pop() ?? fork(join(dirname(fileURLToPath(import.meta.url)), "warm.mjs"), { stdio: ["ignore", "inherit", "inherit", "ipc"], execArgv: [] });
+  for (const x of [p, p.channel]) x.ref();
+  try {
+    return await new Promise((resolve, reject) => {
+      p.once("message", resolve);
+      p.once("exit", (code) => reject(new Error(`the process for the commands ended with ${code}`)));
+      p.send(job);
+    });
+  } finally {
+    p.removeAllListeners("message").removeAllListeners("exit");
+    for (const x of [p, p.channel]) x?.unref();
+    if (p.connected) idle.push(p);
+  }
+}
+
+/**
+ * A Mac with a person's own Logbook entry and a checkout of an invented repo.
+ * `quick`: its commands run in a process that is there already (warm.mjs).
+ */
+export function mac(t, url, who = "ana", { quick = false } = {}) {
   const HOME = mkdtempSync(join(tmpdir(), "ideate-project-"));
   t.after(() => rmSync(HOME, { recursive: true, force: true }));
   const repo = join(HOME, "work");
-  mkdirSync(repo);
-  execFileSync("git", ["init", "-q"], { cwd: repo });
-  execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/plots.git"], { cwd: repo });
+  cpSync(checkedOut(), repo, { recursive: true });
   const entry = (to, key = who) => ({ logbook: { type: "http", url: to, ...(key && { headers: { Authorization: `Bearer ${KEYS[key]}` } }) } });
   const connect = (config) => writeFileSync(join(HOME, ".claude.json"), JSON.stringify(config));
   if (who) connect({ mcpServers: entry(url) });
-  const env = { PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME };
-  const node = (script, args, input = "") =>
-    new Promise((resolve) => {
-      const p = spawn(process.execPath, [script, ...args], { cwd: self.cwd, env: { ...env, ...self.env } });
+  const answer = ({ code, out, err }) => ({ code, out, err, is: (k) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1], all: (k) => [...out.matchAll(new RegExp(`^${k}=(.*)$`, "gm"))].map((m) => m[1]) });
+  const node = async (script, args, input = "") => {
+    const env = { ...self.base, ...self.env };
+    if (quick) return answer(await warm({ script, args, cwd: self.cwd, env, input: typeof input === "string" ? input : JSON.stringify(input) }));
+    return new Promise((resolve) => {
+      const p = (self.child = spawn(process.execPath, [script, ...args], { cwd: self.cwd, env }));
       let out = "";
       let err = "";
       p.stdout.on("data", (d) => (out += d));
       p.stderr.on("data", (d) => (err += d));
-      p.on("close", (code) => resolve({ code, out, err, is: (k) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1], all: (k) => [...out.matchAll(new RegExp(`^${k}=(.*)$`, "gm"))].map((m) => m[1]) }));
+      p.on("close", (code) => resolve(answer({ code, out, err })));
       p.stdin.on("error", () => {});
       Promise.resolve(input).then((x) => p.stdin.end(typeof x === "string" ? x : JSON.stringify(x)));
     });
+  };
   const path = join(HOME, ".logbook", "ideate", "plots", "plots-prj-4", "draft.json");
   const self = {
-    HOME, repo, cwd: repo, path, env: {}, node, entry, connect,
+    HOME, repo, cwd: repo, path, env: {}, base: { PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME }, node, entry, connect,
     run: (cmd, args = [], input) => node(SCRIPT, [cmd, ...(["open", "list"].includes(cmd) ? [] : ["--draft", path]), ...args], input),
     open: (...args) => self.run("open", ["PRJ-4", ...args]),
     draft: () => JSON.parse(readFileSync(path, "utf8")),
@@ -59,8 +92,8 @@ export const whole = () => {
   return { status, pitch, touches, questions, readiness, assumptions, ui_label, plan };
 };
 /** A Mac whose session has a whole plan and its briefs, saved. */
-export async function planned(t, book, who = "ana") {
-  const m = mac(t, book.url, who);
+export async function planned(t, book, who = "ana", how = {}) {
+  const m = mac(t, book.url, who, how);
   assert.equal((await m.open()).code, 0);
   m.briefs(projectFiles().briefs);
   writeFileSync(join(dirname(m.path), "project-spec.md"), projectFiles().spec);

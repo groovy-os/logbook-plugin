@@ -550,6 +550,8 @@ describe("accepted", () => {
   });
 });
 
+const QUICK = { quick: true }; // in processes that are there already: these are many
+
 describe("what happened there since is told by whichever command comes next", () => {
   const TITLE = "Pay by card";
   const bo = { name: "Bo" };
@@ -634,7 +636,7 @@ describe("what happened there since is told by whichever command comes next", ()
   before(async () => {
     const t = { after: (fn) => cleanups.push(fn) };
     const book = await fakeLogbook(t, { done: DONE });
-    const m = await planned(t, book);
+    const m = await planned(t, book, "ana", QUICK);
     await m.run("put-forward");
     await m.run("save", [], { "+logs": [{ key: "pay", title: TITLE }] });
     m.briefs({ pay: `${projectFiles().briefs.pay}\n\nCards only.` });
@@ -643,7 +645,7 @@ describe("what happened there since is told by whichever command comes next", ()
   after(() => cleanups.forEach((fn) => fn()));
   const start = async (t) => {
     const book = await fakeLogbook(t, { from: seed.state });
-    const m = mac(t, book.url);
+    const m = mac(t, book.url, "ana", QUICK);
     cpSync(seed.folder, dirname(m.path), { recursive: true });
     writeFileSync(m.path, readFileSync(m.path, "utf8").replaceAll(seed.server, new URL(book.url).origin)); // the same Logbook, at another port
     return [book, m];
@@ -797,7 +799,7 @@ describe("what happened there since is told by whichever command comes next", ()
   test("a project's spec that was there before anyone planned is someone's too", async (t) => {
     const book = await fakeLogbook(t, { done: DONE });
     spec(book, "project-spec.md", "Bo's");
-    const m = mac(t, book.url);
+    const m = mac(t, book.url, "ana", QUICK);
     assert.match(news(await m.open()), /^- Bo changed project-spec\.md on the project \(version 1\)/m);
     m.briefs(projectFiles().briefs);
     writeFileSync(join(dirname(m.path), "project-spec.md"), projectFiles().spec);

@@ -16,6 +16,8 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * its requests unread, until it is mended with false), `before(name, fn)` and `after(name, fn)` (something else
  * happens first, or right after it, once),
  * `answer(name, status, type, body)` (it can't, once: this comes back instead),
+ * `stop(kill, n, unheard)` (the Mac stops once `n` writes have landed: before the
+ * next one is sent or, `unheard`, before it hears of the last),
  * `messages` (put in front of the next answer), `page` (how many answers one read
  * gives), `rows` (how many logs one page of the list gives), `person` (what people
  * do in the app), `state()` (all it holds, to give
@@ -41,6 +43,9 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   self.before = (name, fn) => firsts.set(name, fn);
   self.after = (name, fn) => nexts.set(name, fn);
   self.answer = (name, ...reply) => answers.set(name, reply);
+  let stop = null;
+  const halt = (req) => (stop.kill(), (stop = null), req.socket.destroy());
+  self.stop = (kill, left, unheard = false) => (stop = { kill, left, unheard });
   self.state = () => structuredClone({ clock, project, specs: [...specs], versions, said, logs });
 
   const latest = () => versions.at(-1);
@@ -152,6 +157,8 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       const me = PEOPLE[(req.headers.authorization ?? "").replace("Bearer ", "")];
       if (!me) return res.writeHead(401).end("{}");
       if (cuts.has(name)) return req.socket.destroy();
+      const writes = ["update_project", "write_project_plan"].includes(name);
+      if (writes && stop?.left === 0 && !stop.unheard) return halt(req);
       if (firsts.has(name)) (firsts.get(name)(), firsts.delete(name));
       self.calls.push({ name, args, by: me.name });
       if (answers.has(name)) {
@@ -164,6 +171,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       else if (off && /project/.test(name)) v = { error: "not_enabled", message: "Projects are not switched on." };
       else if (self.busy > 0 && /^write/.test(name)) (self.busy -= 1), (v = { error: "busy", message: "busy", retry_after_seconds: 0.01 });
       else v = structuredClone(tools[name](args, me));
+      if (writes && stop && (stop.left -= 1) === 0 && stop.unheard) return halt(req);
       if (nexts.has(name)) (nexts.get(name)(), nexts.delete(name));
       if ((lost.get(name) ?? 0) > 0) {
         lost.set(name, lost.get(name) - 1);

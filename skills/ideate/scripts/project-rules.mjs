@@ -132,8 +132,7 @@ function uncomment(lines, i, open) {
     }
     let end = closes(m[0], line, next.lastIndex);
     if (end < 0) {
-      const stop = lines.findIndex((l, n) => n > i && NEW_BLOCK.test(l));
-      if (closes(m[0], lines.slice(i + 1, stop < 0 ? undefined : stop).join("\n")) >= 0) return [text + line.slice(at), m[0]];
+      for (let n = i + 1; n < lines.length && !NEW_BLOCK.test(lines[n]); n++) if (closes(m[0], lines[n]) >= 0) return [text + line.slice(at), m[0]];
       end = next.lastIndex;
     }
     text += line.slice(at, end);
@@ -685,9 +684,10 @@ export const isSaved = (d, files) => [d.status, "drafting", "ready", "filed"].so
 
 /**
  * The session as a spec: what stands where, for people, then one line that holds
- * the draft and every brief the plan on Logbook doesn't have (`stored`, as it was
- * read), so nothing depends on which of the two was saved last. `by`: a
- * fingerprint of who saved it, never their address.
+ * the draft, every brief the plan on Logbook doesn't have (`stored`, as it was
+ * read) and the project's spec with the version of it this session last knew, so
+ * nothing depends on which of the three was saved last. `by`: a fingerprint of who
+ * saved it, never their address.
  */
 export function sessionText(d, files, { by, facts = {}, stored = null }) {
   const { server, specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
@@ -695,7 +695,7 @@ export function sessionText(d, files, { by, facts = {}, stored = null }) {
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));
   const briefs = Object.fromEntries(Object.entries(files.briefs ?? {}).filter(([key]) => !kept.has(key) || kept.get(key) !== built.get(key)));
-  const line = `${MARK}${JSON.stringify({ by, draft: { ...d, project }, briefs }).slice(1)}`
+  const line = `${MARK}${JSON.stringify({ by, draft: { ...d, project }, briefs, spec: { version: specs?.[PROJECT_SPEC] ?? 0, text: files.spec ?? null } }).slice(1)}`
     .replace(HALF, "\ufffd")
     .replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const block = (title, lines, none) => `## ${title}\n${lines.length ? lines.map((x) => `- ${x}`).join("\n") : none}`;
@@ -716,16 +716,18 @@ export function sessionText(d, files, { by, facts = {}, stored = null }) {
 export const STEP = { understanding: "the goal", reading: "reading the code", asking: "questions", drafting: "the plan", ready: "put forward, waiting for the team", filed: "accepted and filed" };
 
 /**
- * The record in a planning-session spec, as { by, draft, briefs }; null when it
- * has none that can be read. Anyone on the team can write that spec, and a
- * brief's key becomes a file's name: only what is a key is let through.
+ * The record in a planning-session spec, as { by, draft, briefs, spec }; null when
+ * it has none that can be read. `spec` is null in one an earlier plugin saved.
+ * Anyone on the team can write that spec, and a brief's key becomes a file's name:
+ * only what is a key is let through.
  */
 export function readSession(text) {
   const line = String(text ?? "").split("\n").findLast((l) => l.startsWith(MARK));
   try {
     const v = JSON.parse(line);
     if (!isObject(v.draft) || !isObject(v.briefs)) return null;
-    return { by: v.by, draft: v.draft, briefs: Object.fromEntries(Object.entries(v.briefs).filter(([key, x]) => PLAN_KEY_RE.test(key) && typeof x === "string")) };
+    const spec = Number.isInteger(v.spec?.version) ? { version: v.spec.version, text: typeof v.spec.text === "string" ? v.spec.text : null } : null;
+    return { by: v.by, draft: v.draft, briefs: Object.fromEntries(Object.entries(v.briefs).filter(([key, x]) => PLAN_KEY_RE.test(key) && typeof x === "string")), spec };
   } catch {
     return null;
   }

@@ -56,7 +56,7 @@ import {
   PROJECT_SPEC, SESSION_SPEC, STEP, answeredSince, briefsOf, buildPlan, checkPlan, checklist, cleanLine, contentDigest, digest, draftFromPlan, holdsPlan,
   isSaved, merge, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText,
 } from "./project-rules.mjs";
-import { advice, bearing, factsOf, isFact, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
+import { advice, bearing, factsOf, isFact, isMe, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
 
 const USAGE = `usage:
   node project-plan.mjs list [--board <slug>]
@@ -251,7 +251,7 @@ async function call(conn, name, args) {
 
 async function whoami(conn) {
   const v = await call(conn, "whoami", {});
-  return { name: v.name || "you", id: digest(`ideate:${v.email || v.name}`).slice(0, 16), board: v.project?.slug ?? null };
+  return { name: v.name || "you", named: Boolean(v.name), id: digest(`ideate:${v.email || v.name}`).slice(0, 16), board: v.project?.slug ?? null };
 }
 
 const readProject = (conn, ref) => call(conn, "get_project", { board: conn.board, project: ref });
@@ -333,11 +333,12 @@ const EMPTY = { briefs: {}, spec: null };
  * What Logbook holds takes the place of this Mac's draft and briefs. No draft is
  * replaced any other way, so whatever would be lost is always set aside first,
  * and said. `kept`: this is the session as it was last saved there, and what this
- * Mac had may be one of its earlier saves.
+ * Mac had may be one of its earlier saves. `landed`: its spec is there as well, so
+ * the next save has nothing left to send.
  */
-function replace(s, next, files, { kept = false } = {}) {
+function replace(s, next, files, { kept = false, landed = true } = {}) {
   if (files !== s.files) files = { ...files, briefs: Object.fromEntries(Object.entries(files.briefs).map(([key, text]) => [key, `${text.trimEnd()}\n`])) };
-  if (kept) next = { ...next, project: { ...next.project, saved: contentDigest(next, files) } };
+  if (kept && landed) next = { ...next, project: { ...next.project, saved: contentDigest(next, files) } };
   const [wrong] = checkDraft(JSON.stringify(next)).errors;
   if (wrong) throw new CannotRun(`what ${s.ref} holds on Logbook can't be worked on from this Mac (${wrong.key}: ${wrong.message}). Nothing on this Mac was changed`);
   const all = { ...files, spec: files.spec ?? s.files.spec }; // a spec only this Mac has stays
@@ -457,31 +458,40 @@ function closedWords(ref, status, plan) {
   return `${is}${waits}. What was planned is kept on the project and on this Mac. If it should go on, tell me and I open it again; if not, we end here.`;
 }
 
+/** The version of the project's spec a saved session knew. One an earlier plugin saved doesn't say: then what its own writer saved is its own, unless someone else was the last to write in it. */
+const specKnown = (stored, there) => stored?.spec?.version ?? (stored && !stored.theirs && there.saved_by === stored.saved_by ? there.version : 0);
+
 /**
  * Where the project stands, and what of it is new to this session. `s` is the
  * session on this Mac ({ path, ref, d, files }; `d` null when it has none).
  *
  * Returns { project, logs, plan, session, spec, stored, events, shown }: `session`
  * and `spec` are someone else's save this Mac doesn't have, or null; `stored` the
- * session on the project (always with `anew`, else only a newer one).
+ * session on the project (always with `anew`, else only a newer one). `mine` on
+ * either: the leader saved it, by its own record and by what Logbook says, since
+ * anyone on the team can write in it.
  */
 async function readAll(conn, s, anew = false) {
   const now = { project: await readProject(conn, s.ref), session: null, spec: null, stored: null };
   for (const [what, name] of [["session", SESSION_SPEC], ["spec", PROJECT_SPEC]]) {
     const there = (now.project.specs ?? []).find((x) => x.name === name);
-    // A session that starts with neither a draft nor a saved one has no spec of its own: the one there is someone's.
-    const newer = there && (s.d ? there.version > (s.d.project.specs?.[name] ?? 0) : what === "spec" && !now.stored);
+    const newer = there && there.version > (s.d ? (s.d.project.specs?.[name] ?? 0) : what === "spec" ? specKnown(now.stored, there) : 0);
     if (!newer && !(there && anew && what === "session")) continue;
     const { text, version, saved_by, saved_at } = await readSpec(conn, s.ref, name);
     const record = what === "session" ? readSession(text) : null;
-    if (what === "session") now.stored = record && { ...record, version, saved_by, saved_at };
-    if (!newer) continue;
-    // Newer, and in this session's own words: a save whose answer was lost. Or the spec was brought in line with theirs.
-    if (s.d && (digest(text) === s.d.project.sent?.[name] || (what === "spec" && text.trim() === s.files.spec?.trim()))) s.d = { ...s.d, project: { ...s.d.project, specs: { ...s.d.project.specs, [name]: version } } };
-    else now[what] = { version, by: saved_by, at: saved_at, mine: record?.by === conn.me.id };
+    const theirs = record?.by === conn.me.id && conn.me.named && !isMe(saved_by, conn.me.name); // someone else wrote in the leader's session
+    const mine = record?.by === conn.me.id && !theirs;
+    if (record) now.stored = { ...record, version, saved_by, saved_at, mine, theirs };
+    else if (what === "session" && !s.d) now.unread = { version, by: saved_by, at: saved_at };
+    // Without a draft the saved session isn't newer than anything: it is where the planning stands.
+    if (!newer || (what === "session" && !s.d && !theirs)) continue;
+    // In this session's own words: a save whose answer was lost, or that landed as the Mac stopped. Or the spec was brought in line with theirs.
+    const own = what === "session" ? null : s.d ? s.files.spec : now.stored?.spec?.text;
+    if (digest(text) !== s.d?.project.sent?.[name] && (own == null || text.trim() !== own.trim())) now[what] = { version, by: saved_by, at: saved_at, mine };
+    else if (s.d) s.d = { ...s.d, project: { ...s.d.project, specs: { ...s.d.project.specs, [name]: version } } };
   }
   // Weighed here, or by the same person on another Mac, or in the session this Mac is about to go on with.
-  const there = now.stored && (!s.d || now.stored.by === conn.me.id) ? now.stored.draft.project?.heard : 0;
+  const there = now.stored && (!s.d || now.stored.mine) ? now.stored.draft.project?.heard : 0;
   const heard = Math.max(s.d?.project.heard ?? 0, Number.isInteger(there) ? there : 0);
   const rows = await readLogs(conn, s.ref); // before the plan: what an acceptance files meanwhile is then known as filed
   now.plan = await readPlan(conn, s.ref, anew ? heard : Math.max(heard, s.d.project.shown?.said ?? 0));
@@ -660,9 +670,11 @@ async function open(args) {
         return "taken-over";
       }
       if (stored) {
-        const mine = stored.by === conn.me.id;
+        const { mine } = stored;
         if (!mine && !args.takeOver && plan.state !== "accepted") {
           const name = who(stored.saved_by);
+          if (stored.theirs) throw new Stop("someone-planning", `${name} changed your planning session for ${ref} on Logbook, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Go on from it as it stands now, or leave it? Every version stays on the project.`);
+          if (isMe(stored.saved_by, conn.me.name)) throw new Stop("someone-planning", `The planning session on ${ref} was begun by someone else, and you were the last to write in it, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Take it over from where it stands, or leave it to them? If you take it over, tell them.`);
           throw new Stop("someone-planning", `${name} is planning ${ref} already; their session was last saved ${when(stored.saved_at)}, at the step "${STEP[stored.draft.status] ?? stored.draft.status}". You can leave it to them and answer or comment on the plan, or take over from where it stands. ${name} isn't told by that alone: once you have saved something, their session says so the next time it looks or saves. So tell them too.`);
         }
         await restore();
@@ -709,11 +721,16 @@ async function open(args) {
       const { errors } = checkDraft(JSON.stringify({ ...stored.draft, slug }));
       if (errors.length) throw new CannotRun(`the planning session saved on ${ref} can't be read by this plugin (${errors[0].key}: ${errors[0].message}); update the plugin and open it again. Nothing on this Mac was changed`);
       const heard = Math.max(stored.draft.project?.heard ?? 0, s.d?.project.heard ?? 0);
-      const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server, specs: versions(), heard, shown: now.shown } };
-      const files = { briefs: { ...briefsOf(d, plan.plan), ...stored.briefs }, spec: await specText() };
+      // The project's spec as this session has it. It may never have landed there, or someone's may be on top of it.
+      const there = await specText();
+      const spec = stored.spec ? stored.spec.text : there;
+      const landed = (spec ?? "").trim() === (there ?? "").trim();
+      const specs = landed ? versions() : { ...versions(), [PROJECT_SPEC]: stored.spec.version };
+      const d = { ...stored.draft, slug, project: { ...stored.draft.project, ref, board: conn.board, server: conn.server, specs, heard, shown: now.shown } };
+      const files = { briefs: { ...briefsOf(d, plan.plan), ...stored.briefs }, spec };
       const rewritten = plan.version !== null && plan.copy_of === null && plan.state !== "accepted" && plan.written_at > stored.saved_at && planDigest(buildPlan(d, files)) !== planDigest(plan.plan);
       if (rewritten) return fromPlan(d, files.spec);
-      replace(s, placed(d, files), files, { kept: true });
+      replace(s, placed(d, files), files, { kept: true, landed });
     }
   });
 }

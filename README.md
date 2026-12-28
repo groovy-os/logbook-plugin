@@ -312,7 +312,9 @@ several epics and their logs in build order, each with a full brief.
   plan waits safely until then.
 - **Two people at once:** the second is told who is planning and where it stands. The first is
   told, at their session's next step, once someone else has saved it. Nothing is written over
-  unasked, and every version of the session, the spec and the plan is kept.
+  unasked, and every version of the session, the spec and the plan is kept. The project's goal,
+  done statement and date have no versions in Logbook: if two people change one of them in the
+  same moment, the later one stands.
 - It needs your Logbook key, or the `logbook` command line signed in: a script saves the plan.
 
 **A security audit** (`/logbook:ideate security`, or pick it when the session asks) reads

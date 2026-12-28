@@ -210,7 +210,7 @@ Give the person `say=`, let them choose, never choose for them:
 | `newer-spec` | Theirs: read it (`get_project` with `spec`), bring `project-spec.md` in line, then `put-forward … --over`. Ours: the same command with `--over` |
 | `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
 | `closed` | As `closed=`, above |
-| `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4 --draft <own_draft=>` for the one here; or, for a draft that names no server, `open`, and `--take-over` if they say this is the right one |
+| `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4` for the one here, again with `--draft` and the path if it prints `own_draft=`; or, for a draft that names no server, `open`, and `--take-over` if they say this is the right one |
 | `accepted` | It is filed and locked. Show the refs and end |
 | `no-answer`, `unavailable` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
 | any other | `say=` holds Logbook's own reason |

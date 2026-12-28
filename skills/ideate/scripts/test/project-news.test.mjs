@@ -162,7 +162,7 @@ const seeds = {};
 async function start(t, name) {
   const { state, folder, server } = seeds[name];
   const book = await fakeLogbook(t, { from: state });
-  const m = mac(t, book.url);
+  const m = mac(t, book.url, "ana", { quick: true });
   cpSync(folder, dirname(m.path), { recursive: true });
   writeFileSync(m.path, readFileSync(m.path, "utf8").replaceAll(server, new URL(book.url).origin)); // the same Logbook, at another port
   return [book, m];
@@ -255,10 +255,12 @@ describe("what others put into the project, or took out of it", () => {
     const r = await m.open();
     assert.match(news(r), /^- LOG-7 "Swap plots between renters" is in the project now, put there by Bo, .*:\n  > Two renters asked\.$/m);
     assert.match(r.is("note"), /Compare each log that joined with the plan\. Is one the same work\? Then ask which of the two stays; recommend the one on the board/);
-    assert.deepEqual([r.all("filed_before").length, r.all("in_project")], [6, []]);
+    assert.match(news(r), /^- Logbook filed 6 of the plan's epics and logs: /m);
+    assert.deepEqual([r.all("filed_before"), r.all("in_project")], [[], []]); // not a second time
     assert.deepEqual((await m.run("save", [], { "+logs": [swap] })).code, 0);
     m.briefs({ swap: projectFiles().briefs.table });
-    assert.deepEqual((await m.open()).all("in_project"), ["LOG-7 Swap plots between renters, by Bo: Two renters asked."]); // the state, every time
+    const again = await m.open();
+    assert.deepEqual([again.all("filed_before").length, again.all("in_project")], [6, ["LOG-7 Swap plots between renters, by Bo: Two renters asked."]]); // the state, every time
     book.person.put("Bo", "Hoses", "Two leak.");
     const stop = await m.run("put-forward");
     assert.match(stop.is("say"), /^Nothing is put forward yet: LOG-8 joined the project since you last heard\. Shall I change the plan/);
@@ -270,7 +272,8 @@ describe("what others put into the project, or took out of it", () => {
     book.person.put("Bo", "The old page", "As it is.");
     const m = mac(t, book.url);
     const first = await m.open();
-    assert.deepEqual([first.is("new"), first.all("in_project")], ["0", ["LOG-1 The old page, by Bo: As it is."]]);
+    assert.equal(news(first), "- Here is where the project stands. What changed since you last looked can't be told: no planning session is saved on it\n");
+    assert.deepEqual(first.all("in_project"), ["LOG-1 The old page, by Bo: As it is."]);
     book.person.put("Ana", "Swap plots", "");
     assert.match(news(await m.run("save", [], {})), /^- LOG-2 "Swap plots" is in the project now, filed by Ana \(the leader\)$/m);
   });

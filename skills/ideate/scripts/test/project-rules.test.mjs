@@ -429,6 +429,7 @@ describe("a plan read back into a draft", () => {
   test("a field this script has never heard of goes back too", () => {
     const plan = { ...stored(buildPlan(projectDraft(), projectFiles())), phases: ["spring"] };
     plan.logs[2].reviewer = "Bo";
+    plan.jobs = [{ name: "Final review", reviewer: "Bo" }];
     plan.risks = [{ level: "high", note: "Rain", owner: "Ana" }];
     assert.equal(says(back(draftFromPlan(fresh(), plan), plan)), says(plan));
   });
