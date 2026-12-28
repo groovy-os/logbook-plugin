@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ANSWERS, decide, FIELDS, quotes } from "../find-rules.mjs";
+import { ANSWERS, decide, FIELDS, passage } from "../find-rules.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../find.mjs", import.meta.url));
 const run = (input) => spawnSync(process.execPath, [SCRIPT], { input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8" });
@@ -23,6 +23,7 @@ const EXAMPLES = [
   // Needed: filed into the project
   ["the done statement can't be met without it: cards from abroad are declined", find(DONE), { do: "file", needed: true }],
   ["the project's own change brought the fault in: LOG-9 broke the opening hours", find(FAULT), { do: "file", needed: true }],
+  ["the words are copied from a sentence that wraps, and ends in bold", find({ done: "yes", done_statement: "Refunds reach the card **within\na week.**", done_words: "Refunds reach the card within a week." }), { do: "file", needed: true }],
   ["another log of the project can't be built without it: LOG-14 needs a price per hour", find(BLOCKS), { do: "file", needed: true }],
   ["it was recorded before as not needed, and now it can be shown to be", find({ ...DONE, on_list: "yes" }), { do: "file", needed: true }],
 
@@ -36,8 +37,8 @@ const EXAMPLES = [
   ["an answer is a word the rule doesn't know", find({ ...DONE, blocks: "probably" }), { do: "record", needed: true }],
   ["needed, says the agent, with no evidence", find({ done: "yes" }), { do: "record", needed: false }],
   ["the words are not in the done statement", find({ ...DONE, done_words: "They can pay with a voucher." }), { do: "record", needed: false }],
-  ["the words are a piece of a sentence, which says nothing by itself", find({ ...DONE, done_words: "a visitor can" }), { do: "record", needed: false }],
   ["the project has no done statement", find({ ...DONE, done_statement: "" }), { do: "record", needed: false }],
+  ["the done statement is still to be written", find({ ...DONE, done_statement: "## Done when\n\nTBD", done_words: "TBD" }), { do: "record", needed: false }],
   ["the fault is put down to no log", find({ fault: "yes", fault_log: "an old commit" }), { do: "record", needed: false }],
   ["one yes is shown and another is not", find({ ...DONE, blocks: "yes" }), { do: "record", needed: true }],
   ["the log that can't be built without it is the agent's own", find({ blocks: "yes", blocks_log: "LOG-12" }), { do: "record", needed: false }],
@@ -160,7 +161,7 @@ test("two agents, one after the other: the repeats a review found", () => {
 test("the reason names the project and all of the evidence, on one line", () => {
   assert.equal(
     decide(find({ ...DONE, done_words: "They can pay by card,\n and get a receipt by email", ...FAULT, ...BLOCKS })).reason,
-    'Needed by PRJ-4: its done statement says "They can pay by card, and get a receipt by email"; a change made for it brought the fault in (LOG-9); LOG-14 can\'t be built without it.',
+    'Needed by PRJ-4: its done statement says "A visitor can book a bike for a day. They can pay by card, and get a receipt by email." (at "They can pay by card, and get a receipt by email"); a change made for it brought the fault in (LOG-9); LOG-14 can\'t be built without it.',
   );
 });
 
@@ -168,16 +169,66 @@ test("yes and no may be written as JSON's true and false, and refs in any case",
   assert.equal(decide(find({ project: "prj-4", brief: false, done: false, fault: true, fault_log: "log-9", blocks: false })).do, "file");
 });
 
-test("the done statement is evidence by the whole sentence or line: line breaks, capitals, bullets and punctuation aside", () => {
-  assert.ok(quotes("they CAN pay\n by card and get a receipt by email", STATEMENT));
-  assert.ok(quotes("Refunds.", STATEMENT), "a whole line, however short");
-  assert.ok(quotes("返金できる", "予約できる\n返金できる"), "in any script");
-  const prose = "A visitor can book a bike, e.g. for a day. Refunds work! 1. The shop sees v2.1 of the list.";
-  for (const yes of ["A visitor can book a bike, e.g. for a day", "Refunds work", "The shop sees v2.1 of the list", prose]) assert.ok(quotes(yes, prose), yes);
-  for (const yes of ["1. Pay by card", "pay by card", "Book a bike"]) assert.ok(quotes(yes, "1. Pay by card\n- [ ] Book a bike"), yes);
-  for (const no of ["for a day", "a visitor can", "1", "1 of the list", "A visitor can book a bike, e.g."]) assert.ok(!quotes(no, prose), no);
-  for (const no of ["", "card", "pay by card", "a visitor can", "- - -", "They can pay by cards, and get a receipt by email.", undefined, 3]) assert.ok(!quotes(no, STATEMENT), String(no));
-  assert.ok(!quotes("Refunds", undefined));
+// What the done statement says at an agent's words, for statements the way people write them.
+const WROTE = `# Bike hire opens
+
+A visitor can book a bike for a day, e.g. for
+a trip. Refunds reach the card **within
+a week.**
+
+Not in this project:
+- Vouchers
+- [ ] Hire by the *hour*
+
+## Shop
+
+1. The shop sees today’s bookings
+2. **It can close a day.** Nobody can book
+   it then
+`;
+const SAYS = [
+  ["a wrapped sentence, copied without the break", WROTE, "Refunds reach the card within a week.", 'Bike hire opens: A visitor can book a bike for a day, e.g. for a trip. Refunds reach the card **within a week.**'],
+  ["a wrapped sentence, copied with the break and the bold", WROTE, "Refunds reach the card **within\na week.**", 'Bike hire opens: A visitor can book a bike for a day, e.g. for a trip. Refunds reach the card **within a week.**'],
+  ["a tail that says nothing alone", WROTE, "a week.", 'Bike hire opens: A visitor can book a bike for a day, e.g. for a trip. Refunds reach the card **within a week.**'],
+  ["a quote over two sentences", WROTE, "for a trip. Refunds reach", 'Bike hire opens: A visitor can book a bike for a day, e.g. for a trip. Refunds reach the card **within a week.**'],
+  ["an item, under the line that leads into it", WROTE, "- vouchers", "Not in this project: Vouchers"],
+  ["an item with a box and emphasis", WROTE, "- [ ] Hire by the hour", "Not in this project: Hire by the *hour*"],
+  ["the line that leads into items: all of them", WROTE, "Not in this project:", "Not in this project: Vouchers / Hire by the *hour*"],
+  ["a numbered item under a heading, straight quotes for curly", WROTE, "the shop sees today's bookings", "Shop: 1. The shop sees today’s bookings"],
+  ["a numbered item that wraps, copied with its number", WROTE, "2. It can close a day. Nobody can book it then", "Shop: 2. **It can close a day.** Nobody can book it then"],
+  ["a quote over two items, numbers left out", WROTE, "today's bookings\nIt can close", "Shop: 1. The shop sees today’s bookings / 2. **It can close a day.** Nobody can book it then"],
+  ["a heading: what stands under it", WROTE, "## Shop", "Shop: 1. The shop sees today’s bookings / 2. **It can close a day.** Nobody can book it then"],
+  ["words that stand twice: both places", "- A visitor can book.\n- A visitor can pay.\n- The shop can close.", "a visitor can", "A visitor can book. / A visitor can pay."],
+  ["one long sentence with no full stop", "A visitor books a bike, pays by card and gets a receipt", "PAYS  by card", "A visitor books a bike, pays by card and gets a receipt"],
+  ["a title with no mark of its own", "Done when\n\nA visitor can book.\n\nThey can pay.", "they can pay", "Done when: They can pay."],
+  ["Danish, wrapped before a date that looks like a number in a list", "Butikken åbner den\n1. maj", "Butikken åbner den 1. maj", "Butikken åbner den / 1. maj"],
+  ["accents typed the other way", "Le café ouvre en mai.".normalize("NFD"), "le café ouvre", "Le café ouvre en mai.".normalize("NFD")],
+  ["Japanese, wrapped, with no spaces between words", "予約できる。返金は\n一週間以内。", "返金は一週間以内", "予約できる。返金は 一週間以内。"],
+  ["Windows line ends", "- Book\r\n- Pay by card\r\n", "pay by card", "Pay by card"],
+];
+for (const [name, statement, quote, says] of SAYS) test(`the done statement, ${name}`, () => assert.equal(passage(quote, statement), says));
+
+test("no honest quote is refused: any run of words that is copied from below a heading is found, and shown", () => {
+  const copied = WROTE.slice(WROTE.indexOf("A visitor"), WROTE.indexOf("## Shop")).split(/(?<=\s)/);
+  const bare = (text) => text.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  for (let from = 0; from < copied.length; from++) for (let to = from + 1; to <= copied.length; to++) {
+    const quote = copied.slice(from, to).join("");
+    if (!bare(quote)) continue;
+    assert.ok(bare(passage(quote, WROTE) ?? "").includes(bare(quote.replace("[ ]", ""))), quote);
+  }
+});
+
+test("words the done statement doesn't have, and a statement that says nothing yet, are no evidence", () => {
+  for (const no of ["They can pay with a voucher", "book a car", "a trip reach", "pay", "ook a bik", "", " - ", "**", undefined, null, 3, ["Vouchers"]]) assert.equal(passage(no, WROTE), null, String(no));
+  for (const nothing of ["", " \n", "---", "TBD", "tbd.", "- TODO", "# Done when", "**Done when:**", "Done when\n\nTBD", "## Done when\n- To be decided\n- n/a", undefined, null, 3])
+    for (const quote of ["Done when", "TBD", "to be decided", String(nothing)]) assert.equal(passage(quote, nothing), null, `${nothing}: ${quote}`);
+  assert.equal(passage("refunds", "- Pay by card\n- TBD\n- Refunds"), "Refunds", "a gap leads into nothing");
+});
+
+test("the reason shows the whole passage, and the words when they are not all of it", () => {
+  const says = (done_words) => decide(find({ done: "yes", done_statement: WROTE, done_words })).reason;
+  assert.equal(says("vouchers"), 'Needed by PRJ-4: its done statement says "Not in this project: Vouchers" (at "vouchers").');
+  assert.equal(decide(find({ done: "yes", done_statement: "- They can pay by card.", done_words: "they can pay\nby card" })).reason, 'Needed by PRJ-4: its done statement says "They can pay by card.".');
 });
 
 // ---------------------------------------------------------------------------

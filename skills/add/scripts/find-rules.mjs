@@ -24,20 +24,73 @@ export const logRef = ref("LOG");
 const word = (v) => (v === true ? "yes" : v === false ? "no" : typeof v === "string" ? v.trim().toLowerCase() : null);
 const line = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
 
-const words = (v) => (typeof v === "string" ? v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() : "");
+/** What stands in front of a line and is only layout: a quote mark, a heading's hashes, a bullet, a box. A list's number is kept, and may be left out of a quote. */
+const MARK = /^[\s>]*(#+\s+)?([-*+•–]\s+|•)?(\[[ xX]?\]\s+)?/;
+const NUMBER = /^\d+[.)]\s+/;
+/** Written where the text is still to come. */
+const PLACEHOLDER = /^(tbd|tba|tbc|todo|to do|to be \w+|n a|none|nothing( yet)?|not yet|unknown|draft|placeholder)$/;
+/** A title that people write with no mark of its own. */
+const TITLE = /^(done( when| means| statement)?|definition of done|acceptance criteria)$/;
+/** Scripts that put no space between words: each letter counts as one. */
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/gu;
 
-const BULLET = /^\s*(?:[-*•]|\d+[.)])?\s*(?:\[[ xX]?\])?\s*/;
-const SENTENCE_END = /(?<=[.!?…])\s+(?!\p{Ll})|(?<=[。！？])/u;
+/** The words of a text and nothing else: no layout, emphasis, punctuation, capitals or accents. */
+const words = (v) => v.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(UNSPACED, " $& ").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const lines = (v) => v.split(/\r\n?|[\n\u2028\u2029]/);
+
+/** The done statement in the parts it was written in: headings, items and paragraphs, wrapped lines joined, each with the heading or the line ending in a colon that it stands under. */
+function parts(statement) {
+  const all = [];
+  let open = null;
+  for (const raw of lines(statement)) {
+    const [mark, heading, bullet, box] = raw.match(MARK);
+    const text = line(raw.slice(mark.length));
+    const item = Boolean(bullet || box || NUMBER.test(text));
+    if (!words(text).length) open = null;
+    else if (open && !heading && !item) open.text += ` ${text}`;
+    else all.push((open = { text, item, title: Boolean(heading) }));
+    if (heading) open = null;
+  }
+  let under = null;
+  return all.filter(({ text }) => !PLACEHOLDER.test(words(text).join(" "))).map((part) => {
+    part.title ||= TITLE.test(words(part.text).join(" "));
+    part.leads = part.title || /[:：][*_]*$/.test(part.text);
+    if (part.leads) under = part;
+    else {
+      if (!part.item && !under?.title) under = null;
+      part.under = under;
+    }
+    return part;
+  });
+}
 
 /**
- * Whether `quote` is a whole sentence or a whole line of the done statement,
- * line breaks, capitals, bullets and punctuation aside. A piece of one is not
- * enough: "a visitor can" stands in most statements, and says nothing.
+ * What the done statement says at the words an agent copied from it: the whole
+ * item or paragraph they stand in, under its heading, and every one of them
+ * when they stand in more. Null when it doesn't have them, or has only a
+ * heading or a placeholder there.
+ *
+ * A script can't judge whether words mean anything, and people lay a text out
+ * as they like. So nothing here asks for a sentence: what a short quote leaves
+ * out, the reason shows to whoever reads it.
  */
-export function quotes(quote, statement) {
-  const said = words(quote);
-  if (!/\p{L}/u.test(said) || typeof statement !== "string") return false;
-  return statement.split("\n").some((l) => [l, l.replace(BULLET, ""), ...l.split(SENTENCE_END)].some((part) => words(part) === said));
+export function passage(quote, statement) {
+  if (typeof quote !== "string" || typeof statement !== "string") return null;
+  const written = parts(statement);
+  const bare = (text) => text.replace(NUMBER, "");
+  // As it stands first, then with the numbers of its lists left out.
+  for (const [said, read] of [[quote, (t) => t], [lines(quote).map((l) => bare(l.replace(MARK, ""))).join(" "), bare]]) {
+    const wanted = words(said);
+    const has = written.flatMap((part) => words(read(part.text)).map((w) => [w, part]));
+    const at = new Set();
+    if (wanted.length)
+      for (let i = 0; i + wanted.length <= has.length; i++)
+        if (wanted.every((w, j) => has[i + j][0] === w)) for (let j = 0; j < wanted.length; j++) at.add(has[i + j][1]);
+    const shown = written.filter((part) => !part.leads && (at.has(part) || at.has(part.under)));
+    if (shown.length)
+      return shown.map(({ text, under }, i) => (under && under !== shown[i - 1]?.under ? `${under.text.replace(/[:：]([*_]*)$/, "$1")}: ${text}` : text)).join(" / ");
+  }
+  return null;
 }
 
 /**
@@ -70,12 +123,9 @@ export function decide(given) {
     else if (shown) reasons.push(reason);
     else doubts.push(lacks);
   };
-  need(
-    "done",
-    quotes(given.done_words, given.done_statement),
-    `its done statement says "${line(given.done_words)}"`,
-    line(given.done_statement) ? `"done_words" is not a whole sentence or line of the done statement` : `there is no done statement to hold it against`,
-  );
+  const says = passage(given.done_words, given.done_statement);
+  const part = says && words(says).join() !== words(given.done_words).join() ? ` (at "${line(given.done_words)}")` : "";
+  need("done", says, `its done statement says "${says}"${part}`, `"done_words" is not in the done statement, or only in a heading or a placeholder`);
   need("fault", faultLog, `a change made for it brought the fault in (${faultLog})`, `"fault_log" names no log whose change brought the fault in`);
   const blocked = logRef(given.blocks_log);
   need("blocks", blocked && blocked !== log, `${blocked} can't be built without it`, `"blocks_log" names no other log that can't be built without it`);

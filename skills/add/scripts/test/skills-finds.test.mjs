@@ -64,12 +64,12 @@ test("the command, run as the page prints it, files the find it describes", () =
   const r = command();
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^do=file\nneeded=true$/m);
-  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "They can pay by card\."\.$/m);
+  assert.match(r.stdout, /^reason=Needed by PRJ-4: its done statement says "They can pay by card\." \(at "pay by card"\)\.$/m);
 });
 
 test("what the project's own text says is never run by the shell", () => {
   const r = command((block) => block.replaceAll("pay by card", "pay `echo by` $(echo card)"));
-  assert.match(r.stdout, /says "They can pay `echo by` \$\(echo card\)\."/);
+  assert.match(r.stdout, /says "They can pay `echo by` \$\(echo card\)\." \(at "pay `echo by` \$\(echo card\)"\)\.$/m);
 });
 
 test("the page says which replies show a log's project, and never reads the others as a no", () => {
@@ -92,7 +92,16 @@ test("one word for a doubt, and it never files", () => {
 
 test("a find that is on the list is not written again when its log can't be filed or the script can't run", () => {
   assert.match(finds, /When `on_list` was `yes`, do what `leave` says instead\./);
-  assert.match(finds, /record the find with `needed: false`, .*? When an open log of the project covers it, or it is on the list already, do what `note` or `leave` says instead\./);
+  assert.match(finds, /If the script can't run here, file nothing: do what `note` or `leave` says when the project has it already, and else record it with `needed: false`, and say that the script didn't run\./);
+});
+
+test("a quote or a ref the script doesn't find is corrected once before the find is recorded", () => {
+  assert.match(finds, /When `why=` says that your words or a log's ref aren't there, correct them and ask once more\./);
+});
+
+test("what no log of the project holds is said out loud: a fault that is back, and a needed find a log elsewhere covers", () => {
+  assert.match(finds, /when its fault is back, go on as if it were not there, then link it to the log you file, or name it in the find you record\./);
+  assert.match(finds, /If that find is needed, tell whoever started you: nothing holds the project for it\./);
 });
 
 test("the page keeps an agent from widening a project any other way", () => {
