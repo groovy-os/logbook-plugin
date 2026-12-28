@@ -53,7 +53,7 @@ as [Which board](#which-board) explains.
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
 | `/logbook:recap` | What shipped recently, with resolutions and pull requests. | Standup, weekly summary, changelog draft. |
 | `/logbook:map` | Writes and maintains an architecture map of the repo in `.logbook/map/`, and checks it against the code. | You want to see what the parts are and how data moves, or the map has drifted. |
-| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. `/logbook:ideate security` runs a security audit instead and triages what it finds into fix logs. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself; or you want an honest read of how the app could be misused. |
+| `/logbook:ideate` | Turns an idea into an epic and build-ready logs through a short guided session: reads the map and code, shows where it lands, asks only the decisions the code can't settle, files after you approve. `/logbook:ideate security` runs a security audit instead and triages what it finds into fix logs. `/logbook:ideate project PRJ-4` plans a whole project and puts the plan forward for your team to accept. | You have a feature in mind and want it specced well enough for an unattended build, without writing the spec yourself; or you want an honest read of how the app could be misused. |
 | `/logbook:harness` | Starts the board's harness — the rules, guiding docs and skills every agent session works by: `init` writes a starter pack filled from the repo, `import` brings in an existing CLAUDE.md or AGENTS.md and offers to trim it, `export` writes a snapshot of it into the repo as one pull request. | Agents keep landing "close but not quite", or your CLAUDE.md only ever grows. |
 
 `logbook:build` and `logbook:review` are **internal skills the loop dispatches**, not commands
@@ -287,9 +287,27 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
   `/logbook:ideate resume` picks one up where you left it. A viewer can choose the slug folder
   with `--draft <absolute path>` (or `$LOGBOOK_DRAFT`), still under that folder; the draft's
   folder name is then its slug. The script refuses any other path.
-- **Modes.** `feature` (an idea, through the interview above) and `security` (an audit,
-  below). Others (cleanup, end-to-end tests, UI work) will be added as files under
+- **Modes.** `feature` (an idea, through the interview above), `project` (a goal that takes
+  several epics) and `security` (an audit), both below. Others (cleanup, end-to-end tests, UI work) will be added as files under
   `skills/ideate/references/modes/`.
+
+**A whole project** (`/logbook:ideate project PRJ-4`, on a team that has projects) starts from
+the goal you wrote on the project. If it doesn't say yet what done looks like, or by when,
+that is asked first. Then it reads the code and asks now what an agent would otherwise have to
+guess in the night: choices the code leaves open, limits, what may change and what must not,
+what to do when a guess can't be undone, and what only a person can do. The result is one plan:
+several epics and their logs in build order, each with a full brief.
+
+- **Everything is kept on the project** after every step (the session itself, a spec every
+  builder reads, the plan as a draft), so you can stop at any point and go on from another Mac.
+- **Your team can answer** the plan's open questions and comment on it in Logbook. The session
+  reads that back to you before each round; you decide what comes of it.
+- **It files nothing.** It puts the plan forward as a version; a person signed in to Logbook
+  accepts it or sends it back with a note. Accepting is what files the epics and logs, once.
+  The screen for that comes in Logbook's app; until it is there, a plan put forward waits.
+- **Two people at once:** the second is told who is planning and where it stands, and the first
+  is told if someone takes over. Nothing is written over unasked, and every version is kept.
+- It needs your Logbook key, or the `logbook` command line signed in: a script saves the plan.
 
 **A security audit** (`/logbook:ideate security`, or pick it when the session asks) reads
 the app door by door instead of asking about an idea. It needs the repo's map: the map's
@@ -701,7 +719,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 
 | Folder | What | Written by |
 |---|---|---|
-| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`) | `/logbook:ideate` |
+| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`), and a project session's spec and briefs beside it | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
 | `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside the project's repository, its pull requests' URLs and base branches, which questions to `gh` and which statuses were tried and how they went, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |

@@ -89,7 +89,7 @@ Every key is required unless marked optional. Keys in this order.
 | Key | Type | Rule |
 |---|---|---|
 | `version` | number | Always `1`. |
-| `mode` | string or null | The mode's id (kebab-case), e.g. `feature`. `null` only at `understanding`, before the person has said what kind of session it is. An id this version does not know is a warning. |
+| `mode` | string or null | The mode's id (kebab-case), e.g. `feature`. A `project`'s draft differs in a few keys: **A project's draft**, below. `null` only at `understanding`, before the person has said what kind of session it is. An id this version does not know is a warning. |
 | `depth` | string | `quick`, `standard` or `deep`. |
 | `slug` | string | Kebab-case, at most 60 characters, and **never changed** once the draft exists: it is the folder name and part of every item's external id. Made from the idea, or, when a path is handed in, the folder's name (which need not describe the idea: `session-20261129-143210` is fine; the title carries the meaning). |
 | `repo` | string or null | This repo as `owner/name` (from the `origin` remote), or `null` when there is no remote. |
@@ -391,6 +391,30 @@ place, its one log's ref is the source's ref.
   with this set knows someone reopened it, and asks. One that finds it closed with this
   session's resolution but this key unsaved (a stop right after the close) saves it then.
 
+## A project's draft
+
+`mode: "project"` (`/logbook:ideate project PRJ-4`). `project-plan.mjs` writes it, never
+`draft.mjs`, and keeps a copy on the project after every save. What is different:
+
+- `project` (required, only here): `{ "ref": "PRJ-4", "board": "plots", … }`. The script writes
+  it: `specs` (the version of each spec this Mac last saw), `version`, `written_at` and `state`
+  (of the plan on Logbook), `heard` (the number of the last answer that was weighed), `sent`
+  and `saved` (fingerprints of what was sent and last saved whole).
+- `questions[].key`: required, kebab-case, never changed. An unanswered question is on the plan
+  under it, where the team can answer.
+- `assumptions[].logs` (optional): keys of the logs it is written into. Absent: into all.
+- `plan.epic` is `null`, and `plan.epics` lists the epics: `{ "key", "title", "summary",
+  "overview", "labels", "priority" }`, the last two optional.
+- `plan.logs[]` also has `epic` (an epic's key, required) and `overview` (required to put the
+  plan forward); optional `priority` (`low`, `medium`, `high`, `urgent`), and `model_class`,
+  `model` and `effort`, which this session never sets and passes on unchanged. `blocked_by` may
+  cross epics. `ux` is `none` or `at-build`. No `source` on the plan.
+- `status: "ready"` means the plan is **put forward and waiting for people**, not that filing
+  has begun; a change, or a send-back, returns it to `drafting`. `filed`: a person accepted it,
+  and `filed` holds `epics` (`[{ "key", "ref" }]`) beside `logs`; `epic` is `null`.
+- Beside `draft.json`: `project-spec.md`, `briefs/<key>.md`, and `before-<time>/`, this Mac's
+  copy from before something newer took its place.
+
 ## For viewers
 
 A viewer (Flight Deck's Lab tab) may start a session with a draft path it chose and watch
@@ -411,8 +435,8 @@ settled in step 2). Show it as a new,
   untitled session. `mode` is set when the person picks the kind of session, `said` grows as
   they type, and `title` and `pitch` arrive at the end of step 1. Past `understanding`,
   `mode` and `title` are always set.
-- **Mode ids.** `feature` and `security` are built (`security` is audit-led: it carries
-  `audit`). Planned ones a viewer may meet later: `cleanup`, `e2e`, `frontend`, `backend`.
+- **Mode ids.** `feature`, `project` and `security` are built (`security` is audit-led: it
+  carries `audit`; a `project`'s epics are in `plan.epics`, with `plan.epic` `null`). Planned ones a viewer may meet later: `cleanup`, `e2e`, `frontend`, `backend`.
   A draft an older plugin saved with `mode: "security"` at `understanding` (the person
   stopped when it was not built yet) is still valid. Show an id you do not know as it is.
 - **`said`.** The person's own words, verbatim, in the order typed. A viewer may show them as
@@ -423,7 +447,8 @@ settled in step 2). Show it as a new,
 - **`status` and the steps.** `understanding` → step 1 (understanding the idea);
   `reading` → steps 2 and 3 (reading the code, where it lands); `asking` → step 4
   (questions); `drafting` → step 5 (the plan is shown, waiting for approval); `ready` →
-  approved, step 6 (filing) in progress; `filed` → done, `filed` holds the refs. Status only
+  approved, step 6 (filing) in progress (a project's plan: put forward, waiting for people);
+  `filed` → done, `filed` holds the refs. Status only
   moves forward, except that a change at step 5 may send it back to `asking`. It may pass
   over a status when a step asked nothing (an audit whose every default was taken has no
   `asking` or `drafting` save), but `ready` is always saved, with the plan, before the

@@ -86,7 +86,9 @@ entry with `personal: true`, whatever its slug (`personal-2` and so on).
 
 `list_boards` also returns `accepts_board`: the tools that take `board`. Trust it over a
 tool's schema. Today it is `create_item`, `create_items`, `list_backlog`, `pull_item`,
-`list_labels`, `create_label`, `link_repo`, `escalate_items` and `linked_logs`. **`pull_items`
+`list_labels`, `create_label`, `link_repo`, `escalate_items`, `linked_logs` and, where projects
+are switched on, `create_project`, `get_project`, `list_projects`, `update_project`,
+`read_project_plan` and `write_project_plan`. **`pull_items`
 is not on it** although its schema lists `board`: the server refuses it.
 
 ## Use it

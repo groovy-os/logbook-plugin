@@ -249,3 +249,81 @@ export function auditReadyDraft() {
   };
   return d;
 }
+
+// A project's draft with two epics and four logs, one waiting across epics, and
+// the files beside it: everything a plan needs to be put forward. An invented
+// garden society's app.
+export function projectDraft() {
+  const touch = (path) => ({ repo: "acme/plots", node: null, paths: [path] });
+  const log = (key, epic, title, over) => ({
+    key, epic, title, summary: `${title}, briefly`, size: "M", labels: ["backend"], touches: [touch("lib/plots.ts")], blocked_by: [],
+    acceptance: [`${title}: someone can see it happened`], ux: "none", overview: `${title}. It ends the evenings on the phone.`, ...over,
+  });
+  return {
+    ...openingDraft("plots-prj-4"),
+    mode: "project",
+    repo: "acme/plots",
+    title: "Rent a plot online",
+    pitch: "Anyone rents a free garden plot on the website.",
+    status: "drafting",
+    project: { ref: "PRJ-4", board: "plots", specs: {}, heard: 0 },
+    ui_label: "front-end",
+    touches: [
+      { ...touch("lib/plots.ts"), change: "changed", why: "renting has no lock today" },
+      { ...touch("app/"), change: "new", why: "the page people rent on" },
+    ],
+    questions: [
+      { key: "same-plot", round: 1, readiness: "choices", text: "Two people pick one plot at once: who gets it?", options: ["First to pay", "First to click"], recommended: "First to pay", reason: "Clicks that never pay are today's problem.", answer: "First to pay" },
+      { key: "price", round: 2, readiness: "limits", text: "One price, or by size?", options: ["One price", "By size"], recommended: "One price", reason: "Plots have no sizes today.", answer: null },
+    ],
+    readiness: [
+      { id: "choices", title: "Choices the code leaves open", state: "person", evidence: "first to pay gets it" },
+      { id: "limits", title: "Limits", state: "assumed", evidence: "One price for every plot." },
+      { id: "must-not-change", title: "What must not change", state: "person", evidence: "The chair can still rent out a plot by hand." },
+    ],
+    assumptions: [{ readiness: "limits", text: "One price for every plot, until the committee decides.", logs: ["pay"] }],
+    plan: {
+      epic: null,
+      epics: [
+        { key: "booking", title: "Booking", summary: "Book a plot once", overview: "A plot is booked once. Two families never get the same one." },
+        { key: "site", title: "The site", summary: "Rent on the site", overview: "People rent on the site. The chair stops answering the phone." },
+      ],
+      logs: [
+        log("table", "booking", "Bookings table"),
+        log("hold", "booking", "Hold a plot", { blocked_by: [0] }),
+        log("page", "site", "Free plots page", { blocked_by: [1], labels: ["front-end"], touches: [touch("app/")], ux: "at-build" }),
+        log("pay", "site", "Pay for a plot", { blocked_by: [1, 2] }),
+      ],
+    },
+  };
+}
+
+/** A brief as project.md asks for it: every section but the four the script writes. */
+export const brief = (what = "Two people can rent the same plot.") => `## Problem
+${what}
+
+## Context & background
+See db/001.sql.
+
+## Affected modules & files
+lib/plots.ts
+
+## Test plan
+npm test -- plots
+
+## Authorization / isolation considerations
+N/A: no documented gate.
+
+## Docs to update
+README.md
+
+## Migration notes
+N/A: no schema change.
+
+## Out of scope
+Refunds.`;
+
+export const projectFiles = () => ({
+  briefs: { table: brief(), hold: brief(), pay: brief("People promise to pay and don't."), page: `${brief("People phone to ask which plots are free.")}\n\n## What people see\nA list of free plots. None: "Every plot is rented."` },
+  spec: "## Project spec: Rent a plot online\nAnyone rents a free plot.",
+});

@@ -1,7 +1,7 @@
 ---
 name: ideate
-description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — opens by asking what kind of session it is and inviting the person to say as much as they like, reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Also runs a security audit (`/logbook:ideate security`, or "audit this app for security", "find the security holes", "is this app safe to ship"): reads the app door by door from its architecture map, has a fresh second reader try to disprove every finding, and triages what survives into fix logs. Read-only on code: it writes only its draft file, an audit's findings folder under ~/.logbook/security (never in the repo) and, through MCP, the board.
-argument-hint: "[feature|security] [--depth quick|standard|deep] [--draft <path>] [the idea in your words, or LOG-NN] | resume [slug] [--draft <path>]"
+description: Turns an idea (or a rough existing log, by its ref) into an epic and build-ready logs through a short guided session in the terminal — opens by asking what kind of session it is and inviting the person to say as much as they like, reads the repo's architecture map and the code first, shows where the idea lands (touched nodes by area, contracts, shared hubs, risks, other repos), asks only the decisions the code cannot settle (rounds of at most four, each with a recommendation), keeps a readiness checklist and a saved draft, then files the epic and its logs on the board after the person approves. Use when the user types "/logbook:ideate", says "ideate this", "let's spec this feature", "turn this idea into logs", "plan this feature properly", "I have an idea for…" and wants it filed for a build, or "resume my ideate draft". Also runs a security audit (`/logbook:ideate security`, or "audit this app for security", "find the security holes", "is this app safe to ship"): reads the app door by door from its architecture map, has a fresh second reader try to disprove every finding, and triages what survives into fix logs. Also plans a whole project (`/logbook:ideate project PRJ-4`, "plan this project"): several epics and their logs, saved on the project after every step and put forward for people to accept, filing nothing itself. Read-only on code: it writes only its draft file, an audit's findings folder under ~/.logbook/security (never in the repo) and, through MCP, the board.
+argument-hint: "[feature|security] [--depth quick|standard|deep] [--draft <path>] [the idea in your words, or LOG-NN] | project PRJ-N | resume [slug] [--draft <path>]"
 ---
 
 # Ideate: from an idea to logs a builder can run with
@@ -37,7 +37,8 @@ This skill **never edits the repo**: no source, no tests, no config, no map file
 commits. It writes exactly two things: its **draft file** (outside the repo) and, after
 approval, **items on the board** through the logbook MCP tools. An audit-led mode writes a
 third: its **findings**, in the findings folder under `~/.logbook/security/` (never in the
-repo), only through the findings store's scripts.
+repo), only through the findings store's scripts. A `project` session writes its draft, its
+specs and its plan **on that project** in Logbook, and files no items.
 
 If the person asks mid-session to "just build it", say no in one line and point forward:
 *"I only plan here. Once it's filed, `/logbook:loop LOG-NN` builds it."* Then carry on from
@@ -49,15 +50,16 @@ where you were, or file now if they want that.
 /logbook:ideate [--draft <path>]
 /logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] <the idea in the person's words>
 /logbook:ideate [mode] [--depth quick|standard|deep] [--draft <path>] LOG-NN
+/logbook:ideate project PRJ-N [--depth quick|standard|deep] [--draft <path>]
 /logbook:ideate resume [slug]
 /logbook:ideate resume --draft <path>
 ```
 
-- **`mode`** is the first word when it names a file in `references/modes/` (`feature` and
-  `security` today). When the first word is not a mode, the mode is `feature` and the whole
-  text is the idea. When it names a planned mode that has no file yet (`cleanup`, `e2e`,
-  `frontend`, `backend`), say in one line that the mode is not built yet and offer
-  `feature`. "Audit this app for security" and the like mean `security`.
+- **`mode`** is the first word when it names a file in `references/modes/` (`feature`,
+  `project` and `security` today). When the first word is not a mode, the mode is `feature`
+  and the whole text is the idea. When it names a planned mode that has no file yet
+  (`cleanup`, `e2e`, `frontend`, `backend`), say in one line that the mode is not built yet
+  and offer `feature`. "Audit this app for security" and the like mean `security`.
 - **`--depth`**: `standard` unless given; never asked up front. After the reading, suggest
   deep in one line when the idea touches money, permissions or another repo (step 2). The
   person may also say "quick" or "go deep" at any point; switch and say so in one line. What
@@ -65,6 +67,11 @@ where you were, or file now if they want that.
   in one line and run `standard` (the mode file has the words).
 - **A log ref as the idea** (the idea text is just `LOG-46`): start from that log. See
   **Starting from a log**, below.
+- **A project's ref** (`PRJ-4`, with or without `project` before it) is a project on Logbook,
+  **never a log**: don't `pull_item` it. The mode is `project`, and its file
+  (`references/modes/project.md`) replaces "Start the draft" below, every save, step 6 and
+  Resuming: its own script does all four. `project` is the mode only before such a ref or
+  alone; "project templates for teams" is an idea.
 - **`--draft <absolute path>`**: a viewer (Flight Deck's Lab tab) chose the draft's folder,
   under `~/.logbook/ideate/<repo name>/` like every draft. It means the same as
   `$LOGBOOK_DRAFT`; when both are set, the flag wins. The slug is then the name of the draft
@@ -180,8 +187,8 @@ question tool, header "Session":
 Built modes come first, by the plain name in their mode file (`Name:`); planned ones fill the
 remaining places, marked "not built yet" (`frontend`; `cleanup` and `e2e`). As
 more modes are built they take places first; the question tool allows four, and "Other" is
-always there. **This is the one question with no recommendation**: only the person knows what
-they came to do. Choosing a planned mode: say in one line that it is not built yet, and ask
+always there. `project` is never one of them: it starts from a project's ref. **This is the
+one question with no recommendation**: only the person knows what they came to do. Choosing a planned mode: say in one line that it is not built yet, and ask
 "Run it as a feature session" (Recommended) or "Stop here". Save the `mode` (`feature` when
 they run it as one; the planned id when they stop, so the draft records what they wanted).
 Choosing an audit-led mode (**A security audit**): read its mode file and go on as
@@ -957,7 +964,8 @@ The person can say "file it" (or "that's enough", "just file it") at any point:
   show them and ask which (the question tool, the newest first and recommended). With a
   slug, load `~/.logbook/ideate/<repo>/<slug>/draft.json`.
 
-Check it with `draft-check.mjs`, and continue from its `status`:
+Check it with `draft-check.mjs`, and continue from its `status` (a draft with `mode:
+"project"` as `references/modes/project.md` says, **Coming back**):
 
 | Status | Continue with |
 |---|---|
