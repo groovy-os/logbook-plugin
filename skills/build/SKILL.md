@@ -98,7 +98,7 @@ Any agent holding a run id may run the script by hand, for a log of any kind; on
 
 ## Checklist (create a TodoWrite todo per step)
 
-1. **Pull & claim.** `pull_item("LOG-NNN", board, claim: true)` — one call returns the problem, description, task checklist, notes, and links with live PR state, and assigns you + sets in_progress. If the item is thin (no real build brief), **stop and flesh it out first** with `logbook:add` — do not build from a one-liner. If the payload carries an `overview`, that is the short read for people, derived from the description: build from the description, always — and if it says `overview_stale: true`, do not lean on the overview for anything.
+1. **Pull & claim.** `pull_item("LOG-NNN", board, claim: true)` — one call returns the problem, description, task checklist, notes, and links with live PR state, and assigns you + sets in_progress. If the item is thin (no real build brief), **stop and flesh it out first** with `logbook:add` — do not build from a one-liner. If the payload carries an `overview`, that is the short read for people, derived from the description: build from the description, always — and if it says `overview_stale: true`, do not lean on the overview for anything. **If it carries `work_project`** (a key named `project` means the board), the log is in a project, and `../add/references/finds.md` (from this skill's directory) decides what happens to work you find on the way, wherever this page says to file it.
 
    → report_run: pass your session id as `session` on the claim itself, when `pull_item`'s schema takes one ("Who is reporting").
 
@@ -186,7 +186,9 @@ Any agent holding a run id may run the script by hand, for a log of any kind; on
    **Migration:** <revision id + parent revision, if this PR adds one; else omit>
    **Spawned items:** <refs of any logbook items you filed mid-build for out-of-scope
      gaps you discovered (via logbook:add) — e.g. "LOG-431, LOG-432"; or "none". The
-     logbook:loop completion card surfaces this so discovered work isn't lost.>
+     logbook:loop completion card surfaces this so discovered work isn't lost.
+     On a log with a `work_project`: each find, and whether it was filed into the
+     project (its ref), recorded on it (its number) or not recorded.>
    **Harness rules:** <only when the build stage printed rules: the rule numbers
      applied, and any not met with why; else omit>
    **Risks / follow-ups:** <anything a human or the reviewer should scrutinize;

@@ -28,6 +28,8 @@ When the trigger is a discovery mid-work (not a deliberate authoring pass), you'
 
 Drop those into the template's Problem + Context + Test plan sections. A bug captured *with* its repro at discovery time is often a more complete brief than one written cold later. Then return to what you were doing. If you genuinely can't tell the size/risk tier from where you are, mark it provisional (`Tier: ? — discovered during <x>, needs triage`) rather than stalling.
 
+**Only when the log you are on is in a project** (the reply that gave you the log carries `work_project`; a key named `project` means a board): read `references/finds.md` before you file anything you noticed yourself. It says whether the discovery is filed into the project or only recorded on it. With no `work_project`, file it as this page says.
+
 ## The rule
 
 **Never file a one- or two-line item that will be built by an agent.** If the item is a throwaway reminder for a human, a thin note is fine. If an agent will build from it, it MUST carry every section in `references/item-template.md`. The cost of writing the brief is paid back many times over by not having a build/review loop thrash on missing context.

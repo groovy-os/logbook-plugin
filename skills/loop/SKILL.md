@@ -29,6 +29,8 @@ The pattern, in order:
 
 **Single-writer rule.** Only the orchestrator writes to logbook. Triage, review, and planning subagents are **read-only against logbook** — they return findings as text and *you* record them (`update_item`, `add_note`, `create_item`, and `report_run` when this session lists it). The one sanctioned exception is `logbook:build`, which owns the item it was dispatched for while it holds it (its own `complete_task` / `add_links` / `add_note` / `status=stuck`, and `report_run` when its session lists it). A reviewer never calls `report_run`: you report its verdict. A builder or a reviewer may also call `report_harness_usage` and `propose_harness_change` ("Tell the harness what you learned" in their skills): they write to the board's harness, not to an item, so leave both out of any brief that tells them what not to write. Everything else routes through you. Two agents writing the same item is how progress bars start lying.
 
+**A log in a project** (its row or its `pull_item` reply carries `work_project`; a key named `project` means a board): work found on the way goes by `../add/references/finds.md`, from this skill's directory. The builder files or records what it noticed. You do the same for what a reviewer noticed outside the pull request's own change, and close the twin a builder names, while nobody has claimed it.
+
 ## Step 0 — Resolve this repo's conventions (do this before anything else)
 
 Nothing below is allowed to assume a stack. Resolve, in this order, and report what you resolved:
