@@ -170,6 +170,20 @@ describe("a brief, as people write it", () => {
     assert.match(found.get("problem"), /One\.[^]*not this[^]*Why now\nTwo\./);
     assert.equal(found.get("scope").trim(), "This.");
   });
+  test("a comment hides only itself: the words after it count, and one in code is code", () => {
+    const problem = (text) => readBrief(`## Problem\n${text}\n## Out of scope\nThis.`);
+    for (const [text, shown] of [
+      ["<!-- why\n## Test plan\n--> Two people rent one plot.", "Two people rent one plot."],
+      ["Two <!-- or three --> people <!-- a\nb --> rent <!-- c --> it.", "Two people rent it."],
+      ["The page leaves a `<!--` behind.", "The page leaves a `<!--` behind."],
+      ["The marker ``<!-- `x` -->`` stays.", "The marker ``<!-- `x` -->`` stays."],
+      ["A lone ` and then <!-- this --> goes.", "A lone ` and then goes."],
+      ["<!-- `code -->` Here.", "` Here."],
+    ]) {
+      const { found, unclosed } = problem(text);
+      assert.deepEqual([found.get("problem").replace(/\s+/g, " ").trim(), found.get("scope")?.trim(), found.has("tests"), unclosed], [shown, "This.", false, null], text);
+    }
+  });
   test("a fence or a comment that never ends would swallow what follows, and is named", () => {
     for (const [end, what] of [["\n```\ncode", "code fence"], ["\n<!-- note", "comment"]]) {
       const { errors } = forward(projectDraft(), { ...projectFiles(), briefs: { ...projectFiles().briefs, pay: brief() + end } });
@@ -356,7 +370,7 @@ describe("the page and the rules agree", () => {
   });
   test("the brief asks for the sections the log template has", () => {
     const template = readFileSync(new URL("../../references/log-template.md", import.meta.url), "utf8");
-    const { found } = readBrief(template.slice(template.indexOf("## Size / risk tier"), template.indexOf("# The overview")).replace(/<!--[^]*?-->/g, ""));
+    const { found } = readBrief(template.slice(template.indexOf("## Size / risk tier"), template.indexOf("# The overview")));
     for (const id of ["size", "problem", "context", "criteria", "files", "touches", "tests", "access", "docs", "migration", "scope", "assumptions"]) assert.ok(found.has(id), id);
   });
 });

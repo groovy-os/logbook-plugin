@@ -82,6 +82,34 @@ const SECTION_OF = new Map(SECTIONS.flatMap((s) => s.names.map((n) => [n, s.id])
 const headingName = (s) =>
   s.normalize("NFKC").toLowerCase().replace(/&/g, " and ").replace(/\((?:ideate|optional)\)/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/^\d+ /, "");
 
+/** A line without its comments, and whether one goes on after it: [text, open]. A `<!--` in inline code is code. */
+function uncomment(line, open) {
+  let text = "";
+  let i = 0;
+  while (i < line.length) {
+    if (open) {
+      const end = line.indexOf("-->", i);
+      if (end < 0) return [text, true];
+      open = false;
+      i = end + 3;
+      continue;
+    }
+    const next = /`+|<!--/g;
+    next.lastIndex = i;
+    const m = next.exec(line);
+    if (!m) return [text + line.slice(i), false];
+    let to = m.index;
+    if (m[0] === "<!--") open = true;
+    else {
+      const end = line.indexOf(m[0], next.lastIndex);
+      to = (end < 0 ? m.index : end) + m[0].length;
+    }
+    text += line.slice(i, to);
+    i = open ? next.lastIndex : to;
+  }
+  return [text, open];
+}
+
 /**
  * A brief's sections: { found: Map(id → text), unclosed }. A heading is a line
  * with # signs, an underlined one, or a bold one, alone or with its text after
@@ -107,11 +135,7 @@ export function readBrief(text) {
   };
   const lines = cleanBody(text).split("\n");
   lines.forEach((line, i) => {
-    if (comment) {
-      comment = !line.includes("-->");
-      return;
-    }
-    const mark = /^\s*(?:>\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
+    const mark = comment ? null : /^\s*(?:>\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && mark[2].trim() === "") fence = null;
       return put(line);
@@ -120,11 +144,8 @@ export function readBrief(text) {
       fence = mark[1];
       return put(line);
     }
-    const bare = line.replace(/<!--.*?-->/g, "");
-    if (bare.includes("<!--")) {
-      comment = true;
-      return put(bare.slice(0, bare.indexOf("<!--")));
-    }
+    const [bare, open] = uncomment(line, comment);
+    comment = open;
     const hash = /^ {0,3}#{1,6}\s*(.+?)\s*#*\s*$/.exec(bare);
     if (hash && start(hash[1])) return;
     if (/^ {0,3}(?:=+|-{3,})\s*$/.test(lines[i + 1] ?? "") && start(bare)) return;
