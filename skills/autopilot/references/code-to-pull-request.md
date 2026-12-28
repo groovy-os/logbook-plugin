@@ -13,6 +13,8 @@ to finish (`git worktree list`, `git status`, `git log <base>..HEAD`, `gh pr lis
 
 Load the harness's `build` stage. Then build steps 3 to 5, following the plan's `build` stage and nothing beyond it. Commit each finished piece, so a resumed session finds it. A gap you find outside the log goes under **Not done**: you file no logs.
 
+**Only when the log is in a project** (its `pull_item` reply carries `work_project`; a key named `project` means the board): `../add/references/finds.md`, from this skill's directory, says what you file into the project and what you record on it, for what you notice and for what your reviewer does. Each still goes under **Not done**, with where it went. Filing and recording there write to nobody, so rule 5 leaves them to you. A note on a log that has an assignee does reach a person: what it would say goes under **Not done** instead.
+
 **Out:** the change, committed. **Done when** every piece is built and its scoped tests pass.
 **If it fails:** build step 5 tells a slow test run (carry on, leave it to CI) from work that is stuck (`status=stuck`, then stop). The same check failing a third time for the same reason is stuck.
 

@@ -144,6 +144,14 @@ front-end log that has no UX spec attached. `/logbook:plan` batches what's ready
 then works the batch: for each log it builds on a branch, reviews the diff with fresh eyes,
 fixes what review found, and opens a PR. `/logbook:merge` lands them.
 
+**Work found on the way, when a log is in a project.** On a Logbook with projects switched on, a
+log can belong to one: a goal with a launch date and an agreed scope. What an agent notices while
+it builds such a log does not become a loose log on the board. What the project needs is filed
+into it, linked to the log it came from, with the reason at the top. Everything else is recorded
+on the project, for a person to decide. The agent answers a few questions and shows its evidence,
+a small script (`skills/add/scripts/find.mjs`) decides, and any doubt means recorded, not filed.
+For a log in no project, nothing changes. The rule is in `skills/add/references/finds.md`.
+
 The orchestrator **delegates to subagents** — the build, the review, and the fixes each run in
 their own context and report back a summary. That is deliberate: the main session stays small
 and coherent across a long batch instead of drowning in file dumps.
