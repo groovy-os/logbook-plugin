@@ -35,11 +35,20 @@ export const SAID_TOTAL_MAX = 20000; // everything in `said` together
 // Mode ids a draft may carry: the built ones have a file in references/modes/;
 // the planned ones are named so a viewer can label them. Unknown ids are a
 // warning, not an error, so a new mode does not break an older viewer.
-export const MODES_BUILT = ["feature", "security"];
+export const MODES_BUILT = ["feature", "security", "project"];
 export const MODES_PLANNED = ["cleanup", "e2e", "frontend", "backend"];
 // Built modes whose file says `Shape: audit-led`: they run their own steps 3
 // and 4 (findings, then triage) and keep an `audit` record in the draft.
 export const MODES_AUDIT = ["security"];
+// The mode that plans a whole project kept on Logbook (PRJ-4): several epics, and
+// a plan people accept there. Its rules beyond this file are in project-rules.mjs.
+export const MODE_PROJECT = "project";
+// The `project` record's keys, written by project-plan.mjs: which project, and
+// what this session last read and sent there.
+export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "channel", "facts", "shown", "sent", "saved", "as_read"];
+export const PLAN_STATES = ["draft", "ready", "accepted", "sent_back", "superseded"];
+// A key of a project's plan, as Logbook takes it.
+export const PLAN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // How far an audit's run has got: running (the run's own ledger, read with
 // security-run.mjs status, says where it stands), then stored (merged into the
 // findings store; triage reads it from there). A resumed session goes on from
@@ -67,6 +76,9 @@ function isOrigin(x) {
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REF_RE = /^[A-Z][A-Z0-9]*-\d+$/;
+// PRJ-4 has a log ref's form and is a project: never a log.
+const PROJECT_REF_RE = /^PRJ-[1-9]\d*$/;
+const isLogRef = (v) => isString(v) && REF_RE.test(v) && !v.startsWith("PRJ-");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isString = (v) => typeof v === "string";
 const isId = (v) => isString(v) && ID_RE.test(v);
@@ -213,6 +225,9 @@ export function checkDraft(text, { folder } = {}) {
   const status = v.has(d, "status") && v.oneOf(d.status, STATUSES, "status") ? d.status : null;
   const opening = status === "understanding";
   const auditLed = MODES_AUDIT.includes(d.mode);
+  const ofProject = d.mode === MODE_PROJECT;
+  // A project's plan names parts of a map as Logbook takes them: another agent may have written it.
+  const mapId = (x, key) => (ofProject ? v.nonEmpty(x, key) : v.id(x, key));
   // mode: null only while the session opens (status understanding), before the
   // person has said what kind of session it is.
   if (v.has(d, "mode")) {
@@ -229,7 +244,8 @@ export function checkDraft(text, { folder } = {}) {
   // source: the log the session started from (/logbook:ideate LOG-46), or null.
   let source = null;
   if ("source" in d && d.source !== null) {
-    if (isString(d.source) && REF_RE.test(d.source)) source = d.source;
+    if (isLogRef(d.source)) source = d.source;
+    else if (isString(d.source) && PROJECT_REF_RE.test(d.source)) v.bad("source", `${d.source} is a project, not a log; plan it with /logbook:ideate project ${d.source}`);
     else v.bad("source", "the board ref of the log the session started from, such as LOG-46, or null");
   }
   // source_seen: where the source log stood when the session read it.
@@ -251,8 +267,8 @@ export function checkDraft(text, { folder } = {}) {
       };
       if (list("assignees", (x) => isString(x) && x.trim() !== "", "a non-empty name or email").length > 0) liveWhy.push("someone is assigned");
       if (list("prs", (x) => isString(x) && x.trim() !== "", "a pull request's URL").length > 0) liveWhy.push("a pull request is linked");
-      list("blocked_by", (x) => isString(x) && REF_RE.test(x), "a board ref such as LOG-12");
-      if (list("blocks", (x) => isString(x) && REF_RE.test(x), "a board ref such as LOG-12").length > 0) liveWhy.push("other logs wait on it");
+      list("blocked_by", isLogRef, "a board ref such as LOG-12");
+      if (list("blocks", isLogRef, "a board ref such as LOG-12").length > 0) liveWhy.push("other logs wait on it");
       if (v.has(ss, "seen_at", "source_seen")) v.nonEmpty(ss.seen_at, "source_seen.seen_at");
       sourceLive = liveWhy.length > 0;
     }
@@ -291,6 +307,14 @@ export function checkDraft(text, { folder } = {}) {
     else if (d.audit.stage !== "stored") err("incomplete", "audit.stage", `at ${status} the run is in the findings store (stage stored); triage reads it from there`);
   }
 
+  // ---- project: the project on Logbook this session plans, by reference
+  if ("project" in d && d.project !== null) {
+    if (!ofProject) v.bad("project", `only mode ${MODE_PROJECT} plans a project`);
+    else if (v.object(d.project, "project")) checkProject(d.project, v);
+  } else if (ofProject && status !== null) {
+    err("incomplete", "project", "a project session records its project; open it with project-plan.mjs open PRJ-N");
+  }
+
   // ---- touches
   const touched = new Set(); // "repo\nnode" and "repo\nnode\nnew"
   const touchedPaths = new Map(); // repo -> paths of its no-map touches
@@ -300,7 +324,7 @@ export function checkDraft(text, { folder } = {}) {
       if (!v.object(t, k)) return;
       if (v.has(t, "repo", k) && t.repo !== null && !isRepo(t.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
       let node = null;
-      if (v.has(t, "node", k) && t.node !== null && v.id(t.node, `${k}.node`)) node = t.node;
+      if (v.has(t, "node", k) && t.node !== null && mapId(t.node, `${k}.node`)) node = t.node;
       if (t.node === null) {
         if (!("paths" in t)) err("missing-key", `${k}.paths`, `missing "${k}.paths": a touch with no node names the paths it changes`);
         else if (v.array(t.paths, `${k}.paths`)) {
@@ -340,13 +364,13 @@ export function checkDraft(text, { folder } = {}) {
       p.nodes.forEach((n, i) => {
         const k = `proposed.nodes[${i}]`;
         if (!v.object(n, k)) return;
-        const idOk = v.has(n, "id", k) && v.id(n.id, `${k}.id`);
+        const idOk = v.has(n, "id", k) && mapId(n.id, `${k}.id`);
         if (v.has(n, "title", k)) v.nonEmpty(n.title, `${k}.title`);
         if (v.has(n, "kind", k) && v.nonEmpty(n.kind, `${k}.kind`) && !KINDS.includes(n.kind)) warn("unknown-kind", `${k}.kind`, `kind "${n.kind}" is not a map kind; viewers draw it as a module`);
         if (v.has(n, "band", k)) v.nonEmpty(n.band, `${k}.band`);
-        if (v.has(n, "parent", k) && n.parent !== null) v.id(n.parent, `${k}.parent`);
+        if (v.has(n, "parent", k) && n.parent !== null) mapId(n.parent, `${k}.parent`);
         if (v.has(n, "summary", k) && v.nonEmpty(n.summary, `${k}.summary`) && [...n.summary].length > SUMMARY_MAX) v.bad(`${k}.summary`, `at most ${SUMMARY_MAX} characters`);
-        if ("feature" in n) v.id(n.feature, `${k}.feature`);
+        if ("feature" in n) mapId(n.feature, `${k}.feature`);
         if (idOk && ![...touched].some((t) => t.endsWith(`\n${n.id}\nnew`))) warn("untracked-touch", k, `proposed node "${n.id}" is not in touches with change "new"`);
       });
     }
@@ -354,10 +378,10 @@ export function checkDraft(text, { folder } = {}) {
       p.edges.forEach((e, i) => {
         const k = `proposed.edges[${i}]`;
         if (!v.object(e, k)) return;
-        if (v.has(e, "from", k)) v.id(e.from, `${k}.from`);
-        if (v.has(e, "to", k)) v.id(e.to, `${k}.to`);
+        if (v.has(e, "from", k)) mapId(e.from, `${k}.from`);
+        if (v.has(e, "to", k)) mapId(e.to, `${k}.to`);
         if (v.has(e, "how", k)) v.oneOf(e.how, HOWS, `${k}.how`);
-        if ("at" in e) v.id(e.at, `${k}.at`);
+        if ("at" in e) mapId(e.at, `${k}.at`);
         if ("contract" in e) v.boolean(e.contract, `${k}.contract`);
         if ("note" in e) v.string(e.note, `${k}.note`);
       });
@@ -392,9 +416,15 @@ export function checkDraft(text, { folder } = {}) {
   // ---- questions
   if (v.has(d, "questions") && v.array(d.questions, "questions")) {
     const perRound = new Map();
+    const asked = new Set();
     d.questions.forEach((q, i) => {
       const k = `questions[${i}]`;
       if (!v.object(q, k)) return;
+      // key: a project's open questions are answered on Logbook, by key.
+      if (ofProject && v.has(q, "key", k) && v.planKey(q.key, `${k}.key`)) {
+        if (asked.has(q.key)) err("duplicate-id", `${k}.key`, `question key "${q.key}" is used twice`);
+        asked.add(q.key);
+      }
       if (v.has(q, "round", k) && v.positiveInt(q.round, `${k}.round`)) perRound.set(q.round, (perRound.get(q.round) ?? 0) + 1);
       if (v.has(q, "readiness", k)) refReadiness(q.readiness, `${k}.readiness`);
       if ("trigger" in q) v.string(q.trigger, `${k}.trigger`);
@@ -420,6 +450,11 @@ export function checkDraft(text, { folder } = {}) {
         if (isString(a.readiness)) assumedWritten.add(a.readiness);
       }
       if (v.has(a, "text", k)) v.nonEmpty(a.text, `${k}.text`);
+      // logs: the keys of the logs it affects; without it, all of them.
+      if ("logs" in a && v.array(a.logs, `${k}.logs`)) {
+        const known = new Set((Array.isArray(d.plan?.logs) ? d.plan.logs : []).map((l) => l?.key));
+        a.logs.forEach((key, j) => { if (!known.has(key)) err("unknown-ref", `${k}.logs[${j}]`, `no log with the key ${JSON.stringify(key)} in the plan`); });
+      }
     });
   }
   if (Array.isArray(d.readiness)) {
@@ -436,8 +471,8 @@ export function checkDraft(text, { folder } = {}) {
       const k = `risks[${i}]`;
       if (!v.object(r, k)) return;
       if ("repo" in r && r.repo !== null && !isRepo(r.repo)) v.bad(`${k}.repo`, "must be owner/name, or null");
-      if ("node" in r && r.node !== null) v.id(r.node, `${k}.node`);
-      if ("risk" in r && r.risk !== null) v.id(r.risk, `${k}.risk`);
+      if ("node" in r && r.node !== null) mapId(r.node, `${k}.node`);
+      if ("risk" in r && r.risk !== null) mapId(r.risk, `${k}.risk`);
       if (v.has(r, "level", k)) v.oneOf(r.level, LEVELS, `${k}.level`);
       if (v.has(r, "note", k)) v.nonEmpty(r.note, `${k}.note`);
     });
@@ -455,17 +490,39 @@ export function checkDraft(text, { folder } = {}) {
         if (v.has(p.epic, "title", "plan.epic")) v.nonEmpty(p.epic.title, "plan.epic.title");
         if (v.has(p.epic, "summary", "plan.epic")) v.nonEmpty(p.epic.summary, "plan.epic.summary");
       }
+      // epics: a project's plan has several, and each log names its own by key.
+      const epicKeys = new Set();
+      if (ofProject) {
+        if (p.epic != null) v.bad("plan.epic", "is null in a project's plan; its epics are in plan.epics");
+        if (v.has(p, "epics", "plan") && v.array(p.epics, "plan.epics")) {
+          p.epics.forEach((e, i) => {
+            const k = `plan.epics[${i}]`;
+            if (!v.object(e, k)) return;
+            if (v.has(e, "key", k) && v.planKey(e.key, `${k}.key`)) {
+              if (epicKeys.has(e.key)) err("duplicate-id", `${k}.key`, `key "${e.key}" is used twice in the plan`);
+              epicKeys.add(e.key);
+            }
+            if (v.has(e, "title", k)) v.nonEmpty(e.title, `${k}.title`);
+            if (v.has(e, "summary", k)) v.nonEmpty(e.summary, `${k}.summary`);
+            if ("overview" in e) v.string(e.overview, `${k}.overview`);
+          });
+        }
+      } else if ("epics" in p) v.bad("plan.epics", `only a project's plan (mode ${MODE_PROJECT}) has several epics; use plan.epic`);
       if (v.has(p, "logs", "plan") && v.array(p.logs, "plan.logs")) {
         if (p.logs.length === 0 && status !== null && at(status, "ready")) err("incomplete", "plan.logs", `at ${status} the plan has at least one log`);
-        const seen = new Set(isObject(p.epic) && isString(p.epic.key) ? [p.epic.key] : []);
+        const seen = new Set(isObject(p.epic) && isString(p.epic.key) ? [p.epic.key] : epicKeys);
         p.logs.forEach((l, i) => {
           const k = `plan.logs[${i}]`;
           logKeys.push(isObject(l) && isString(l.key) ? l.key : null);
           if (!v.object(l, k)) return;
-          if (v.has(l, "key", k) && v.id(l.key, `${k}.key`)) {
+          if (ofProject) {
+            if (v.has(l, "epic", k) && l.epic !== null && !epicKeys.has(l.epic)) err("unknown-ref", `${k}.epic`, `log ${JSON.stringify(l.title ?? l.key)} is under the epic ${JSON.stringify(l.epic)}, and plan.epics has no such key`);
+            if ("overview" in l) v.string(l.overview, `${k}.overview`);
+          }
+          if (v.has(l, "key", k) && (ofProject ? v.planKey(l.key, `${k}.key`) : v.id(l.key, `${k}.key`))) {
             if (seen.has(l.key)) err("duplicate-id", `${k}.key`, `key "${l.key}" is used twice in the plan`);
             seen.add(l.key);
-            if (slugOk) checkExternal(d, l.key, `${k}.key`, v);
+            if (slugOk && !ofProject) checkExternal(d, l.key, `${k}.key`, v);
           }
           if (v.has(l, "title", k)) v.nonEmpty(l.title, `${k}.title`);
           if (v.has(l, "summary", k) && v.nonEmpty(l.summary, `${k}.summary`) && [...l.summary].length > 120) v.bad(`${k}.summary`, "at most 120 characters (the board's index row)");
@@ -499,7 +556,7 @@ export function checkDraft(text, { folder } = {}) {
                     }
                   });
                 }
-              } else if (v.id(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
+              } else if (mapId(t.node, `${tk}.node`) && !touched.has(`${t.repo}\n${t.node}`)) {
                 warn("untracked-touch", tk, `"${t.node}" is not in the draft's touches`);
               }
             });
@@ -523,7 +580,9 @@ export function checkDraft(text, { folder } = {}) {
             if (l.ux === "none" && isString(uiLabel) && labels.some((x) => x.toLowerCase() === uiLabel.toLowerCase())) {
               warn("ux-unsaid", `${k}.ux`, `a log labelled "${uiLabel}" (the board's UI label) should say ux: at-build or attached`);
             }
-            if (l.ux === "at-build" && uiLabel === null) {
+            if (ofProject) {
+              if (l.ux === "attached") v.bad(`${k}.ux`, "a project's plan carries no documents; use at-build, and say in the brief what people see");
+            } else if (l.ux === "at-build" && uiLabel === null) {
               // No UI label on the board: nothing makes logbook:loop run logbook:ux
               // later, so the spec has to be attached at filing.
               const f = status !== null && at(status, "ready") ? err : warn;
@@ -568,8 +627,16 @@ export function checkDraft(text, { folder } = {}) {
             err("incomplete", `${k}.closes`, "a fix log names the findings it closes, by fingerprint (a log writing down why findings are not a problem names them in not_a_problem)");
           }
         });
+        if (ofProject) {
+          const folded = new Map(); // a key names its brief's file, and a Mac's disk takes Pay.md for pay.md
+          for (const key of [...epicKeys, ...logKeys].filter(Boolean)) {
+            const had = folded.get(key.toLowerCase());
+            if (had && had !== key) err("duplicate-id", "plan", `the keys "${key}" and "${had}" differ only in capitals`);
+            folded.set(key.toLowerCase(), key);
+          }
+        }
         const cycle = findCycle(p.logs);
-        if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.join(" → ")}`);
+        if (cycle) err("blocked-by-cycle", "plan.logs", `blocked_by goes round in a circle: ${cycle.map((i) => (ofProject ? JSON.stringify(p.logs[i].title) : i)).join(" → ")}`);
       }
       // source: what happens to the log the session started from.
       if ("source" in p && p.source !== null) {
@@ -612,11 +679,19 @@ export function checkDraft(text, { folder } = {}) {
       if (status === "filed") err("incomplete", "filed", "a filed draft records the refs it filed");
     } else if (v.object(d.filed, "filed")) {
       if (v.has(d.filed, "epic", "filed")) {
-        if (d.filed.epic !== null && !(isString(d.filed.epic) && REF_RE.test(d.filed.epic))) v.bad("filed.epic", "a board ref such as LOG-12, or null");
+        if (d.filed.epic !== null && !isLogRef(d.filed.epic)) v.bad("filed.epic", "a board ref such as LOG-12, or null");
         // A plan with an epic files it in the same call as its logs; at filed
         // its ref must be here. null is right only for a single-log plan, or
         // at ready, while filing is still under way.
         if (d.filed.epic === null && status === "filed" && isObject(d.plan) && isObject(d.plan.epic)) err("incomplete", "filed.epic", "no ref for the epic; the plan has one");
+      }
+      if ("epics" in d.filed && v.array(d.filed.epics, "filed.epics")) {
+        d.filed.epics.forEach((e, i) => {
+          const k = `filed.epics[${i}]`;
+          if (!v.object(e, k)) return;
+          if (v.has(e, "key", k)) v.planKey(e.key, `${k}.key`);
+          if (v.has(e, "ref", k) && !isLogRef(e.ref)) v.bad(`${k}.ref`, "a board ref such as LOG-12");
+        });
       }
       // documents: what this session attached, so a resume never overwrites a
       // document someone changed since.
@@ -624,7 +699,7 @@ export function checkDraft(text, { folder } = {}) {
         d.filed.documents.forEach((x, i) => {
           const k = `filed.documents[${i}]`;
           if (!v.object(x, k)) return;
-          if (v.has(x, "ref", k) && !(isString(x.ref) && REF_RE.test(x.ref))) v.bad(`${k}.ref`, "a board ref such as LOG-12");
+          if (v.has(x, "ref", k) && !isLogRef(x.ref)) v.bad(`${k}.ref`, "a board ref such as LOG-12");
           if (v.has(x, "name", k) && v.nonEmpty(x.name, `${k}.name`) && !x.name.endsWith(".md")) v.bad(`${k}.name`, "a markdown file name such as ux-spec.md");
           if (v.has(x, "size", k) && !(Number.isInteger(x.size) && x.size >= 0)) v.bad(`${k}.size`, "the size in bytes the tool reported");
         });
@@ -639,8 +714,8 @@ export function checkDraft(text, { folder } = {}) {
         d.filed.logs.forEach((f, i) => {
           const k = `filed.logs[${i}]`;
           if (!v.object(f, k)) return;
-          if (v.has(f, "key", k) && v.id(f.key, `${k}.key`)) got.add(f.key);
-          if (v.has(f, "ref", k) && !(isString(f.ref) && REF_RE.test(f.ref))) v.bad(`${k}.ref`, "a board ref such as LOG-12");
+          if (v.has(f, "key", k) && (ofProject ? v.planKey(f.key, `${k}.key`) : v.id(f.key, `${k}.key`))) got.add(f.key);
+          if (v.has(f, "ref", k) && !isLogRef(f.ref)) v.bad(`${k}.ref`, "a board ref such as LOG-12");
         });
         const missing = logKeys.filter((key) => key !== null && !got.has(key));
         if (status === "filed" && missing.length > 0) err("incomplete", "filed.logs", `no ref for ${missing.join(", ")}`);
@@ -671,6 +746,21 @@ function isRunFolder(path) {
   );
 }
 
+/** The `project` record: a closed set of keys, each with a form of its own. */
+function checkProject(p, v) {
+  for (const k of Object.keys(p)) if (!PROJECT_KEYS.includes(k)) v.bad(`project.${k}`, `project holds only ${PROJECT_KEYS.join(", ")}`);
+  if (v.has(p, "ref", "project") && !(isString(p.ref) && PROJECT_REF_RE.test(p.ref))) v.bad("project.ref", "a project's ref, such as PRJ-4");
+  if (v.has(p, "board", "project") && !(isString(p.board) && BOARD_RE.test(p.board))) v.bad("project.board", "the board's slug");
+  if (v.has(p, "server", "project") && !isOrigin(p.server)) v.bad("project.server", "the Logbook's address, such as https://www.logbk.dev");
+  if (p.as_read != null && v.array(p.as_read, "project.as_read") && !p.as_read.every((x) => Array.isArray(x) && Array.isArray(x[0]) && x[0].length > 0 && isString(x[1]))) v.bad("project.as_read", "what the script kept of a plan it read");
+  if (p.version != null) v.positiveInt(p.version, "project.version");
+  if (p.state != null) v.oneOf(p.state, PLAN_STATES, "project.state");
+  if (p.written_at != null && !isTime(p.written_at)) v.bad("project.written_at", "the time Logbook gave");
+  if (p.heard != null && !(Number.isInteger(p.heard) && p.heard >= 0)) v.bad("project.heard", "the number of the last answer or comment read");
+  if (p.channel != null && !(isObject(p.channel) && isString(p.channel.cursor) && (p.channel.at === null || isTime(p.channel.at)))) v.bad("project.channel", "{ cursor, at }: how far the project's conversation was read");
+  for (const k of ["specs", "facts", "shown", "sent"]) if (p[k] != null) v.object(p[k], `project.${k}`);
+}
+
 function checkAudit(a, v, err) {
   const closed = (obj, allowed, at) => {
     for (const k of Object.keys(obj)) if (!allowed.includes(k)) err("findings-in-draft", `${at}.${k}`, `${at} holds only ${allowed.join(", ")}; findings and their text stay in the run folder (audit.run)`);
@@ -696,12 +786,14 @@ function checkAudit(a, v, err) {
  * Where a saved session goes on. Interview-led drafts follow their status (the
  * resume table in SKILL.md); an audit-led draft at `reading` goes on with its
  * run (next `audit`: security-run.mjs status names the step) until the run is
- * stored. Returns { status, mode, next, run?, closer_runs? }: `next` is one of
- * understanding, reading, audit, findings, questions, triage, plan, filing,
- * done.
+ * stored. A project's draft goes on from where its plan stands on Logbook (next
+ * `project`: project-plan.mjs open says). Returns { status, mode, next, run?,
+ * closer_runs?, project?, board? }: `next` is one of understanding, reading,
+ * audit, findings, questions, triage, plan, filing, project, done.
  */
 export function resumePoint(d) {
   const out = { status: d.status, mode: d.mode ?? null };
+  if (d.mode === MODE_PROJECT && isObject(d.project)) return { ...out, next: "project", project: d.project.ref, board: d.project.board };
   const auditLed = MODES_AUDIT.includes(d.mode);
   const a = auditLed && isObject(d.audit) ? d.audit : null;
   if (a) {
@@ -798,6 +890,9 @@ class Validator {
   }
   id(v, key) {
     return isId(v) || this.bad(key, "must be lowercase kebab-case");
+  }
+  planKey(v, key) {
+    return (isString(v) && PLAN_KEY_RE.test(v)) || this.bad(key, `must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit`);
   }
   oneOf(v, allowed, key) {
     return (isString(v) && allowed.includes(v)) || this.bad(key, `must be one of ${allowed.join(", ")}`);

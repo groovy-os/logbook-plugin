@@ -63,13 +63,18 @@ const MESSAGES_CLOSE = /^`─+`\s*$/;
  * (`from`), its session (`fromSession`) and the board's name.
  */
 export function replyObject(text) {
-  if (typeof text !== "string") return null;
-  const whole = parseObject(text);
-  if (whole) return whole;
+  return typeof text === "string" ? (parseObject(text) ?? parseObject(replyParts(text).answer)) : null;
+}
+
+/**
+ * The same block in its two parts: `messages`, what Logbook put in front (or
+ * null), and `answer`, the rest. For a script whose output an agent reads: a
+ * message is handed over once, so what the script was given it has to show.
+ */
+export function replyParts(text) {
   const lines = text.split(/\r?\n/);
-  if (!MESSAGES_OPEN.test(lines[0] ?? "")) return null;
-  const close = lines.findIndex((l, i) => i > 0 && MESSAGES_CLOSE.test(l));
-  return close > 0 ? parseObject(lines.slice(close + 1).join("\n")) : null;
+  const close = MESSAGES_OPEN.test(lines[0] ?? "") ? lines.findIndex((l, i) => i > 0 && MESSAGES_CLOSE.test(l)) : -1;
+  return close > 0 ? { messages: lines.slice(0, close + 1).join("\n"), answer: lines.slice(close + 1).join("\n").trimStart() } : { messages: null, answer: text };
 }
 
 /** A hook's input as Claude Code sends it, or null. */

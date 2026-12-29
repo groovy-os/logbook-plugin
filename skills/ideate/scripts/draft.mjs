@@ -12,7 +12,9 @@
 //   node draft.mjs next <path> [--json] where a resumed session goes on: the step
 //                                       (next=; for an audit still running, next=audit:
 //                                       security-run.mjs status <run> names the step),
-//                                       and closer_runs= for triage --also
+//                                       and closer_runs= for triage --also; for a
+//                                       project, next=project: project-plan.mjs open
+//                                       <project> says how its plan stands
 //
 // With LOGBOOK_DRAFT set, `path` behaves as if given `--draft $LOGBOOK_DRAFT`
 // (an explicit --draft wins). --json prints { "path", "slug", "given" }.
@@ -22,10 +24,9 @@
 // (including a save path outside the drafts root, or not shaped as above).
 // Rules (validation, paths, listing order) live in draft-rules.mjs.
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { CannotRun, home, repoName, writeAtomic } from "./draft-io.mjs";
 import { checkDraft, draftPath, draftsRoot, givenDraft, listDrafts, report, resumePoint } from "./draft-rules.mjs";
 
 const USAGE = `usage:
@@ -34,30 +35,6 @@ const USAGE = `usage:
   node draft.mjs save <path>      (draft JSON on stdin)
   node draft.mjs list [--json]
   node draft.mjs next <path> [--json]`;
-
-class CannotRun extends Error {}
-
-const home = () => process.env.HOME || homedir();
-
-// This repo's short name: the remote's repo name (stable across worktrees and
-// clones with odd directory names), else the top-level directory's name.
-function repoName() {
-  const git = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  let top;
-  try {
-    top = git(["rev-parse", "--show-toplevel"]);
-  } catch {
-    throw new CannotRun("not inside a git repository");
-  }
-  try {
-    const url = git(["remote", "get-url", "origin"]);
-    const name = url.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:]/).pop();
-    if (name) return name;
-  } catch {
-    // no origin: fall back to the directory name
-  }
-  return basename(top);
-}
 
 function readStdin() {
   try {
@@ -88,17 +65,7 @@ function save(given) {
     return 1;
   }
   if (result.warnings.length > 0) process.stderr.write(report(result));
-  // Atomic: write a temp file beside the target, then rename over it, so a
-  // reader watching the file never sees half a draft.
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
-  try {
-    writeFileSync(tmp, out);
-    renameSync(tmp, path);
-  } catch (e) {
-    if (existsSync(tmp)) rmSync(tmp, { force: true });
-    throw new CannotRun(`cannot write ${path}: ${e.code ?? e.message}`);
-  }
+  writeAtomic(path, out);
   process.stdout.write(`${path}\n`);
   return 0;
 }
@@ -168,6 +135,7 @@ function next(args) {
   else {
     const lines = [`next=${r.next}`, `status=${r.status}`, `mode=${r.mode ?? ""}`];
     if (r.run) lines.push(`run=${r.run}`);
+    if (r.project) lines.push(`project=${r.project}`, `board=${r.board}`);
     if (r.closer_runs?.length) lines.push(`closer_runs=${r.closer_runs.join(",")}`);
     process.stdout.write(lines.join("\n") + "\n");
   }
