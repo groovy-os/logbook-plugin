@@ -6,7 +6,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { LIMITS, PLACES, SAFE, SHAPES, SIGNED, TIMES, TOUCHES, Unusable, WAYS, WHERE, WONT, answered, broughtUp, builtAgain, closing, dependents, failedReviews, heardOf, judged, knownUntil, messagesIn, newBuild, newState, nextAction, peopleIn, questionId, readReviews, readState, reviewIn, reviewsOf, roundFrom, roundInBuild, standing, stateText, stepSays, stillSo, takeIn, takeQuestions, unheard, waitsFor, sorted, wayOn, withParts } from "../project-rules.mjs";
+import { LIMITS, PLACES, SAFE, SHAPES, SIGNED, TIMES, TOUCHES, Unusable, WAYS, WHERE, WONT, answered, broughtUp, builtAgain, closing, closingPost, dependents, failedReviews, heardOf, judged, knownUntil, messagesIn, newBuild, newState, nextAction, peopleIn, questionId, readReviews, readState, reviewIn, reviewsOf, roundFrom, roundInBuild, standing, stateText, stepSays, stillSo, takeIn, takeQuestions, unheard, waitsFor, sorted, wayOn, withParts } from "../project-rules.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
 const MIN = 60_000;
@@ -394,11 +394,19 @@ describe("failed rounds: how often a log is tried, and what is told then", () =>
   });
   test("how it is taken up again hangs on what Logbook still takes", () => {
     const sent = (n) => state({ decisions: Array.from({ length: n }, (_, i) => ({ id: `s${i}`, kind: "stuck", build: "b1", log: "LOG-1", sent: ["LOG-1"], done: true })) });
-    const way = (st, w = world()) => Object.keys(WAYS).find((k) => WAYS[k][1] === wayOn(w, st, "LOG-1"));
+    const way = (st, w = world()) => Object.keys(WAYS).find((k) => wayOn(w, st, "LOG-1").startsWith(WAYS[k][1]));
     assert.deepEqual([way(sent(2)), way(sent(3)), way(state({ refused: { "LOG-1": "x" } }))], ["write", "person", "person"]);
     // as Logbook tells it, for whoever drove when that happened may not be this one
-    const told = (n) => world({ build: { actions: Array(n).fill({ action: "send_back", ref: "LOG-1", at: ago(9) }) } });
-    assert.deepEqual([way(state(), told(2)), way(state(), told(3))], ["write", "person"]);
+    const told = (...all) => world({ build: { actions: all.map((action, i) => ({ action, ref: "LOG-1", at: ago(all.length - i) })).reverse() } });
+    const [back, hold] = ["send_back", "hold"];
+    assert.deepEqual([way(state(), told(back, back)), way(state(), told(back, back, back))], ["write", "person"]);
+    // letting go of the driver's own hold is listed as a send back too, and Logbook doesn't count it
+    assert.deepEqual([way(state(), told(hold, back, hold, back, hold, back)), way(state(), told(back, hold, back, back, back)), way(state(), told(back, hold, "move", back, back))], ["write", "person", "write"]);
+    // the hold before the first of ten may be the eleventh
+    assert.deepEqual([way(state(), told(back, back, back, ...Array(7).fill("move"))), way(state(), told(back, back, back, back, ...Array(6).fill("move"))), way(state(), told(back, back, back, ...Array(6).fill("move")))], ["write", "person", "person"]);
+  });
+  test("whoever writes what should be different is told who starts a driver again, and with which command", () => {
+    assert.equal(wayOn(world(), state(), "LOG-1"), "To have it built again, write in this conversation what should be done differently. If I have ended by then, Ana starts me again with /logbook:project PRJ-4.");
   });
 
   const chain = [log(1, "held", { code: "quiet" }), log(2, "held", { code: "blocked", blocked_by: ["LOG-1"] }), log(3, "held", { code: "blocked", blocked_by: ["LOG-2"] }), log(4, "waiting"), log(5, "held", { code: "blocked", blocked_by: ["LOG-4"] })];
@@ -407,9 +415,9 @@ describe("failed rounds: how often a log is tried, and what is told then", () =>
     Object.assign(st, c(3));
     const w = world({ logs: chain, runs: { "LOG-1": run() } });
     const { d } = nextAction(w, st, NOW);
-    assert.deepEqual([d.waiting, d.acts.map((a) => a.do)], [["LOG-2", "LOG-3"], ["stuck", "post"]]);
+    assert.deepEqual([d.waiting, d.acts.map((a) => a.do)], [["LOG-2", "LOG-3"], ["status", "post"]]);
     assert.match(d.acts[1].text, /^I set LOG-1 aside: its reviews asked for changes 3 times\. LOG-2, LOG-3 can't be built before it is\. /);
-    st.decisions.push({ ...d, done: true, marked: true });
+    st.decisions.push({ ...d, done: true, marked: ["LOG-1"] });
     chain[0].status = "stuck";
     assert.equal(next(w, st), "wait");
     assert.match(closing(w, st, "built"), /Set aside: LOG-1 \(its reviews asked for changes 3 times\)\. Not built, for want of one of these: LOG-2; LOG-3\./);
@@ -438,6 +446,51 @@ describe("started, and not heard yet", () => {
     const at = (came) => standing(world(gave({ came: NOW - came * 60_000 })), state({ reviews: { "LOG-1": [{ at: ago(30), round: 1, said: "ready" }] } }), log(1, "running")).is;
     assert.deepEqual([at(40), at(10)], ["left", "stuck"]);
   });
+  // LOG-1's last builder asked half an hour ago; the one that has it now came after that, and hasn't said a word
+  const q = (minutes, id = "cur") => ({ id, question: "Which currency?", asked_at: ago(minutes) });
+  const old = (minutes, { asked = 30, ...more } = {}) => ({ open: [q(asked)], unheard: NOW - minutes * MIN, state: null, ...more });
+  const waits = (r, st = state()) => {
+    const w = world({ logs: [log(1, "running", { waiting_on_person: true })], runs: { "LOG-1": run(r) } });
+    takeQuestions(st, "LOG-1", w.runs["LOG-1"]);
+    return next(w, st);
+  };
+  const decided = (more = {}) => state({ decisions: [{ id: questionId("LOG-1", "run-1", "cur"), kind: "question", log: "LOG-1", run: "run-1", build: "b1", at: ago(20), question: q(30), verdict: "assumed", done: true, ...more }] });
+  for (const [name, seen, expected] of [
+    ["the question of the one before is let be while somebody is there", waits(old(20, { working: true })), "wait"],
+    ["and while somebody can still come", waits(old(50, { asked: 100 })), "wait"],
+    ["after an hour nobody is coming", waits(old(61, { asked: 100 })), "judge question"],
+    ["for as long as somebody is there, whatever the clock says", waits(old(90, { asked: 100, working: true })), "wait"],
+    ["what it asks itself is its own", waits(old(40, { asked: 30, working: true })), "make asked told"],
+    ["it has said how it stands", waits(old(0, { unheard: 0, working: true })), "make asked told"],
+    ["nor is one taken back that was settled", waits(old(20), decided()), "wait"],
+    ["nor after it came to be another's", waits(old(61, { asked: 100 }), decided()), "make settle settled"],
+    ["its plan is let be, too", waits({ ...old(20, { working: true }), open: [], plan: 1, written: ago(30) }), "wait"],
+    ["but not its own", waits({ ...old(20, { working: true }), open: [], plan: 1, written: ago(10) }), "make need told"],
+  ]) test(name, () => assert.equal(seen, expected));
+  test("a question or a plan that has the same id in the log's next run is another one", () => {
+    const st = decided();
+    st.decisions.push({ ...nextAction(world({ logs: [log(1, "running", { waiting_on_person: true })], runs: { "LOG-1": run({ open: [q(30)] }) } }), st, NOW).d, done: true });
+    assert.equal(waits({ open: [q(30)] }, st), "wait", "taken back once");
+    assert.equal(waits({ open: [q(30)], id: "run-2" }, st), "judge question");
+    st.decisions.at(-1).verdict = "assumed";
+    assert.equal(waits({ open: [q(30)], id: "run-2" }, st), "make settle settled");
+    const told = state();
+    const plan = (id) => nextAction(world({ logs: [log(1, "running", { waiting_on_person: true })], runs: { "LOG-1": run({ plan: 1, id, working: true }) } }), told, NOW);
+    told.decisions.push({ ...plan("run-1").d, done: true });
+    assert.deepEqual([plan("run-1").do, plan("run-2").d?.what === told.decisions[0].what, plan("run-2").do], ["wait", false, "make"]);
+  });
+  test("a run that Logbook won't let it read: said once, in Logbook's words, and nothing is made up about it", () => {
+    const st = state();
+    const w = world({ runs: { "LOG-1": run({ state: null, working: true, unread: "You already have 20 sessions on LOG-1's run." }) } });
+    const { d } = nextAction(w, st, NOW);
+    assert.deepEqual([d.kind, d.acts.length, d.acts[0].kind], ["unread", 1, "status"]);
+    assert.ok(d.acts[0].text.startsWith(`Logbook didn't let me read how LOG-1's run stood: "You already have 20 sessions on LOG-1's run." I went by the queue`), d.acts[0].text);
+    st.decisions.push({ ...d, done: true });
+    assert.equal(next(w, st), "wait");
+    Object.assign(w.runs["LOG-1"], { open: [q(20)] });
+    takeQuestions(st, "LOG-1", w.runs["LOG-1"]);
+    assert.match(nextAction(w, st, NOW).d.acts[0].text, /Nobody had answered after a quarter of an hour\. Its builder decides by its own rule/);
+  });
   test("an app has taken it: nothing that stands there is about whoever comes", () => assert.equal(next(world({ ...gave(), logs: [log(1, "claimed")] })), "wait"));
 });
 
@@ -451,6 +504,14 @@ describe("built, and being built again: whose doing that was", () => {
   test("nobody sent it back: a person did it, and what failed before is over", () => assert.deepEqual(at(null), [0, false]));
   test("an agent sent it back after it was seen as built: that round says itself when it began", () => assert.deepEqual(at(5), [1, false]));
   test("that was before it was built: a person did it", () => assert.deepEqual(at(20), [0, false]));
+  test("a person queued it, and the driver held it for a while: letting go is no send back", () => {
+    const actions = [{ action: "send_back", ref: "LOG-1", at: ago(2) }, { action: "hold", ref: "LOG-1", at: ago(4) }];
+    const st = () => state({ built: { "LOG-1": ago(10) }, reviews: { "LOG-1": [{ at: ago(30), round: 1, said: "changes" }] } });
+    const [seen, late] = [st(), st()];
+    broughtUp(world({ logs: [log(1, "waiting")], build: { actions } }), seen, ago(0));
+    builtAgain(world({ logs: [log(1, "done")], build: { actions } }), late, log(1, "done"), NOW - MIN, ago(0));
+    assert.deepEqual([failedReviews(seen, "LOG-1"), failedReviews(late, "LOG-1")], [0, 0]);
+  });
   // set aside half an hour ago; its old builder reported one more failed review after that, and the next one had one too
   const taken = (queue, { sent, came } = {}) => {
     const st = state({ decisions: [{ id: "a", kind: "aside", log: "LOG-1", build: "b1", at: ago(30), why: "w", done: true }], reviews: { "LOG-1": [40, 25, 3].map((t, i) => ({ at: ago(t), round: i + 1, said: "changes" })) } });
@@ -472,19 +533,22 @@ describe("a decision is carried out only while it is so", () => {
   const q = { id: "cur", question: "Which currency?", asked_at: ago(20) };
   const id = questionId("LOG-1", "run-1", "cur");
   const at = (queue, r = {}, more = {}) => world({ logs: [log(1, queue, more)], runs: { "LOG-1": run(r) } });
+  const planId = nextAction(at("running", { plan: 2 }, { waiting_on_person: true }), state(), NOW).d.what;
+  const shut = at("running", { state: null, unread: "You already have 20 sessions on it." });
   const [gone, busy, ready] = [at("held", {}, { code: "quiet" }), at("running", { working: true }), at("done", { state: "ready_for_review" })];
   const merged = at("done", {}, { status: "done" });
   const stopped = { state: "waiting_on_person", packaged: true };
   for (const [name, d, yes, no] of [
-    ["set aside", { kind: "aside" }, [gone], [busy, ready, merged, at("waiting")]],
-    ["left for a person", { kind: "left" }, [at("running", stopped)], [busy, gone, merged, at("claimed", stopped)]],
-    ["what an agent said about a stuck log", { kind: "stuck", acts: [{ do: "queue", reason: "Say more." }] }, [gone, world({ logs: [log(1, "waiting")], build: { actions: [{ action: "send_back", ref: "LOG-1", reason: "Say more." }] } })], [busy, merged, at("waiting")]],
+    ["set aside", { kind: "aside" }, [gone, shut], [busy, ready, merged, at("waiting"), at("running", { unread: "x", there: true })]],
+    ["left for a person", { kind: "left" }, [at("running", stopped), shut], [busy, gone, merged, at("claimed", stopped)]],
+    ["what an agent said about a stuck log", { kind: "stuck", acts: [{ do: "queue", reason: "Say more." }] }, [gone, world({ logs: [log(1, "waiting")], build: { actions: [{ action: "send_back", ref: "LOG-1", reason: "Say more." }] } }), shut], [busy, merged, at("waiting")]],
     ["it needs a person", { kind: "need", what: "no_consent" }, [at("held", {}, { code: "no_consent" })], [at("held", {}, { code: "locked" }), at("waiting"), busy]],
-    ["its plan waits", { kind: "need", what: "plan-2" }, [at("running", { plan: 2 }, { waiting_on_person: true })], [at("running", { plan: 3 }, { waiting_on_person: true }), at("running", {}, { waiting_on_person: true }), busy]],
-    ["a question is open, and its builder decides", { kind: "asked", about: id }, [at("running", { open: [q], working: true })], [busy, at("running", { open: [{ ...q, id: "size" }] })]],
-    ["its next builder is told", { kind: "question", verdict: "assumed" }, [gone, at("running")], [busy, merged]],
-    ["the same, and a person has answered", { kind: "question", verdict: "assumed", answer: { by: "Ana" } }, [], [gone]],
-    ["a person answered it in words", { kind: "question", verdict: "answered", answer: { by: "Ana" } }, [gone], [busy, merged]],
+    ["its plan waits", { kind: "need", what: planId }, [at("running", { plan: 2 }, { waiting_on_person: true })], [at("running", { plan: 3 }, { waiting_on_person: true }), at("running", { plan: 2, id: "run-2" }, { waiting_on_person: true }), at("running", {}, { waiting_on_person: true }), busy]],
+    ["a question is open, and its builder decides", { kind: "asked", about: id }, [at("running", { open: [q], working: true })], [busy, at("running", { open: [{ ...q, id: "size" }] }), at("running", { open: [q], id: "run-2" }), at("running", { open: [q], working: true, unheard: NOW - 5 * MIN })]],
+    ["its next builder is told", { kind: "question", run: "run-1", verdict: "assumed" }, [gone, at("running"), at("done", { id: "none" })], [busy, merged, at("running", { id: "run-2" })]],
+    ["the same, and a person has answered", { kind: "question", run: "run-1", verdict: "assumed", answer: { by: "Ana" } }, [], [gone]],
+    ["a person answered it in words", { kind: "question", run: "run-1", verdict: "answered", answer: { by: "Ana" } }, [gone], [busy, merged]],
+    ["its open question is taken back", { kind: "settle", run: "run-1" }, [gone, at("running")], [busy, at("running", { id: "run-2" })]],
     ["what its builder made of it", { kind: "question", verdict: "builder" }, [ready, merged], []],
     ["nothing moves", { kind: "still", why: waitsFor(ready, state(), sorted(ready, state())).join("; ") }, [ready], [gone, busy]],
     ["anything else", { kind: "find" }, [gone, busy], []],
@@ -496,22 +560,69 @@ describe("a decision is carried out only while it is so", () => {
 
 describe("what became of a question", () => {
   const event = (kind, minutes, body, from = {}) => ({ kind, at: ago(minutes), from: { type: "person", client: "mac", name: "Ana", ...from }, body });
-  const asked = (more = {}) => ({ id: "q", kind: "question", log: "LOG-1", at: ago(20), question: { id: "cur", question: "Which currency?" }, ...more });
+  const asked = (more = {}) => ({ id: "q", kind: "question", log: "LOG-1", run: "run-1", at: ago(20), question: { id: "cur", question: "Which currency?", asked_at: ago(20) }, ...more });
+  const question = (minutes) => event("question", minutes, { text: "Which currency?", question: { id: "cur" } }, { client: "mcp" });
   const button = event("answer", 5, { text: "Euro", note: "Only that.", question: { id: "cur", text: "Which currency?" } });
+  const hears = (d, events, run_id = "run-1", st = state()) => heardOf(st, d, { run_id, events });
   test("a button pressed is the answer, whenever it comes", () => {
     const d = asked();
-    assert.equal(heardOf(d, [button], "b1"), true);
+    assert.equal(hears(d, [question(20), button]), true);
     assert.deepEqual([d.build, d.verdict, d.done, d.answer], ["b1", "answered", true, { by: "Ana", at: ago(5), how: "Euro. Only that." }]);
-    assert.equal(heardOf(d, [button]), false, "told once");
+    assert.equal(hears(d, [button]), false, "told once");
     const late = asked({ verdict: "assumed", done: true, wrote: { by: "Bo", at: ago(9), how: "Hm." } });
-    assert.equal(heardOf(late, [button]), true);
+    assert.equal(hears(late, [button]), true);
     assert.deepEqual([late.verdict, late.answer.late], ["assumed", true], "it was settled by then, and that stays to be seen");
   });
   test("a person's words may be one; an agent's never, and neither is the answer to another question", () => {
     const d = asked();
-    assert.equal(heardOf(d, [event("message", 30, { text: "Before it." }), event("message", 5, { text: "Take pounds." }, { client: "mcp" }), event("answer", 5, { text: "Own", question: { id: "size", text: "How big?" } })]), false);
-    assert.equal(heardOf(d, [event("message", 4, { text: "Euros, please." })]), true);
+    assert.equal(hears(d, [event("message", 30, { text: "Before it." }), event("message", 5, { text: "Take pounds." }, { client: "mcp" }), event("answer", 5, { text: "Own", question: { id: "size", text: "How big?" } })]), false);
+    assert.equal(hears(d, [event("message", 4, { text: "Euros, please." })]), true);
     assert.deepEqual([d.wrote, d.answer, d.verdict], [{ by: "Ana", at: ago(4), how: "Euros, please." }, undefined, undefined]);
+  });
+  test("an id is its question's own within one run: the log's next one can ask by it again, and what was said there is about that", () => {
+    const old = asked({ verdict: "assumed", done: true });
+    assert.equal(hears(old, [question(20), question(9), button], "run-2"), true);
+    assert.deepEqual([old.answer, old.wrote, old.over], [undefined, undefined, true], "and nobody can answer it any more");
+    assert.equal(hears(old, [event("answer", 1, button.body)], "run-2"), false);
+    // the new one doesn't take the old one's answer either
+    const now = asked({ run: "run-2", at: ago(3), question: { id: "cur", question: "Whose tax?", asked_at: ago(3) } });
+    assert.equal(hears(now, [question(20), button, question(3)], "run-2"), false);
+    // an answer that came before the first run was over is still that one's
+    const late = asked({ verdict: "assumed", done: true });
+    assert.equal(hears(late, [question(20), button, question(3)], "run-2"), true);
+    assert.equal(late.answer.how, "Euro. Only that.");
+    const words = asked({ verdict: "assumed", done: true });
+    assert.equal(hears(words, [event("message", 2, { text: "Euros." })], "run-2"), true);
+    assert.equal(words.wrote, undefined, "nobody knows which question that was about");
+    // nothing was read there
+    assert.equal(heardOf(state(), asked(), null), false);
+  });
+  test("once it was settled, what a person writes in its run is put before the agent as a post of theirs, once", () => {
+    const words = [event("message", 12, { text: "Before that." }), event("message", 4, { text: "Euros, please." }), event("send_back", 3, { text: "Show the empty page." }), event("message", 2, { text: "I decide that." }, { client: "mcp" })];
+    const settled = (n) => asked({ id: `q${n}`, question: { id: `cur${n}`, question: "Which currency?", asked_at: ago(20) }, verdict: "assumed", done: true, at: ago(9), build: "b1" });
+    const st = state({ decisions: [settled(1), settled(2)] });
+    for (const d of st.decisions.slice()) assert.equal(hears(d, words, "run-1", st), true);
+    assert.equal(hears(st.decisions[0], words, "run-1", st), false);
+    assert.deepEqual(st.decisions.slice(2), [{ id: `post-LOG-1-${NOW - 4 * MIN}`, kind: "post", from: "Ana", at: ago(4), text: "Euros, please.", on: "LOG-1", in_run: true }]);
+    const w = world({ runs: { "LOG-1": run({ working: true }) } });
+    const { item } = nextAction(w, st, NOW);
+    const d = judged(item, { verdict: "follow", why: "It answers it.", reply: "The next builder reads that.", do: [{ answer: "q1", how: "Euros." }] }, w, st, NOW);
+    assert.deepEqual(d.acts.map((a) => [a.do, a.question ?? a.text]), [["answer", "q1"], ["brief", 'LOG-1 asked: "Which currency?" Ana answered: Euros.'], ["post", `To Ana: The next builder reads that. ${WHERE}`]]);
+    // what stood there while its builder was at work was the builder's to read, and only what came after that is news
+    const byBuilder = state({ decisions: [asked()] });
+    hears(byBuilder.decisions[0], [event("message", 12, { text: "Before that." })], "run-1", byBuilder);
+    Object.assign(byBuilder.decisions[0], { verdict: "builder", done: true });
+    hears(byBuilder.decisions[0], words, "run-1", byBuilder);
+    assert.deepEqual(byBuilder.decisions.slice(1).map((d) => d.text), ["Euros, please."]);
+    // nobody has settled it yet: whoever judges it then is shown the words
+    const open = state({ decisions: [asked()] });
+    hears(open.decisions[0], words, "run-1", open);
+    assert.equal(open.decisions.length, 1);
+    // and where the log was set aside meanwhile, the same words aren't asked about twice
+    const held = { id: "a", kind: "aside", log: "LOG-1", build: "b1", at: ago(6), why: "It needs a key.", verdict: "aside", done: true };
+    const aside = world({ logs: [log(1, "held", { code: "quiet" })], runs: { "LOG-1": run({ people: [{ from: "Ana", at: ago(4), text: "Euros, please." }] }) } });
+    const all = (st) => { const a = nextAction(aside, st, NOW); return a.item?.id ?? a.do; };
+    assert.deepEqual([all(state({ decisions: [held, { ...item, verdict: "nothing", done: true }] })), all(state({ decisions: [held] })).includes("stuck-LOG-1")], ["end", true]);
   });
   test("an answer in a post: kept with who gave it, and in the brief of a log that isn't built", () => {
     const post = (l, item = {}) => judge("post", { verdict: "follow", why: "They say it.", reply: "Noted.", do: [{ answer: "q", how: "Euros." }] }, { w: world({ logs: [l] }), st: state({ decisions: [asked({ verdict: "assumed" })] }), from: "Bo", ...item }).acts;
@@ -532,12 +643,13 @@ describe("the closing post", () => {
     const logs = Array.from({ length: 20 }, (_, i) => quiet(i + 1));
     const text = closing(world({ logs }), state({ decisions: logs.map((_, i) => aside(i + 1)) }), "built");
     assert.ok(text.length <= LIMITS.post && text.length > LIMITS.post - 400, `${text.length}`);
-    assert.match(text, /; \d+ more\. What is cut here stands in the project's document driver-state\.md\. Nobody had checked the whole against the done statement\. No agent could get any further\. To have a log built again, write in this conversation what should be done differently, and start me again after that\.$/);
+    assert.match(text, /; \d+ more\. What is cut here stands in the project's document driver-state\.md\. Nobody had checked the whole against the done statement\. No agent could get any further\. To have a log built again, write in this conversation what should be done differently\. After that, Ana starts me again with \/logbook:project PRJ-4\.$/);
   });
   test("what is held back is named, and only questions of this build", () => {
     const st = state({ decisions: [question(1, { build: "b0", verdict: "assumed" }), question(2, { verdict: "left-out", how: "The price." }), question(3, { verdict: "builder", how: "Prices show in euros." }), question(4, { verdict: "answered", answer: { by: "Ana", how: "Euro" } }), question(5, { verdict: "assumed", answer: { by: "Bo", how: "Pounds", late: true } }), { id: "asked-q4", kind: "asked" }] });
     const text = closing(world({ logs: [log(1, "held", { code: "driver" }), log(2, "paused"), log(3, "done", { status: "done" })] }), st, "built");
     assert.ok(text.startsWith("When I stopped, 1 of the 3 logs in this build of PRJ-4 was built and merged. Held back: LOG-1; LOG-2."), text);
+    assert.ok(text.endsWith(` No agent could get any further. ${WAYS.held[1]} After that, Ana starts me again with /logbook:project PRJ-4.`), text);
     assert.ok(!text.includes("Question 1?"), text);
     assert.ok(text.includes(`Questions settled without a person's answer: LOG-1, "Question 2?": its next builder was told to leave it out: The price; LOG-1, "Question 3?": its builder decided. Its summary was: "Prices show in euros."`), text);
     assert.ok(text.includes(`Questions a person answered: LOG-1, "Question 4?": Ana, "Euro"; LOG-1, "Question 5?": Bo, "Pounds", after it was settled without that, so look whether it is built like this.`), text);
@@ -545,10 +657,17 @@ describe("the closing post", () => {
   test("it asks for what works once the driver is gone, in that order, and for nothing where nobody would read it", () => {
     const w = world({ logs: [quiet(1), quiet(2)] });
     const text = (why, refused = {}) => closing(w, state({ decisions: [aside(1), aside(2)], refused }), why);
-    assert.match(text("built"), / write in this conversation what should be done differently, and start me again after that\.$/);
+    assert.match(text("built"), / write in this conversation what should be done differently\. After that, Ana starts me again with \/logbook:project PRJ-4\.$/);
+    assert.ok(!text("built").includes(WAYS.held[1]), "nothing is held back");
     assert.ok(text("built", { "LOG-1": "x", "LOG-2": "x" }).endsWith(`LOG-1, LOG-2: ${WAYS.person[1]}`));
-    assert.match(text("waited"), /Nothing had changed for 12 hours\. Start me again once something of this is done\./);
-    assert.doesNotMatch(text("finished"), /write in this conversation|start me/i);
+    assert.match(text("waited"), /Nothing had changed for 12 hours\. Once something of this is done, Ana starts me again with \/logbook:project PRJ-4\./);
+    assert.doesNotMatch(text("finished"), /write in this conversation|starts? me/i);
+  });
+  test("after a pause there is one line, which holds when the build goes on", () => {
+    const { do: end, why, tell } = nextAction(world({ build: { state: "paused" } }), state(), NOW);
+    assert.deepEqual([end, why, tell], ["end", "paused", true]);
+    assert.deepEqual(closingPost(world(), state(), "paused"), { do: "post", kind: "status", text: "PRJ-4 was paused, so I stopped. Its builders go on when the build does, but nobody drives it from then on until Ana starts me again with /logbook:project PRJ-4." });
+    assert.equal(nextAction(world({ build: { state: "stopped" } }), state(), NOW).tell, false);
   });
   test("a person's post that came as it ended is named as not answered", () => {
     const st = state({ decisions: [{ id: "post-1", kind: "post", from: "Bo", at: ago(1), text: "One more thing." }, { id: "post-2", kind: "post", from: "Bo", at: ago(9), text: "Old.", verdict: "nothing", done: true }] });
@@ -580,7 +699,7 @@ describe("built and reviewed, with a part left for a person", () => {
     const st = state();
     const w = world({ logs: logs(), runs: { "LOG-1": gave({ packaged: true }) } });
     const { d } = nextAction(w, st, NOW);
-    assert.equal(d.acts[0].text, `LOG-1 was built and reviewed, with one part left for a person. Its builder's words: "Look at the map on a phone." I never merge: a person does, once that is done. ${WAYS.write[1]} ${WHERE}`);
+    assert.equal(d.acts[0].text, `LOG-1 was built and reviewed, with one part left for a person. Its builder's words: "Look at the map on a phone." I never merge: a person does, once that is done. ${wayOn(w, st, "LOG-1")} ${WHERE}`);
     assert.deepEqual(d.acts.map((a) => a.do), ["post"], "it isn't marked as stuck");
     st.decisions.push({ ...d, done: true });
     assert.equal(next(w, st), "wait");

@@ -17,7 +17,7 @@ function allowed(name, a) {
   const keys = Object.keys(a);
   const only = (...list) => keys.every((k) => list.includes(k));
   if (name === "update_project") return only("board", "project", "save_spec", "queue") && !(a.save_spec && a.queue) && (!a.queue || ["hold", "move", "send_back"].includes(a.queue.action));
-  if (name === "update_item") return only("board", "number", "status", "description", "blocked_by") && (a.status === undefined || a.status === "stuck");
+  if (name === "update_item") return only("board", "number", "status", "description", "blocked_by") && (a.status === undefined || ["stuck", "in_progress"].includes(a.status));
   if (name === "report_run") return only("board", "ref", "session", "role", "withdraw", "session_ended") && a.role === "lead";
   if (name === "pull_item") return only("board", "query", "external_id", "session");
   if (name === "create_item") return Boolean(a.project && a.reason && a.external_id && a.size);

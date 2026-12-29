@@ -35,7 +35,7 @@ describe("no code, no merge, no wider scope, no rule changed", () => {
   test("the scripts have no way to do any of it", () => {
     // the whole list of what a driver writes: another kind has to be added here, and thought about
     const acts = [...driver.slice(driver.indexOf("  acts = {"), driver.indexOf("\n  };", driver.indexOf("  acts = {"))).matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]);
-    assert.deepEqual(acts, ["queue", "file", "blockers", "brief", "stuck", "answer", "withdraw", "post"]);
+    assert.deepEqual(acts, ["queue", "file", "blockers", "brief", "status", "answer", "withdraw", "post"]);
     for (const text of [script, driver, read("skills/project/scripts/project-rules.mjs")]) {
       assert.doesNotMatch(text, /child_process|execFile|spawn\(|writeFile|_harness_|git (push|merge|commit)|gh pr/);
     }
@@ -90,6 +90,10 @@ describe("the pages say what the scripts do", () => {
     assert.ok(flat(section(judging, "A question")).includes("While somebody is, whoever builds it decides, by this same rule, and you aren't asked."));
     assert.ok(flat(readme).includes("is decided by whoever builds the log") && flat(readme).includes("Only when that builder is gone does the driver decide"));
     assert.ok(flat(section(judging, "A stuck log")).includes("never one that said READY"));
+    // the count goes on over the driver's own send back
+    assert.ok(flat(section(judging, "A stuck log")).includes("since a person, or a new build, last had the log built again") && flat(record).includes("It begins anew when a person has the log built again, or a new build does; after the driver's own send back it goes on"));
+    assert.ok(flat(section(judging, "What a person wrote")).includes("What they write in a log's own run after its question was settled without them comes to you in the same way"));
+    assert.ok(flat(readme).includes("After a pause it has ended, too: start it again once the build goes on."));
     // a driver that has ended hears nobody: write first, then start it
     assert.ok(flat(readme).includes("If the driver has ended, start it again after that.") && flat(readme).includes("What you write there after that is read once you start it again, as long as the build isn't finished."));
     assert.ok(flat(record).includes("What people write after that is read when a driver is started again,** before all else; in a finished build it never is."));
@@ -133,7 +137,8 @@ describe("the page itself", () => {
     assert.ok(flat(record).includes("Nobody has checked the whole against the done statement when a driver ends."));
   });
   test("runs it joins, it joins as lead", () => {
-    assert.match(flat(read("skills/_shared/run-session.md")), /`logbook:project` joins a run as lead when it has to read it closely/);
-    assert.match(driver, /report_run", \{ ref, session: this\.session, role: "lead" \}/);
+    assert.match(flat(read("skills/_shared/run-session.md")), /`logbook:project` joins a run as lead to read it; its script does that, under one id for all drivers of one project \(`project-driver:PRJ-4`\)/);
+    assert.match(driver, /report_run", \{ ref, session: this\.seat, role: "lead" \}/);
+    assert.match(driver, /seat: `project-driver:\$\{ref\}`/);
   });
 });

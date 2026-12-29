@@ -16,6 +16,7 @@ const tool = (name, args, who) => (on) => on.tool(name, args, who);
 const act = (name, args = {}) => (on) => on.act(name, args);
 const says = (session, more, who, log = "LOG-1") => tool("report_run", { ref: log, session, ...more }, who);
 const back = (key, log = "LOG-1") => tool("update_project", { project: "PRJ-4", queue: { action: "send_back", log, reason: "Show the empty page.", key } });
+const queue = (action, key) => tool("update_project", { project: "PRJ-4", queue: { action, log: "LOG-1", reason: "Asked for in the project.", key } });
 const verdict = (round, to) => says("rev", { role: "reviewer", review: { round, verdict: to, summary: "Read.", ...(to !== "pass" && { required_changes: ["Show the empty page."] }) } });
 const note = (text, key) => ({ steps: [{ kind: "note", text, key }] });
 /** What the app does to start the next builder, and that builder's own claim. */
@@ -45,7 +46,7 @@ export const STORIES = [
   ] },
   { name: "it gives up, and is started again", logs: 1, steps: [
     ["Go", act("go")], ...begins("b1"), givesUp("b1", "Say what the list shows."), ["it is marked stuck", tool("update_item", { number: 1, status: "stuck" })],
-    ["sent back at once", back("k1")], later, ["sent back", back("k2")], ...begins("b2"), givesUp("b2", "Say it again."), later,
+    ["sent back at once", back("k1")], later, ["sent back", back("k2")], ...begins("b2"), ["it is in progress again", tool("update_item", { number: 1, status: "in_progress" })], givesUp("b2", "Say it again."), later,
     ["a person resumes it", act("resume", { log: "LOG-1" })], ["the app takes it", act("take")], ["sent back just then", back("k3")], ["it says that it started, with no session of its own", act("went", { log: "LOG-1" })],
     ["the builder claims it", tool("pull_item", { query: "LOG-1", claim: true, session: "b3" })], ["its first report is a step, and no state", says("b3", note("Reads the brief.", "LOG-1:note:b3"))], ["and then its state", says("b3", { state: "working" })],
     ["a part of it is filed", tool("create_item", { title: "A part of it", description: "The empty page.", size: "S", project: "PRJ-4", reason: "Too much for one log.", external_id: "PRJ-4:stuck-1:part" })],
@@ -88,6 +89,18 @@ export const STORIES = [
     ["a teammate's builder claims it", tool("pull_item", { query: "LOG-1", claim: true, session: "bo-1" }, "bo")], ["and reports", says("bo-1", { state: "working" }, "bo")], ["Go", act("go")],
     ["their session ends", says("bo-1", { session_ended: true }, "bo")], later, ["sent back", back("k1")], ["a person starts it anyway", act("startAnyway", { log: "LOG-1" })], ...begins("b1"),
   ] },
+  { name: "a question's id comes again in the log's next run", logs: 2, steps: [
+    ["Go", act("go")], ...begins("b1"), ...begins("b2", "LOG-2"), asks("b1", "cur"), ["it is merged with that open", act("merge", { log: "LOG-1" })], ["a person opens it again", tool("update_item", { number: 1, status: "backlog" })],
+    ["and queues it", act("queueAgain", { log: "LOG-1" })], ...starts("b3"), ["it asks by the same id, before it says how it stands", asks("b3", "cur")[1]], ["a person writes in its run", act("write", { log: "LOG-1", text: "Take pounds.", who: "bo" })], ["a person answers", act("answer", { log: "LOG-1", id: "cur" })],
+  ] },
+  { name: "the driver holds it and lets it go, again and again", logs: 1, steps: [
+    ["Go", act("go")], ...[1, 2, 3, 4].flatMap((n) => [[`held, ${n}`, queue("hold", `h${n}`)], [`let go, ${n}`, back(`r${n}`)]]), ...begins("b1"), later, ["sent back", back("k1")],
+    ["held once more", queue("hold", "h5")], ["a person resumes it", act("resume", { log: "LOG-1" })], ...begins("b2"), later, ["sent back, 2", back("k2")],
+  ] },
+  { name: "more sessions than a run takes", logs: 1, steps: [
+    ["Go", act("go")], ...begins("b1"), ["eighteen more of her sessions", async (on) => { for (let i = 1; i <= 18; i++) await says(`s${i}`, { role: "lead" })(on); }], ["one too many", says("s19", { role: "lead" })],
+    ["a builder claims it that has no seat", tool("pull_item", { query: "LOG-1", claim: true, session: "b2" })], givesUp("b1", "Say what the list shows."), ["one that has a seat reports", says("s1", { role: "lead" })],
+  ] },
 ];
 
 /** What a driver can read of each log now; `when(time)` is the number of the change it belongs to. */
@@ -106,6 +119,7 @@ export async function seen(on, logs, when) {
     out[ref] = {
       place: l ? [l.status, `${l.queue}${l.queue === "held" ? ` ${l.reason?.code}` : ""}`, Boolean(l.waiting_on_person), wont] : null,
       run: v.error ?? [v.state, v.round ?? 1, v.run.round?.source ?? null, when(v.run.round?.asks?.at), when(v.reported_at), Boolean(v.waiting_on_person), (q.open ?? []).map((x) => x.id), (q.answered ?? []).map((x) => x.id ?? x), (q.withdrawn ?? []).map((x) => x.id ?? x), ...(v.plan ? [[v.plan.approval, when(v.plan.written_at), v.plan.stage_states.map((s) => s.state ?? null)]] : [])],
+      more: item.others_on_run?.not_shown ?? 0,
       people: (item.others_on_run?.participants ?? []).map((p) => [p.reported.role ?? null, when(p.joined_at), when(p.last_active_at), when(p.ended_at), p.reported.last_steps.map((s) => [s.kind, s.text, when(s.at)])]).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1),
       said: said.error ?? [said.status, ...(said.events ?? []).map((e) => [e.kind, e.from.type, e.from.client, e.body.text ?? null, e.body.question?.id ?? null, when(e.at)])],
       lines: posts.filter((p) => p.by === "logbook" && p.log === ref).map((p) => [p.milestone, when(p.at)]).reverse(),

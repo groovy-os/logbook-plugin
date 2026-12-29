@@ -15,6 +15,9 @@ export const HOUR = 60 * MIN;
 const NAMES = { ana: "Ana", bo: "Bo" };
 const no = (error, message) => ({ error, message });
 const NOTHING = "Nothing was written.";
+/** A run takes this many sessions of one person, and shows this many of all: the ones that were heard last. */
+const SEATS = 20;
+const SHOWN = 10;
 
 export function fakeProject({ logs, done = "- People can rent a plot.\n- They can cancel it.", start = Date.parse("2026-12-28T10:00:00.000Z") }) {
   const clock = { now: start };
@@ -103,8 +106,10 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     milestone(l, "started", `${l.ref} was started by claude (${NAMES[who]}).`);
     return l.run;
   };
+  /** Null where the run takes no more sessions of that person. */
   const join = (run, who, session, role) => {
     let p = run.people.find((x) => x.session === session && x.who === who);
+    if (!p && run.people.filter((x) => x.who === who).length >= SEATS) return null;
     if (!p) run.people.push((p = { who, session, joined: clock.now, steps: [] }));
     if (role) p.role = role;
     Object.assign(p, { active: clock.now, ended: null, over: false });
@@ -119,6 +124,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     if (!l?.run || (l.run.closed && !l.run.people.some((x) => x.who === who && x.session === a.session))) return no("no_open_run", `${a.ref} has no open run. ${NOTHING}`);
     const run = l.run;
     const p = join(run, who, a.session, a.role);
+    if (!p) return no("validation_failed", `You already have ${SEATS} sessions on ${l.ref}'s run, the limit for one person, so a new session cannot join it. Report with a session you already have on the run, or with none.`);
     // a question, a stage or a goodbye alone is no report
     if (a.state || a.review || a.steps || a.pr || a.summary) run.reported = clock.now;
     if (a.questions || a.stages) run.heard = clock.now;
@@ -242,10 +248,11 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       const l = a.external_id ? items.find((x) => x.external_id === a.external_id) : byRef(a.query);
       if (!l) return a.external_id ? `No item with external_id "${a.external_id}"` : `No item ${a.query}`;
       if (a.claim) (join(openRun(l, who), who, a.session), l.status === "backlog" && (l.status = "in_progress"));
-      const people = (l.run?.closed ? [] : (l.run?.people ?? [])).filter((p) => p.session !== a.session);
+      const all = (l.run?.closed ? [] : (l.run?.people ?? [])).filter((p) => p.session !== a.session);
+      const people = all.toReversed().sort((x, y) => y.active - x.active).slice(0, SHOWN);
       return {
         ref: l.ref, title: l.title, work_project: "PRJ-4", status: l.status, priority: "medium", description: l.description, links: [], tasks: [], notes: [], ...(l.blocked_by.length && { blocked_by: l.blocked_by.map((r) => `${r} [${byRef(r).status}] ${byRef(r).title}`) }),
-        ...(people.length && { others_on_run: { about: "", participants: people.map((p) => ({ person: NAMES[p.who], agent: `claude (${NAMES[p.who]})`, ...(p.who === who && { your_other_agent: true }), joined_at: iso(p.joined), last_active_at: iso(p.active), reported: { last_steps: p.steps.slice(-3).map((s) => ({ kind: s.kind, text: s.text, at: iso(s.at) })), ...(p.role && { role: p.role }) }, ...(p.ended && { ended_at: iso(p.ended) }) })) } }),
+        ...(people.length && { others_on_run: { about: "", participants: people.map((p) => ({ person: NAMES[p.who], agent: `claude (${NAMES[p.who]})`, ...(p.who === who && { your_other_agent: true }), joined_at: iso(p.joined), last_active_at: iso(p.active), reported: { last_steps: p.steps.slice(-3).map((s) => ({ kind: s.kind, text: s.text, at: iso(s.at) })), ...(p.role && { role: p.role }) }, ...(p.ended && { ended_at: iso(p.ended) }) })), ...(all.length > SHOWN && { not_shown: all.length - SHOWN }) } }),
       };
     },
     report_run: report,
@@ -426,6 +433,8 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     },
     fail: ({ log }) => (Object.assign(byRef(log).queue, { state: "failed" }), (byRef(log).run.closed = true)),
     merge({ log }) {
+      // a question that is open then is closed with the run
+      for (const q of byRef(log).run?.questions ?? []) if (q.state === "open") q.state = "closed";
       const l = byRef(log);
       Object.assign(l, { status: "done" });
       if (l.run) l.run.closed = true;

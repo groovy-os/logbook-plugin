@@ -36,6 +36,14 @@ const until = async (p, is, { within = 2 * HOUR, ...o } = {}) => {
     assert.ok(i < 60 && p.clock.now - from <= within, "it never comes to that");
   }
 };
+/** The same, until it asks something: what it asks. */
+const judges = async (p, o = {}) => {
+  for (let i = 0; ; i++) {
+    const r = await command(p, o);
+    if (r.do === "judge") return r;
+    assert.ok(i < 60, "it never asks");
+  }
+};
 const waiting = (p) => () => p.log("LOG-1").queue.state === "waiting";
 const report = (p, log, s, more) => p.tool("report_run", { ref: log, session: s, ...more });
 
@@ -58,7 +66,7 @@ describe("a whole build", () => {
     assert.ok(at("LOG-9 was merged") < at("LOG-4 was merged") && at("LOG-4 was merged") < at("LOG-7 was merged"));
   });
   test("one post for each decision, in words for people", () => {
-    const starts = ["I added nothing for find 2 and left it for a person: ", "I made LOG-7 wait for LOG-4: It searches the list.", "I set LOG-2 aside: its reviews asked for changes 3 times. LOG-3 can't be built before it is. To have it built again, write in this conversation what should be done differently,", "I took find 1 for part of the project and added LOG-8: ",
+    const starts = ["I added nothing for find 2 and left it for a person: ", "I made LOG-7 wait for LOG-4: It searches the list.", "I set LOG-2 aside: its reviews asked for changes 3 times. LOG-3 can't be built before it is. To have it built again, write in this conversation what should be done differently. If I have ended by then, Ana starts me again with /logbook:project PRJ-4.", "I took find 1 for part of the project and added LOG-8: ",
       "LOG-4 was too much for one log, so I split it: LOG-9 first, then the rest of LOG-4.", "LOG-5 asked: \"Which currency?\" Nobody answered, and nobody was at work on it any more. It can be changed later, so its next builder was told to build what the last one recommended. It is one setting.", "LOG-5 asked: \"Which currency?\" Nobody had answered after a quarter of an hour. Its builder had stopped for that. As long as it is open, it can be answered in the log's own run.",
       "LOG-6 needed a person. Logbook's words: \"Nobody has allowed agents in this folder yet.\" If it doesn't go on by itself after that, resume it in the Autopilot queue.", "To Ana: I can't: a person merges and deploys.", "To Bo: It is in the brief of LOG-1, and LOG-3 waited for that.", "When I stopped, 7 of the 9 logs in this build"];
     const texts = said(world.p).sort();
@@ -156,7 +164,7 @@ describe("every way to start", () => {
   });
   for (const [name, change, why, count] of [
     ["before Go", (p) => p.stop() && p.edit({}), "stopped", 3],
-    ["paused", (p) => p.pause(), "paused", 3],
+    ["paused", (p) => p.pause(), "paused", 4],
     ["closed", (p) => (p.stop(), p.edit({ status: "closed" })), "closed", 3],
     ["finished meanwhile", (p) => (p.merge({ log: "LOG-1" }), p.merge({ log: "LOG-2" })), "finished", 4],
   ]) test(`${name}: it ends, and says so in its record once`, async () => {
@@ -177,7 +185,8 @@ describe("every way to start", () => {
     await once(p);
     p.pause();
     p.post({ body: "The map can wait." });
-    assert.equal((await once(p)).why, "paused");
+    for (let i = 0; i < 2; i++) assert.equal((await once(p)).why, "paused");
+    assert.deepEqual(said(p), ["PRJ-4 was paused, so I stopped. Its builders go on when the build does, but nobody drives it from then on until Ana starts me again with /logbook:project PRJ-4."]);
     p.goOn();
     const r = await once(p, { session: "s2" });
     assert.deepEqual([r.do, r.item.text], ["judge", "The map can wait."]);
@@ -302,6 +311,16 @@ describe("every no Logbook has", () => {
     const { p, refused } = await back("agent_at_work");
     assert.ok(refused > 3 && refused < 20, `${refused} times`);
     assert.ok(said(p).some((t) => t.startsWith("I set LOG-1 aside")));
+  });
+  test("a run that can't be read, for whatever reason: only \"no open run\" means that nobody opened one", async () => {
+    const p = small([{ title: "List" }]);
+    report(p, "LOG-1", p.start().session, { state: "working" });
+    const no = (error) => (name) => (name === "report_run" ? { error, message: `Logbook's words for ${error}.` } : null);
+    assert.equal((await command(p, { minutes: 0, fault: no("no_open_run") })).do, "wait");
+    assert.deepEqual(said(p), []);
+    assert.equal((await command(p, { minutes: 0, fault: no("moon_phase") })).do, "wait");
+    assert.equal(said(p).length, 1);
+    assert.ok(said(p)[0].includes(`"Logbook's words for moon_phase."`));
   });
   test("a log that can't be made: the agent is told why and decides again, and after three times it is left to a person", async () => {
     const p = small();
@@ -629,8 +648,77 @@ describe("a question: whoever builds the log decides it", () => {
     p.later(MIN);
     p.write({ log: "LOG-1", text: "Euros!" });
     p.later(MIN);
+    const asked = await command(p, { minutes: 0 });
+    assert.deepEqual([asked.do, asked.item?.kind, asked.item?.text, asked.item?.in_run], ["judge", "post", "Euros!", true]);
+    const { id, wrote } = state(p).decisions.find((d) => d.kind === "question");
+    assert.equal(wrote.how, "Euros!");
+    await command(p, { minutes: 0, about: asked.item.id, given: { verdict: "follow", why: "It answers the question.", reply: "Its next builder reads that.", do: [{ answer: id, how: "Euros." }] } });
+    assert.match(p.log("LOG-1").description, /recommended when it asked\.[^]*LOG-1 asked: "Which currency\?" Ana answered: Euros\.$/);
+    assert.ok(said(p).includes(`To Ana: Its next builder reads that. ${WHERE}`));
+    await until(p, waiting(p));
+    const b = starts(p);
+    report(p, "LOG-1", b.session, { state: "working" });
+    assert.match(await ends(p, b), /Questions a person answered: LOG-1, "Which currency\?": Ana, "Euros\.", after it was settled without that/);
+  });
+  test("the log's next run asks by the same id: its answer is its own, and the first question stays as it was settled", async () => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    report(p, "LOG-1", starts(p).session, { state: "working", ...asks, session_ended: true });
+    starts(p);
+    p.later(TIMES.answer);
+    const r = await command(p, { minutes: 0 });
+    await command(p, { minutes: 0, about: r.item.about, given: { touches: ["money"], why: "Prices are money.", how: "no prices" } });
+    p.merge({ log: "LOG-1" });
+    p.tool("update_item", { number: 1, status: "backlog" });
+    assert.ok(p.queueAgain({ log: "LOG-1" }).ok);
+    const b = starts(p);
+    report(p, "LOG-1", b.session, { state: "working", questions: [{ id: "cur", question: "Show the tax?" }] });
+    p.later(MIN);
+    p.answer({ log: "LOG-1", choice: "Yes" });
+    p.later(MIN);
     await command(p, { minutes: 0 });
-    assert.equal(state(p).decisions.find((d) => d.kind === "question").wrote.how, "Euros!");
+    p.merge({ log: "LOG-2" });
+    const text = await ends(p, b);
+    assert.ok(text.includes('without a person\'s answer: LOG-1, "Which currency?": its next builder was told to leave it out: no prices.'), text);
+    assert.ok(!text.includes('"Yes"') || text.includes('"Show the tax?": Ana, "Yes"'), text);
+  });
+  test("the answer in the run before says nothing of the same id in the next, also when that is merged with it open", async () => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    report(p, "LOG-1", starts(p).session, { state: "working", ...asks });
+    p.answer({ log: "LOG-1", choice: "Euro" });
+    p.merge({ log: "LOG-1" });
+    p.tool("update_item", { number: 1, status: "backlog" });
+    assert.ok(p.queueAgain({ log: "LOG-1" }).ok);
+    p.later(MIN);
+    while (p.start().log !== "LOG-1");
+    p.later(1000);
+    report(p, "LOG-1", p.log("LOG-1").run.people[0].session, { state: "working", questions: [{ id: "cur", question: "Show the tax?" }] });
+    await command(p, { minutes: 0 });
+    p.merge({ log: "LOG-1" });
+    p.merge({ log: "LOG-2" });
+    assert.equal((await command(p)).do, "end");
+    assert.match(said(p).at(-1), /without a person's answer: LOG-1, "Show the tax\?": its builder decided/);
+  });
+  test("begun again with a question still open: nothing is said about that until the next builder is heard, or for an hour", async () => {
+    const p = small([{ title: "List" }]);
+    report(p, "LOG-1", starts(p).session, { state: "working", ...asks });
+    p.later(10 * MIN);
+    p.stop();
+    p.go();
+    const b = starts(p);
+    p.later(10 * MIN);
+    for (let i = 0; i < 4; i++) assert.deepEqual([(await command(p)).do, said(p)], ["wait", []]);
+    report(p, "LOG-1", b.session, { state: "working" });
+    await command(p, { minutes: 4 });
+    assert.match(said(p).join(), /^LOG-1 asked: "Which currency\?" Nobody had answered after a quarter of an hour\. Its builder went on by its own rule/);
+    // and one that never says a word is gone after an hour
+    const q = small([{ title: "List" }]);
+    report(q, "LOG-1", starts(q).session, { state: "ready_for_review", ...asks, session_ended: true });
+    q.sendBack({ log: "LOG-1", note: "Show the empty page." });
+    q.later(MIN);
+    starts(q);
+    const from = q.clock.now;
+    const r = await judges(q);
+    assert.deepEqual([r.item.kind, q.clock.now - from >= HOUR], ["question", true]);
   });
   test("what an earlier builder wrote up is never quoted as the words of the one that decided", async () => {
     const p = small([{ title: "List" }]);
@@ -752,20 +840,160 @@ describe("what it posts is so in that moment", () => {
     const b = p.start();
     report(p, "LOG-1", b.session, { state: "working" });
     await command(p, {});
-    const mine = () => p.log("LOG-1").run.people.find((x) => x.session === "s1");
+    const mine = () => p.log("LOG-1").run.people.find((x) => x.session === "project-driver:PRJ-4");
     assert.equal(mine().ended, null);
     p.stop();
     assert.equal((await command(p, {})).do, "end");
     assert.ok(mine().ended);
   });
-  test("what is held back stands in the closing post", async () => {
+  test("many drivers, one after the other: they have one place on a log's run, and see who is on it", async () => {
+    const p = small([{ title: "List" }]);
+    const b = starts(p);
+    report(p, "LOG-1", b.session, { state: "working" });
+    for (let i = 0; i < 30; i++) (p.later(MIN), assert.equal((await command(p, { session: `d${i}`, minutes: 0 })).do, "wait"));
+    assert.equal(p.log("LOG-1").run.people.length, 2);
+    report(p, "LOG-1", b.session, gaveUp());
+    assert.equal((await asked(p, "d30")).item.code, "gave_up");
+  });
+  /** LOG-1's run has all the sessions of Ana's that it takes before a driver comes, and its builder gave up. */
+  const full = (minutes) => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    const b = starts(p);
+    for (let i = 0; i < 19; i++) report(p, "LOG-1", `lead-${i}`, { role: "lead" });
+    report(p, "LOG-1", b.session, gaveUp());
+    p.later(minutes * MIN);
+    for (let i = 0; i < 12; i++) report(p, "LOG-1", `lead-${i}`, { role: "lead" });
+    return p;
+  };
+  test("a run that takes no more sessions: the driver says so once, reads on without a place on it, and takes nobody for gone too soon", async () => {
+    const p = full(5);
+    for (let i = 0; i < 3; i++) assert.equal((await command(p, { minutes: 0 })).do, "wait");
+    const told = said(p);
+    assert.deepEqual([told.length, told[0].startsWith(`Logbook didn't let me read how LOG-1's run stood: "You already have 20 sessions on LOG-1's run, the limit for one person`)], [1, true], told.join("\n"));
+    assert.ok(!p.log("LOG-1").run.people.some((x) => x.session.startsWith("project-driver")));
+    // an hour after its builder was heard Logbook itself lets go of the log
+    const { now } = p.clock;
+    const r = await judges(p);
+    assert.deepEqual([r.item.code, r.item.log, said(p).length], ["quiet", "LOG-1", 1]);
+    assert.ok(p.clock.now - now < 2 * HOUR);
+  });
+  test("a split that was half done when its driver was killed, and whose run takes no more sessions by then: done once", async () => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    report(p, "LOG-1", starts(p).session, gaveUp());
+    const { item } = await asked(p);
+    const parts = ["Rows", "Empty page"].map((title) => ({ title, size: "S", description: "All of it." }));
+    let made = 0;
+    await assert.rejects(command(p, { about: item.about, given: { verdict: "split", why: "Too much.", parts, keeps: "The rest." }, fault: (name) => (name === "create_item" && (made += 1) === 2 ? "dead" : null) }), Killed);
+    // the driver's own place was the first of them; whoever drives now has none
+    const { run } = p.log("LOG-1");
+    run.people = run.people.filter((x) => !x.session.startsWith("project-driver"));
+    for (let i = 0; run.people.length < 20; i++) report(p, "LOG-1", `lead-${i}`, { role: "lead" });
+    const r = await command(p, { session: "s2" });
+    assert.notEqual(r.do, "judge", JSON.stringify(r.item?.id));
+    assert.deepEqual(p.items.map((l) => l.title), ["List", "Map", "Rows", "Empty page"]);
+    assert.equal(state(p).decisions.filter((d) => d.verdict === "split").length, 1);
+  });
+  test("a builder that isn't among the ten that are shown may be at work: until they are all older than an hour", async () => {
+    const p = small([{ title: "List" }]);
+    const b = starts(p);
+    p.tool("report_run", { ref: "LOG-1", session: b.session, questions: [{ id: "cur", question: "Which currency?" }], state: "working" });
+    await command(p, { minutes: 0 });
+    p.later(16 * MIN);
+    for (let i = 0; i < 11; i++) report(p, "LOG-1", `lead-${i}`, { role: "lead" });
+    const r = await command(p, { minutes: 0 });
+    assert.deepEqual([r.do, said(p).length], ["wait", 1], "its builder decides");
+    assert.match(said(p)[0], /Its builder went on by its own rule/);
+    p.later(HOUR + MIN);
+    assert.equal((await command(p, { minutes: 0 })).item?.kind, "question");
+  });
+  test("set aside is marked on the board, and the mark goes when the log is built again, by whoever's hand", async () => {
+    for (const how of ["a post", "resume", "a new build"]) {
+      const p = small([{ title: "List" }, { title: "Map" }]);
+      report(p, "LOG-1", starts(p).session, gaveUp());
+      const { item } = await asked(p);
+      await command(p, { minutes: 0, about: item.about, given: { verdict: "aside", why: "Only a person knows the page." } });
+      assert.equal(p.log("LOG-1").status, "stuck", how);
+      p.later(HOUR);
+      if (how === "resume") assert.ok(p.press("resume", "LOG-1").ok);
+      else if (how === "a new build") (p.stop(), p.later(MIN), p.go());
+      else {
+        p.post({ body: "The first page.", who: "ana" });
+        const r = await asked(p);
+        await command(p, { minutes: 0, about: r.item.id, given: { verdict: "follow", why: "They say it.", reply: "It is built again.", do: [{ release: "LOG-1" }] } });
+      }
+      await until(p, waiting(p));
+      while (p.start().log !== "LOG-1");
+      await command(p, { minutes: 4 });
+      assert.equal(p.log("LOG-1").status, "in_progress", how);
+      // what a person marks after that is theirs
+      p.tool("update_item", { number: 1, status: "stuck" }, "bo");
+      await command(p, { minutes: 4 });
+      assert.equal(p.log("LOG-1").status, "stuck", how);
+    }
+  });
+  test("a log that its builder marked stuck, and that is sent back: the board says that it is in progress as soon as somebody builds it", async () => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    report(p, "LOG-1", starts(p).session, gaveUp());
+    p.tool("update_item", { number: 1, status: "stuck" });
+    const { item } = await asked(p);
+    await command(p, { minutes: 4, about: item.about, given: { verdict: "again", why: "The brief says which page.", reason: "Use the first page." } });
+    assert.equal(p.log("LOG-1").status, "stuck", "nobody builds it yet");
+    await until(p, waiting(p));
+    while (p.start().log !== "LOG-1");
+    await command(p, { minutes: 4 });
+    assert.equal(p.log("LOG-1").status, "in_progress");
+    assert.ok(state(p).decisions.every((d) => !d.marked));
+  });
+  for (const how of ["resume", "a post"]) test(`what is held back stands in the closing post, and how it goes on: ${how}`, async () => {
     const p = small([{ title: "List" }, { title: "Map" }]);
     p.post({ body: "Hold the map.", who: "ana" });
     const { item } = await asked(p);
     await command(p, { minutes: 0, about: item.about ?? item.id, given: { verdict: "follow", why: "w", reply: "It is held.", do: [{ hold: "LOG-2" }] } });
     p.merge({ log: "LOG-1" });
     assert.equal((await command(p)).do, "end");
-    assert.match(said(p).at(-1), /1 of the 2 logs in this build of PRJ-4 was built and merged\. Held back: LOG-2\./);
+    assert.match(said(p).at(-1), /1 of the 2 logs in this build of PRJ-4 was built and merged\. Held back: LOG-2\.[^]* To let a log go on that is held back, resume it in the Autopilot queue, or write in this conversation that it can\. After that, Ana starts me again with \/logbook:project PRJ-4\.$/);
+    // both are so: the button lets it go, and so does a driver that is started after somebody wrote
+    if (how === "resume") assert.ok(p.press("resume", "LOG-2").ok);
+    else {
+      p.post({ body: "The map can go on.", who: "ana" });
+      const r = await asked(p, { session: "s2" });
+      await command(p, { session: "s2", minutes: 0, about: r.item.id, given: { verdict: "follow", why: "They say it.", reply: "It goes on.", do: [{ release: "LOG-2" }] } });
+    }
+    assert.equal(p.log("LOG-2").queue.state, "waiting");
+    assert.equal((await command(p, { session: "s2" })).do, "wait");
+  });
+  test("held and let go, again and again, is no send back: its builder may give up after that, and it is sent back", async () => {
+    const p = small([{ title: "List" }, { title: "Map" }]);
+    const says = async (body, wish) => {
+      p.later(MIN);
+      p.post({ body, who: "ana" });
+      const { item } = await asked(p);
+      await command(p, { minutes: 0, about: item.id, given: { verdict: "follow", why: "w", reply: body, do: [wish] } });
+    };
+    for (let i = 1; i <= 4; i++) (await says(`Hold it, ${i}.`, { hold: "LOG-1" }), await says(`Let it go, ${i}.`, { release: "LOG-1" }));
+    assert.equal(p.build.actions.filter((a) => a.action === "send_back").length, 4);
+    while (p.start().log !== "LOG-1");
+    p.later(1000);
+    report(p, "LOG-1", p.log("LOG-1").run.people[0].session, gaveUp());
+    const { item } = await asked(p);
+    assert.deepEqual([item.kind, item.log], ["stuck", "LOG-1"], said(p).join("\n"));
+    await command(p, { minutes: 4, about: item.about, given: { verdict: "again", why: "w", reason: "Use the first page." } });
+    await until(p, waiting(p));
+    assert.ok(!said(p).some((t) => t.startsWith("I set LOG-1 aside")));
+  });
+  test("a find is judged again when what done means has changed, and only one that was left out", async () => {
+    const p = small([{ title: "List" }]);
+    const verdicts = { 1: { verdict: "in", why: "w", done_words: "They can cancel it", log: { title: "Cancel", size: "S", description: "d" } }, 2: { verdict: "covered", why: "w", by: "LOG-1" }, 3: { verdict: "out", why: "w" } };
+    for (const n of [1, 2, 3]) p.tool("update_project", { project: "PRJ-4", add_find: { description: `Find ${n}.`, source: null, needed: true } });
+    const judged = async () => {
+      const seen = [];
+      for (let r = await command(p, { minutes: 0 }); r.do === "judge"; r = await command(p, { minutes: 0, about: r.item.about ?? r.item.id, given: verdicts[r.item.number] })) seen.push(r.item.number);
+      return seen;
+    };
+    assert.deepEqual(await judged(), [1, 2, 3]);
+    p.edit({ done_statement: `${p.project.done_statement}\n- They get their money back.` });
+    assert.deepEqual([await judged(), await judged()], [[3], []]);
+    assert.equal(p.items.filter((l) => l.title === "Cancel").length, 1);
   });
   test("the place it had read up to is gone, and more than a page came since: each post is taken once", async () => {
     const p = small([{ title: "List" }]);

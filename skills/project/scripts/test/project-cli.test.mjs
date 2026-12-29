@@ -58,13 +58,14 @@ async function answered({ name, arguments: args }, board) {
   return r;
 }
 
-/** Runs it; { code, out, err, of(key) }. `sh`: a line for the shell, as an agent types it. */
-function run(args, { input, env = {}, sh } = {}) {
+/** Runs it; { code, out, err, of(key) }. `part`: what stands on stdin, which stays open. `sh`: a line for the shell, as an agent types it. */
+function run(args, { input, part, env = {}, sh } = {}) {
   const p = sh ? spawn("sh", ["-c", sh], { cwd: home, env: { PATH: process.env.PATH, HOME: home, ...env } }) : spawn(process.execPath, [SCRIPT, ...args], { cwd: home, env: { PATH: process.env.PATH, HOME: home, ...env } });
   let [out, err] = ["", ""];
   p.stdout.on("data", (x) => (out += x));
   p.stderr.on("data", (x) => (err += x));
   if (input !== undefined) p.stdin.end(input);
+  else if (part !== undefined) (p.stdin.write(part), setTimeout(() => p.kill(), 20_000).unref()); // and no end
   else if (sh) p.stdin.end();
   return new Promise((r) => p.on("close", (code) => r({ code, out, err, of: (key) => out.split("\n").filter((l) => l.startsWith(`${key}=`)).map((l) => l.slice(key.length + 1)) })));
 }
@@ -132,6 +133,11 @@ describe("project.mjs", () => {
     assert.match(question.out, /^LOG-1 "List" asked a person\. Nobody has pressed an answer, and nobody is at work on it any more: say what its next builder is told:\n> Which currency\?\nnot_shown=Logbook doesn't hand over what its builder recommends.*\nWhat people wrote in the log's run since, which may answer it:\n> Ana: Euros\.\n/m);
     assert.deepEqual(question.of("answer").length, 2);
   });
+  test("an answer whose end never comes: it says so, and doesn't wait for ever", { timeout: 30_000 }, async () => {
+    const [none, some] = await Promise.all(["", '{"verdict":"answer","why":'].map((part) => run(["decide", "PRJ-4", "--session", "s1", "--about", "post-1", "--minutes", "0"], { part })));
+    assert.deepEqual([none.code, none.of("problem")], [1, ["No answer came on stdin."]]);
+    assert.deepEqual([some.code, some.of("problem")], [1, ["The answer on stdin had no end after 5 seconds: close it with a line that says JSON."]]);
+  });
   test("an answer that is JSON but no object is refused, not taken for no answer", async () => {
     project.post({ body: "Hold the list.", who: "ana" });
     const id = (await next()).of("about")[0];
@@ -179,7 +185,7 @@ describe("project.mjs", () => {
     project.pause();
     const a = await next();
     assert.deepEqual([a.code, a.of("do"), a.of("why"), a.of("then")], [0, ["end"], ["paused"], []]);
-    assert.match(a.of("say")[0], /Whoever continues it starts a driver again/);
+    assert.match(a.of("say")[0], /nobody drives it until somebody starts a driver again/);
   });
   test("Logbook is away: it waits, and after twelve hours it stops", async () => {
     broken = 502;

@@ -40,7 +40,7 @@ const READS = {
   "get_project with spec": ["spec.text spec.saved_by", [["ref spec.name spec.version spec.latest_version spec.size spec.summary spec.for_agents spec.saved_at", "it asked for that one version by its name"]]],
   read_project_channel: ["cursor more older posts.id posts.by posts.from posts.from_session posts.at posts.log posts.milestone posts.text", [["ref note", "the hint for an agent that reads it by hand"], ["posts.kind posts.audience", "a person's post is direction whatever its kind, and an agent's is information"]]],
   pull_item: [
-    "ref title description blocked_by others_on_run.participants.your_other_agent others_on_run.participants.joined_at others_on_run.participants.ended_at others_on_run.participants.last_active_at others_on_run.participants.reported.role others_on_run.participants.reported.last_steps.at others_on_run.participants.reported.last_steps.kind others_on_run.participants.reported.last_steps.text",
+    "ref title description blocked_by others_on_run.participants.your_other_agent others_on_run.participants.joined_at others_on_run.participants.ended_at others_on_run.participants.last_active_at others_on_run.participants.reported.role others_on_run.participants.reported.last_steps.at others_on_run.participants.reported.last_steps.kind others_on_run.participants.reported.last_steps.text others_on_run.not_shown",
     [
       ["status priority work_project assignees created_by updated blocks links tasks recent_activity readiness", "the build's list has what counts of it"],
       ["plan", "a report says the same, and which stages are done"],
@@ -83,6 +83,8 @@ const NOT_READ = [
   ["create_webhook delete_webhook rotate_webhook_secret test_webhook", "a person's"],
   ["escalate_items cancel_run requeue_run", "they start or stop builders; Flight Deck does that"],
 ];
+/** What each change of state left to be read on a real Logbook. */
+const real = JSON.parse(readFileSync(new URL("./recorded-changes.json", import.meta.url), "utf8"));
 const words = (text) => text.split(/\s+/).filter(Boolean);
 const under = (path, list) => list.some((x) => path === x || path.startsWith(`${x}.`));
 const pathsOf = (v, at = "", out = new Set()) => {
@@ -99,6 +101,8 @@ describe("everything Logbook answers", () => {
     const [used, others] = READS[name] ?? ["", []];
     const known = [...words(used), ...others.flatMap(([paths]) => words(paths)), ...REFUSAL];
     const paths = [...new Set(all.flatMap((s) => [...pathsOf(s.answer)]))];
+    // that story has no run with more sessions than are shown; one of recorded-changes.json has
+    if (name === "pull_item" && real["more sessions than a run takes"].some(([, , seen]) => seen["LOG-1"]?.more > 0)) paths.push("others_on_run.not_shown");
     assert.deepEqual(paths.filter((p) => !under(p, known)), [], "fields nobody has thought of");
     assert.deepEqual(words(used).filter((u) => !paths.some((p) => under(p, [u]))), [], "used, and never seen in an answer");
     for (const [, why] of others) assert.match(why, / \w+ /);
@@ -162,7 +166,6 @@ test("one build, played on a real Logbook and in memory: the same answers", () =
 // Every change of state, one call at a time
 
 describe("each change of state leaves the same to be read on a real Logbook and in memory", () => {
-  const real = JSON.parse(readFileSync(new URL("./recorded-changes.json", import.meta.url), "utf8"));
   test("both know the same stories", () => assert.deepEqual(Object.keys(real), STORIES.map((s) => s.name)));
   for (const story of STORIES) test(story.name, async () => {
     const p = fakeProject({ logs: Array.from({ length: story.logs }, (_, i) => ({ title: `Part ${i + 1}` })) });

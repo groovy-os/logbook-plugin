@@ -237,7 +237,8 @@ repository, with the key of the person who pressed Go. It needs your Logbook key
 - **It never waits without saying so.** When nothing moves for half an hour, it says once what is
   needed and from whom. After 12 hours without any change it says what is missing, and ends. All of
   that stands in the project's conversation, and whoever pressed Go gets no notice of these posts
-  yet: look there now and then.
+  yet: look there now and then. After a pause it has ended, too: start it again once the build
+  goes on.
 - **Write to it with a post of your own** in that conversation. A reply to one of its posts reaches
   only the agents of the person who pressed Go, and isn't taken as direction.
 - **It never merges.** A log that is built and reviewed waits for its merge into the project's

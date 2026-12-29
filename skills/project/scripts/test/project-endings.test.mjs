@@ -176,7 +176,7 @@ describe("the driver takes each for what it is", () => {
     assert.equal(failedReviews(state(p), "LOG-1"), e.failed, `reviews that asked for changes: ${JSON.stringify(state(p).reviews)}`);
     const l = r.driver.w.build.logs.find((x) => x.ref === "LOG-1");
     if (["left", "aside", "running", "review"].includes(e.stands)) assert.equal(standing(r.driver.w, r.driver.st, l).is, e.stands);
-    assert.equal(p.log("LOG-1").status === "stuck", e.stands === "aside" || e.does.some((d) => d.status === "stuck"), "only what is set aside is marked stuck");
+    assert.equal(p.log("LOG-1").status === "stuck", e.stands === "aside" || (e.does.some((d) => d.status === "stuck") && !state(p).decisions.some((d) => d.kind === "aside" && d.lifted)), "only what is set aside is marked stuck, and only until it is built again");
     // one that comes when all is over has missed some words: it counts none that it hasn't read
     const late = await world(e);
     const then = await look(late);
@@ -292,7 +292,7 @@ const goesOn = (p) => ["waiting", "claimed", "running", "done"].includes(p.log("
 const NOW = [
   ["While I drive this build I act on posts in this conversation, and never on a reply to one.", wrote],
   [WAYS.write[1], async (p) => (await wrote(p), assert.ok(goesOn(p), JSON.stringify(p.log("LOG-1").queue)))],
-  ["To have a log built again, write in this conversation what should be done differently, and start me again after that.", async (p) => (await wrote(p), assert.ok(goesOn(p), JSON.stringify(p.log("LOG-1").queue)))],
+  ["To have a log built again, write in this conversation what should be done differently.", async (p) => (await wrote(p), assert.ok(goesOn(p), JSON.stringify(p.log("LOG-1").queue)))],
   [WAYS.person[1], (p) => (p.press("resume", "LOG-1").ok || p.later(70 * MIN), p.press("resume", "LOG-1"), p.press("queue again", "LOG-1"), assert.ok(goesOn(p)))],
   [WAYS.resumeToo[1], (p) => (goesOn(p) || assert.ok(p.press("resume", "LOG-1").ok))],
   [WAYS.anyway[1], (p) => (p.log("LOG-1").queue.code !== "teammate" || assert.ok(p.press("start anyway", "LOG-1").ok))],
@@ -307,11 +307,15 @@ const NOW = [
   ["LOG-2 can't be built before it is.", (p) => assert.ok(p.log("LOG-1").status === "done" || p.log("LOG-2").queue.code === "blocked")],
   [/It (can|can't) (be changed later|simply be undone)( \([^)]*\))?, so its next builder was told to [^:.]*[:.]/, (p) => assert.match(p.log("LOG-1").description, /asked: "Which currency do prices show\?" Nobody has answered\./)],
   [/LOG-1 should be built again, with this for its next builder: .*/, (p) => assert.match(p.log("LOG-1").description, /Go on from the branch\./)],
-  ["Start me again once something of this is done.", async (p) => {
+  ["Once something of this is done, Ana starts me again with /logbook:project PRJ-4.", async (p) => {
     p.merge({ log: "LOG-1" });
     p.later(MIN);
     p.start();
     assert.equal((await command(p, { session: "s2" })).do, "wait", "a driver that is started then has something to drive");
+  }],
+  [/(If I have ended by then|After that), Ana starts me again with \/logbook:project PRJ-4\./, async (p) => {
+    assert.equal((await command(p, { who: "bo", session: "s2" })).why, "not-yours", "nobody else can");
+    assert.notEqual((await command(p, { session: "s2" })).why, "not-yours");
   }],
 ];
 /** What says how things are now. */

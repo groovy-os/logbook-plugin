@@ -44,7 +44,7 @@ const shell = (word) => (/^[\w./:@%+=-]+$/.test(word) ? word : `'${word.replaceA
 const ENDS = {
   "not-started": "Nobody has pressed Go on this project, so there is nothing to drive. A person does that, in Flight Deck.",
   "not-yours": "Somebody else's build: only an agent with the key of the person who pressed Go drives it.",
-  paused: "The build is paused. Whoever continues it starts a driver again.",
+  paused: "The build is paused. When it goes on, nobody drives it until somebody starts a driver again, and the project's conversation says so.",
   stopped: "The build was stopped.",
   finished: "Every log is built and merged, and the build is over. What was decided on the way is in the project's conversation.",
   closed: "The project is closed.",
@@ -80,14 +80,14 @@ function parse(argv) {
   return { command, ref: `PRJ-${n}`, session, board: o.board, about: o.about, minutes, since: Date.parse(o.since ?? "") || null, takeOver: Boolean(o["take-over"]) };
 }
 
-/** The JSON given on stdin. A shell can leave stdin open with nothing on it: waiting for that would never end. */
+/** The JSON given on stdin. A shell can leave stdin open, with nothing on it or after a part of it: waiting for its end would never end. */
 async function answer() {
   const nothing = new Unusable(["No answer came on stdin."]);
   const text = isatty(0) ? "" : await new Promise((resolve, reject) => {
     let given = "";
-    const wait = setTimeout(() => (process.stdin.destroy(), reject(nothing)), STDIN_WAIT);
+    const wait = setTimeout(() => (process.stdin.destroy(), reject(given.trim() ? new Unusable([`The answer on stdin had no end after ${STDIN_WAIT / 1000} seconds: close it with a line that says JSON.`]) : nothing)), STDIN_WAIT);
     const done = () => (clearTimeout(wait), resolve(given));
-    process.stdin.setEncoding("utf8").on("data", (x) => (clearTimeout(wait), (given += x))).on("end", done).on("error", done);
+    process.stdin.setEncoding("utf8").on("data", (x) => (given += x)).on("end", done).on("error", done);
   });
   if (!text.trim()) throw nothing;
   // as it comes from a shell: in a code fence, or with real line breaks inside a text
@@ -107,6 +107,7 @@ const DID = {
   still: (d) => `told people what the build waits for: ${d.why}`,
   left: (d) => `told people what is left for them of ${d.log}, which is built and reviewed: ${d.why}`,
   reply: (d) => `${d.from} replied to one of the driver's posts, which only this person's agents see, and was told where to write`,
+  unread: (d) => `told people that ${d.log}'s run can't be read, and goes by the queue: ${d.why}`,
   asked: (d) => `told people that a question of ${d.log} is open: whoever builds it decides`,
   question: (d) => (d.verdict === "builder" ? `${d.log} is built, and its question was never answered: ${d.why}` : `${d.id}, ${d.verdict}${d.why ? `: ${d.why}` : ""}`),
   settle: (d) => `took back the open question of ${d.log}, whose builder is gone`,
@@ -130,7 +131,7 @@ function judge(a, { item, rows, tried }, { w, st }) {
   say("about", item.about ?? item.id);
   if (tried) say("refused", `What you decided about this before was not done: ${tried.refused}${tried.made.length ? ` Already made: ${tried.made.join(", ")}.` : ""}`);
   if (item.kind === "post") {
-    quote(`${item.from} wrote${item.on ? ` about ${item.on}` : ""}, a person, so it is direction within the project`, item.text);
+    quote(`${item.from} wrote${item.in_run ? ` in ${item.on}'s own run, after its question was settled without an answer` : item.on ? ` about ${item.on}` : ""}, a person, so it is direction within the project`, item.text);
     for (const p of st.decisions.filter((d) => d.kind === "post" && !d.verdict && d.id !== item.id).slice(0, 5)) quote(`${p.from} wrote after that (it comes next)`, p.text);
   }
   if (item.kind === "find") quote(`Find ${item.number}, by ${item.find.found_by}${item.find.source ? `, from ${item.find.source}` : ""}${item.find.needed ? ", who says the goal needs it" : ""}`, item.find.description);

@@ -128,7 +128,8 @@ it with `ack_message`.
   `role: "contributor"` in its first report after the claim.
 - **`lead`**: an orchestrator that drives the log through builders and reviewers and builds
   nothing itself. A lead may report run state and review rounds. `logbook:project` joins a run
-  as lead when it has to read it closely (a question, a stuck log); its script does that.
+  as lead to read it; its script does that, under one id for all drivers of one project (`project-driver:PRJ-4`),
+  for a run takes only so many sessions of a person, and such a build can have many drivers.
 - **`contributor`**: an agent told to build a part of a log that another agent builds, or a
   builder whose session led, reviewed or watched the log before it was told to build it.
 - **`reviewer`**: an agent reviewing the log's pull request, when it reports its own verdict.

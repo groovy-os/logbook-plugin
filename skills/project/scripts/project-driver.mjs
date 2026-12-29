@@ -41,20 +41,31 @@ const OLDER_VERSIONS = 20;
 const MOMENT = 30_000;
 
 const list = (v) => (Array.isArray(v) ? v : []);
-/** A run that is over, or that nobody opened, has no answer: nothing more than that is wrong. */
-const gone = (e) => {
-  if (e instanceof Refused && !NO_MORE[e.code] && !lost(e)) return null;
+/** Null for the refusals that `is` names. Any other, and an answer that was lost, goes on up: it doesn't say that nothing is there. */
+const none = (is) => (e) => {
+  if (e instanceof Refused && !NO_MORE[e.code] && !lost(e) && is(e)) return null;
   throw e;
 };
-/** The questions of a run that is over, as { id, question, asked_at }: there only its conversation still has them. */
-const leftOpen = (events) => list(events).filter((e) => e.kind === "question" && !events.some((x) => x.kind === "answer" && x.body?.question?.id === e.body?.question?.id)).map((e) => ({ id: e.body.question.id, question: cleanLine(e.body.text), asked_at: e.at }));
+/** Where nothing hangs on what Logbook refuses. */
+const letBe = none(() => true);
+/** The questions that a log's conversation still has open, as { id, question, asked_at }: the last one by each id, for an agent's own id comes again in the log's next run. */
+const leftOpen = (events) => {
+  const of = (kind) => list(events).filter((e) => e.kind === kind && e.body?.question?.id);
+  const last = new Map(of("question").map((e) => [e.body.question.id, e]));
+  return [...last].filter(([id, e]) => !of("answer").some((x) => x.body.question.id === id && ms(x.at) > ms(e.at))).map(([id, e]) => ({ id, question: cleanLine(e.body.text), asked_at: e.at }));
+};
 const ms = (iso) => Date.parse(iso ?? "") || 0;
 const number = (ref) => Number(ref.replace("LOG-", ""));
 
 export class Driver {
-  /** `conn`: from logbook-call.mjs. `session`: this agent's own id, of which only a fingerprint is kept. */
+  /**
+   * `conn`: from logbook-call.mjs. `session`: this agent's own id, of which only a
+   * fingerprint is kept. On the logs' runs all drivers of one person and project have one
+   * place (`seat`): Logbook takes twenty sessions of a person on a run and shows ten, and
+   * a build that goes on for days has more drivers than that.
+   */
   constructor({ conn, ref, session, now = Date.now, sleep = (time) => new Promise((done) => setTimeout(done, time)), tell = () => {}, takeOver = false }) {
-    Object.assign(this, { conn, ref, session, now, sleep, tell, takeOver, id: digest(`driver:${session}`).slice(0, 12), version: undefined, st: null, w: null, runs: {}, replies: [], dirty: false, unsaved: 0, known: new Set(), first: {}, since: {} });
+    Object.assign(this, { conn, ref, session, seat: `project-driver:${ref}`, now, sleep, tell, takeOver, id: digest(`driver:${session}`).slice(0, 12), version: undefined, st: null, w: null, runs: {}, replies: [], dirty: false, unsaved: 0, known: new Set(), first: {}, since: {} });
     const { me } = conn;
     const names = [me.name, me.email, me.email?.split("@")[0]].filter(Boolean);
     this.isMine = (name) => names.includes(name);
@@ -81,6 +92,7 @@ export class Driver {
     if (p.status !== "open") return;
     // before what is new is heard: it can have failed again since it was taken up
     if (broughtUp(this.w, this.st, this.iso())) this.dirty = true;
+    await this.goesOn();
     await this.listen();
     await this.answers();
     this.replied();
@@ -90,14 +102,28 @@ export class Driver {
   async answers() {
     const all = unanswered(this.w, this.st);
     for (const ref of new Set(all.map((d) => d.log))) {
-      const said = await this.ask("read_run_channel", { ref_or_run_id: ref, ...(this.since[ref] && { since: this.since[ref] }) }).catch(gone);
+      const said = await this.ask("read_run_channel", { ref_or_run_id: ref, ...(this.since[ref] && { since: this.since[ref] }) }).catch(letBe);
       if (!said) continue;
       this.since[ref] = said.since;
       const over = this.w.build.logs.some((l) => l.ref === ref && l.status === "done");
       for (const d of all.filter((x) => x.log === ref)) {
-        if (heardOf(d, said.events, this.st.build)) this.dirty = true;
+        if (heardOf(this.st, d, said)) this.dirty = true;
         if (over && d.verdict) this.dirty = d.over = true; // merged: nobody can answer there any more
       }
+    }
+  }
+
+  /** A log that stood as stuck on the board, by the driver's hand or its builder's, and is built again by now, is in progress: neither its builder nor Logbook says so by itself. */
+  async goesOn() {
+    for (const d of this.st.decisions.filter((x) => x.marked && (x.kind !== "aside" || x.lifted))) {
+      for (const ref of d.marked) {
+        const l = this.w.build.logs.find((x) => x.ref === ref);
+        if (l?.status === "stuck" && !["running", "review", "left"].includes(standing(this.w, this.st, l).is)) continue;
+        if (l?.status === "stuck") (await this.acts.status({ log: ref, to: "in_progress" }).catch(letBe), (l.status = "in_progress"));
+        d.marked = d.marked.filter((x) => x !== ref);
+        this.dirty = true;
+      }
+      if (!d.marked.length) delete d.marked;
     }
   }
 
@@ -186,7 +212,10 @@ export class Driver {
     const run = { read: this.now(), close: how === "close", title: "", id: "none", state: null, round: 1, open: [], plan: null, planned: null, packaged: false, failed: false, summary: "", words: "", people: [], working: false, last: [] };
     // where its run has ended, a report would be refused, or open a new one
     const ended = !l || l.status === "done" || l.queue === "failed" || list(this.w.build.wont_build).some((x) => x.ref === ref && ["reopened", "failed"].includes(x.code));
-    const v = ended ? null : await this.ask("report_run", { ref, session: this.session, role: "lead" }).catch(gone);
+    const v = ended ? null : await this.ask("report_run", { ref, session: this.seat, role: "lead" }).catch(none((e) => {
+      if (e.code !== "no_open_run") Object.assign(run, { unread: e.message, close: true }); // then what is left to go by is who is on it
+      return true;
+    }));
     let steps = [];
     const { source, asks } = v?.run.round ?? {};
     // a round that somebody opened; the run names only its newest, and a review can have opened another since
@@ -194,17 +223,20 @@ export class Driver {
     let silent = false;
     if (v) {
       if (!this.st.driver.joined.includes(ref)) this.st.driver.joined.push(ref);
-      Object.assign(run, { id: v.run.id, state: v.state, round: v.round ?? 1, open: list(v.questions?.open), plan: v.plan?.approval === "waiting" ? v.plan.version : null, planned: v.plan?.approval === "approved" ? v.plan.version : null });
+      Object.assign(run, { id: v.run.id, state: v.state, round: v.round ?? 1, open: list(v.questions?.open), plan: v.plan?.approval === "waiting" ? v.plan.version : null, planned: v.plan?.approval === "approved" ? v.plan.version : null, written: v.plan?.written_at });
       run.asked = [asks?.text, ...list(asks?.reviews).flatMap((r) => [r.summary, ...list(r.required_changes)])].filter(Boolean).map(cleanLine);
     }
     if (run.close) {
       if (l?.status !== "done") {
-        const item = await this.ask("pull_item", { query: ref, session: this.session });
+        const item = await this.ask("pull_item", { query: ref, session: this.seat });
         const all = list(item.others_on_run?.participants);
+        // it shows the ten that were heard last: whoever is left out was heard before all of them
+        run.hidden = item.others_on_run?.not_shown > 0 && this.now() - Math.min(...all.map((p) => ms(p.last_active_at))) < TIMES.atWork;
         steps = all.flatMap((p) => list(p.reported?.last_steps)).sort((a, b) => ms(a.at) - ms(b.at));
         const builders = all.filter((p) => !["lead", "reviewer", "observer"].includes(p.reported?.role));
         run.title = item.title;
-        run.working = builders.some((p) => !p.ended_at && this.now() - ms(p.last_active_at) < TIMES.atWork);
+        run.there = builders.some((p) => !p.ended_at && this.now() - ms(p.last_active_at) < TIMES.atWork);
+        run.working = run.there || run.hidden; // one that isn't shown may be
         run.heard = Math.max(0, ...builders.map((p) => ms(p.last_active_at)));
         run.came = Math.max(0, ...builders.map((p) => ms(p.joined_at)));
         if (list(this.st.reviews[ref]).some((r) => r.said === null)) [this.dirty] = [true, readReviews(this.st, ref, steps)];
@@ -212,21 +244,23 @@ export class Driver {
         if (l && builtAgain(this.w, this.st, l, Math.max(0, ...builders.filter((p) => p.your_other_agent).map((p) => ms(p.joined_at))), this.iso())) this.dirty = true;
         const newest = builders.find((p) => ms(p.joined_at) === run.came);
         const fresh = v?.state === "waiting_on_person" && builders.length > 1 && !newest.ended_at && this.now() - ms(newest.last_active_at) < TIMES.answer;
-        silent = ref in this.st.unsure || unheard({ spoke: ms(v?.reported_at), came: run.came, sent: lastBack(this.w, ref), opened: opened[0], fresh });
+        const sent = lastBack(this.w, ref);
+        silent = !run.unread && (ref in this.st.unsure || unheard({ spoke: ms(v?.reported_at), came: run.came, sent, opened: opened[0], fresh }));
+        if (silent) run.unheard = Math.max(run.came, sent, opened[0], ms(this.st.began[ref]));
       }
       // what people wrote there: a report hands it over once, to whoever drove then
-      const said = await this.ask("read_run_channel", { ref_or_run_id: ref }).catch(gone);
+      const said = await this.ask("read_run_channel", { ref_or_run_id: ref }).catch(letBe);
       run.people = peopleIn(said?.events);
-      for (const d of this.st.decisions.filter((x) => x.kind === "question" && x.log === ref && !x.answer)) if (heardOf(d, said?.events, this.st.build)) this.dirty = true;
+      for (const d of this.st.decisions.filter((x) => x.kind === "question" && x.log === ref)) if (heardOf(this.st, d, said)) this.dirty = true;
       opened.push(...list(said?.events).filter((e) => e.kind === "send_back").map((e) => ms(e.at)));
-      if (ended && said?.run_id) Object.assign(run, { id: said.run_id, open: leftOpen(said.events) });
+      if ((ended || run.unread) && said?.run_id) Object.assign(run, { id: said.run_id, open: ended || l.waiting_on_person ? leftOpen(said.events) : [] });
     }
     if (roundFrom(this.st, ref, Math.max(...opened))) this.dirty = true;
     if (silent) run.state = null;
-    else if (v) {
+    else if (v || run.unread) {
       const began = Math.max(ms(this.st.began[ref]), run.came ?? 0);
       const mine = steps.filter((x) => ms(x.at) > began);
-      const written = ms(v.plan?.written_at);
+      const written = ms(v?.plan?.written_at);
       const stages = written > ms(this.st.began[ref]) && written >= (run.came ?? 0) ? list(v.plan.stage_states) : [];
       run.packaged = stages.some((x) => x.key === "package" && x.state === "done");
       run.failed = stages.some((x) => x.state === "failed");
@@ -265,10 +299,12 @@ export class Driver {
   /** Each act a driver may do. There is no other: nothing here merges, starts or stops a build, or touches a rule. */
   acts = {
     queue: async (a, key, d) => {
-      const own = this.w.build.logs.find((l) => l.ref === a.log)?.reason?.code === "driver"; // letting go of its own hold is no send back
+      const l = this.w.build.logs.find((x) => x.ref === a.log);
+      const own = l?.reason?.code === "driver"; // letting go of its own hold is no send back
       await this.ask("update_project", { project: this.ref, queue: { action: a.action, log: a.log, ...(a.action === "move" && { after: a.after }), reason: a.reason, key } });
       if (a.action !== "send_back" || own) return;
       d.sent = [...new Set([...list(d.sent), a.log])];
+      if (l?.status === "stuck") d.marked = [...new Set([...list(d.marked), a.log])]; // by its builder, before: see goesOn
       await this.readRun(a.log, "light"); // when the round began that this opened, while the run still names it
       // it isn't built any more, and that is nobody else's doing
       delete this.st.built[a.log];
@@ -280,25 +316,26 @@ export class Driver {
       return ref;
     },
     blockers: async (a) => {
-      const has = list((await this.ask("pull_item", { query: a.log, session: this.session })).blocked_by).map((b) => /^LOG-\d+/.exec(b)?.[0]).filter(Boolean);
+      const has = list((await this.ask("pull_item", { query: a.log, session: this.seat })).blocked_by).map((b) => /^LOG-\d+/.exec(b)?.[0]).filter(Boolean);
       const all = [...new Set([...has, ...a.add])];
       if (all.length > has.length) await this.ask("update_item", { number: number(a.log), blocked_by: all.map(number) });
     },
     brief: async (a, key) => {
-      const had = (await this.ask("pull_item", { query: a.log, session: this.session })).description ?? "";
+      const had = (await this.ask("pull_item", { query: a.log, session: this.seat })).description ?? "";
       const mark = `(${key})`;
       if (!had.includes(mark)) await this.ask("update_item", { number: number(a.log), description: `${cleanBody(had)}\n\n## Decided while it was built ${mark}\n\n${a.text}`.trim() });
     },
-    stuck: async (a, _key, d) => {
-      if (this.w.build.logs.find((l) => l.ref === a.log)?.status !== "stuck") await this.ask("update_item", { number: number(a.log), status: "stuck" });
-      d.marked = true;
+    /** On the board: `stuck` for a log that is set aside, and back from that to `in_progress`. */
+    status: async (a, _key, d) => {
+      if (this.w.build.logs.find((l) => l.ref === a.log)?.status !== a.to) await this.ask("update_item", { number: number(a.log), status: a.to });
+      if (a.to === "stuck") d.marked = [a.log];
     },
     /** A person's answer that came in words: kept with the question, so nobody says that there was none. */
     answer: (a) => {
       const d = this.st.decisions.find((x) => x.id === a.question);
       if (d && !d.answer) answered(d, { by: a.by, at: a.at, how: a.how }, this.st.build);
     },
-    withdraw: (a) => this.ask("report_run", { ref: a.log, session: this.session, role: "lead", withdraw: a.questions }),
+    withdraw: (a) => this.ask("report_run", { ref: a.log, session: this.seat, role: "lead", withdraw: a.questions }),
     post: async (a, _key, d) => {
       const send = (kind) => this.ask("send_message", { project: this.ref, key: d.id, kind, body: a.text, ...(kind !== "status" && { audience: "everyone" }), ...(a.log && { item: number(a.log) }), session: this.session, from: SIGNED });
       if (a.kind === "status") return send("status");
@@ -319,6 +356,7 @@ export class Driver {
     const filled = (v) => (typeof v === "string" ? withParts(v, files) : v);
     if (!(await this.stands(d))) {
       if (d.kind === "question") return this.undecide(d);
+      if (d.kind === "settle") return this.forget(d);
       await this.madeBy(d);
       return this.close(d, "it was so no longer");
     }
@@ -344,14 +382,14 @@ export class Driver {
   /** The logs a decision wanted that are there, also where Logbook's answer was lost: known from here on, though nothing more of it is done. */
   async madeBy(d) {
     for (const a of d.acts.filter((x) => x.do === "file")) {
-      const { ref } = (await this.ask("pull_item", { external_id: this.keyOf(d, a), session: this.session }).catch(gone)) ?? {};
+      const { ref } = (await this.ask("pull_item", { external_id: this.keyOf(d, a), session: this.seat }).catch(none((e) => /^No item with external_id/.test(e.message)))) ?? {};
       if (ref) d.made = [...new Set([...list(d.made), ref])];
     }
   }
 
   /** Whether what a decision says is still so, by a fresh read when the last one is older than that. */
   async stands(d) {
-    if (d.log && this.w.build.logs.some((l) => l.ref === d.log) && ["aside", "left", "stuck", "need", "asked", "question"].includes(d.kind) && !(this.now() - this.runs[d.log]?.read < MOMENT && this.runs[d.log].close)) {
+    if (d.log && this.w.build.logs.some((l) => l.ref === d.log) && ["aside", "left", "stuck", "need", "asked", "question", "settle"].includes(d.kind) && !(this.now() - this.runs[d.log]?.read < MOMENT && this.runs[d.log].close)) {
       if (this.now() - this.watch.at >= MOMENT) await this.look();
       await this.readRun(d.log, "close");
     }
@@ -456,7 +494,7 @@ export class Driver {
   }
 
   itemOf(d) {
-    if (d.kind === "post") return { id: d.id, kind: "post", post: d.post, from: d.from, at: d.at, text: d.text, ...(d.on && { on: d.on }) };
+    if (d.kind === "post") return { id: d.id, kind: "post", post: d.post, from: d.from, at: d.at, text: d.text, ...(d.on && { on: d.on }), ...(d.in_run && { in_run: true }) };
     if (d.kind === "find") return { kind: "find", id: d.id, number: d.number, find: this.w.finds.find((f) => f.number === d.number) ?? { description: d.what } };
     return { kind: "stuck", id: d.id, log: d.log };
   }
@@ -479,10 +517,11 @@ export class Driver {
     await this.save();
   }
 
-  /** A question that was answered or taken back before anybody here decided about it. */
+  /** A question that was answered or taken back before anybody here decided about it, or one that isn't to be taken back after all. */
   async forget(d) {
     this.st.decisions.splice(this.st.decisions.indexOf(d), 1);
     this.dirty = true;
+    return "done";
   }
 
   /** Decided, saved, then done. A person's post is in the record already, and is decided there. */
@@ -594,7 +633,7 @@ export class Driver {
     const id = endId(w, st, why);
     const known = st.decisions.some((d) => d.id === id && d.done);
     const leave = async () => {
-      for (const ref of st.driver.joined) await this.ask("report_run", { ref, session: this.session, role: "lead", session_ended: true }).catch(() => {});
+      for (const ref of st.driver.joined) await this.ask("report_run", { ref, session: this.seat, role: "lead", session_ended: true }).catch(() => {});
       st.driver.joined = [];
     };
     if (known && st.driver.over) return (await leave(), { do: "end", why });

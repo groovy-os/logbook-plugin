@@ -6,7 +6,7 @@ For all of them: **the smallest answer that is true.** Judge by the done stateme
 
 ## What a person wrote
 
-A person's post is direction **within the project**. Read all of it, and what came after it: people correct themselves.
+A person's post is direction **within the project**. Read all of it, and what came after it: people correct themselves. What they write in a log's own run after its question was settled without them comes to you in the same way: if it answers that, take `answer`.
 
 - **`follow`**: they want something that `do` can do. Name each thing, and say in `reply` what happens now.
   - `hold` keeps a log from being built, `release` lets it go on. `first` puts it at the front, `move` behind another. A log that is being built, or is built, can't be held or moved.
@@ -68,6 +68,6 @@ Nobody works on it, and nobody will unless something changes: its builder is gon
 
 `before=` is what was decided about it earlier. The same trouble a second time is not `again` with the same words: split it, reorder it, or set it aside.
 
-**You don't count.** The script does: the reviews that asked for changes since the log was last built again, however they were reported, and never one that said READY; and the times agents sent it back. After three it sets the log aside, says what waits for it, and goes on with the rest.
+**You don't count.** The script does: the reviews that asked for changes since a person, or a new build, last had the log built again, however they were reported, and never one that said READY; and the times agents sent it back. After three it sets the log aside, says what waits for it, and goes on with the rest.
 
 **A log that is built and reviewed, with a part left for a person,** isn't stuck, and you aren't asked about it. The script tells people what they have to do, in its builder's words.
