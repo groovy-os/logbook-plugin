@@ -345,7 +345,7 @@ describe("what others put into the project, or took out of it", () => {
     const [book, m] = await start(t, "back");
     book.rows = 1;
     const r = await m.run("look");
-    assert.deepEqual([r.code, r.is("stopped"), news(r)], [2, "unavailable", ""]);
+    assert.deepEqual([r.code, r.is("stopped"), news(r)], [2, "logs-moving", ""]);
     book.rows = 200;
     assert.equal((await m.run("look")).is("new"), "0");
   });
@@ -389,15 +389,46 @@ describe("the project's conversation", () => {
     assert.deepEqual(posts(await mac(t, book.url).open()), range(251, 320));
   });
 
-  test("Logbook's own lines and the leader's own words are no news, and no reason to save the session again", async (t) => {
+  test("what the leader's other agents write is told, as theirs and once, and so is what the leader wrote in the app", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    book.person.post("Ana", "The taps leak too.", { by: "agent", kind: "warning", log: "LOG-9" });
+    book.person.post("Ana", "Cash only, please.");
+    const r = await m.run("put-forward");
+    assert.match(news(r), /^- Your agent wrote in the project's conversation \(a warning, about LOG-9\), .*:\n  > The taps leak too\.\n- Ana \(the leader\) wrote in the project's conversation, .*:\n  > Cash only, please\.\n$/);
+    assert.match(r.is("say"), /^Nothing is put forward yet: your agent and you wrote in the project's conversation since you last heard\./);
+    assert.match(r.is("note"), /What Ana said in the app is the leader's own/);
+    assert.match((await m.run("put-forward")).is("put_forward"), /^version 2 /);
+    book.person.post("Ana", "Two taps now.", { by: "agent" });
+    assert.doesNotMatch((await m.run("look")).is("note"), /leader's own/); // an agent's word never is
+  });
+
+  test("a Mac behind the saved session doesn't tell again what was weighed on the other one", async (t) => {
+    const [book, first] = await start(t, "waiting");
+    talk(book, 1, 1);
+    assert.deepEqual(posts(await first.run("look")), range(1, 1));
+    await first.run("save", [], {});
+    talk(book, 2, 3);
+    const other = mac(t, book.url);
+    assert.deepEqual(posts(await other.open()), range(2, 3));
+    assert.equal((await other.run("save", [], { "+said": ["Weighed."] })).code, 0);
+    talk(book, 4, 4);
+    assert.deepEqual([posts(await first.run("look")), posts(await first.run("look"))], [range(4, 4), []]);
+    assert.deepEqual(posts(await first.open("--take-over")), range(4, 4)); // whoever begins hears what was not weighed yet, and no more
+  });
+
+  test("what is there for people only isn't shown to agents: said wherever someone is sent there, or may miss it", async (t) => {
+    const [book, m] = await start(t, "waiting");
+    assert.match((await m.open()).all("note").join("\n"), /for people only isn't shown to agents: the leader reads that in the app/);
+    assert.match((await mac(t, book.url, "bo").open()).is("say"), /write in the project's conversation \(not for people only: agents aren't shown that\); or take over/);
+  });
+
+  test("Logbook's own lines are no news, and no reason to save the session again", async (t) => {
     const [book, m] = await start(t, "waiting");
     book.person.post("Bo", "Leave the shed out.");
     await m.run("look");
     await m.run("save", [], {});
     const had = book.specs.get("planning-session.md").length;
     book.person.post("Logbook", "LOG-1 was merged.", { by: "logbook", kind: "status", milestone: "merged", log: "LOG-1" });
-    book.person.post("Ana", "Will do.");
-    book.person.post("Ana", "Will do.", { by: "agent" });
     const other = mac(t, book.url);
     for (const r of [await m.run("save", [], {}), await m.open(), await other.open(), await other.run("save", [], {})]) assert.deepEqual([r.code, r.is("new"), count(r.out, "Leave the shed out")], [0, "0", 0], r.out);
     assert.equal(book.specs.get("planning-session.md").length, had);
@@ -436,7 +467,7 @@ describe("the project's conversation", () => {
     assert.match((await m.run("put-forward")).is("put_forward"), /^version 1 /);
     const asks = async (b) => (await mac(t, b.url, "bo").open()).is("say");
     assert.match(await asks(book), /You can leave it to them and answer or comment on the plan; or take over/);
-    assert.match(await asks((await start(t, "waiting"))[0]), /answer or comment on the plan, or write in the project's conversation; or take over/);
+    assert.doesNotMatch((await m.open()).out, /for people only/);
   });
 });
 

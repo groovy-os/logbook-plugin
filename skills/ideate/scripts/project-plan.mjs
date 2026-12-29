@@ -54,7 +54,7 @@ import { CannotRun, home, repoFullName, repoName, writeAtomic } from "./draft-io
 import { MODE_PROJECT, checkDraft, draftPath, givenDraft, report } from "./draft-rules.mjs";
 import {
   PROJECT_SPEC, SESSION_SPEC, STEP, answeredSince, briefsOf, buildPlan, checkPlan, checklist, cleanLine, contentDigest, digest, draftFromPlan, holdsPlan,
-  isSaved, merge, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText,
+  isSaved, merge, nameOf, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText,
 } from "./project-rules.mjs";
 import { advice, bearing, factsOf, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
 
@@ -93,10 +93,8 @@ class Refused extends Error {
     this.more = more;
   }
 }
-/** Nobody knows whether Logbook did it. */
+/** Nothing came back from it, so nobody knows whether Logbook did it. */
 class NoAnswer extends Error {}
-/** Nor here, but it did answer: the message is its own reason. */
-class Unable extends NoAnswer {}
 /** Something happened there while a command was at work: it begins again. */
 class Moved extends Error {}
 /** The person decides before this goes on. `sentence` is for them. */
@@ -180,12 +178,10 @@ const overHttp = (server) => async (name, args) => {
       redirect: "error", // never carry the key anywhere else
     });
     const text = await res.text();
-    if (res.status !== 200) {
-      const why = reasonIn(text) || `an error without a reason (${res.status})`;
-      if (res.status === 401 || res.status === 403) throw new Refused("no-access", why);
-      throw res.status < 500 ? new Refused("refused", why) : new Unable(why);
-    }
-    const result = rpcResult(text);
+    // A server that breaks off (5xx) has not answered: it may have done the work before, and what speaks may not even be Logbook.
+    if (res.status >= 500) throw new NoAnswer(`only an error came back, ${res.status}${reasonIn(text) && `: ${reasonIn(text)}`}`);
+    if (res.status !== 200) throw new Refused([401, 403].includes(res.status) ? "no-access" : "refused", reasonIn(text) || `an error without a reason (${res.status})`);
+    const result = rpcResult(text) ?? rpcRefusal(text);
     if (!result) throw new NoAnswer("Logbook's answer could not be read");
     return result;
   } catch (e) {
@@ -204,7 +200,22 @@ function reasonIn(text) {
   }
 }
 
-/** The arguments go in on stdin: a plan is longer than a command line may be. */
+/** A call refused before any tool was asked, in the form of a tool's own refusal. */
+const refusedWith = (text) => ({ isError: true, content: [{ type: "text", text }] });
+function rpcRefusal(text) {
+  try {
+    const { error } = JSON.parse(text.replace(/^[^{]*/, ""));
+    return error?.message ? refusedWith(error.message) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The arguments go in on stdin: a plan is longer than a command line may be. It
+ * ends with 1 when it or Logbook refused, 2 when nobody is signed in, and anything
+ * else when it doesn't know.
+ */
 const overCli = (cli) => (name, args) =>
   new Promise((resolve, reject) => {
     const p = spawn(cli.program, ["call", name, "-", "--json", ...(args.board ? ["--board", args.board] : []), ...(cli.server ? ["--server", cli.server] : [])], { cwd: home(), timeout: TIMEOUT_MS });
@@ -214,17 +225,30 @@ const overCli = (cli) => (name, args) =>
     p.stderr.setEncoding("utf8").on("data", (d) => (err += d));
     p.stdin.on("error", () => {});
     p.on("error", () => reject(new NoAnswer("the logbook command line could not be started")));
-    p.on("close", () => {
+    p.on("close", (code) => {
       try {
         const v = JSON.parse(out);
         if (Array.isArray(v?.content)) return resolve(v);
       } catch {}
-      reject(new NoAnswer(cleanLine(err).slice(0, 300) || "the logbook command line gave no answer"));
+      const why = cleanLine(err.replace(/^warning: .*$/gm, "")).slice(0, 300);
+      if (why && code === 1) return resolve(refusedWith(why));
+      reject(why && code === 2 ? new Refused("no-access", why) : new NoAnswer(why || "the logbook command line gave no answer"));
     });
     p.stdin.end(JSON.stringify(args));
   });
 
-/** One tool call: its answer, or Refused. Messages waiting for the person come in front of an answer and are kept, to be shown. */
+/** The tools that have a sentence for an empty list, and the list it stands for. */
+const NOTHING_YET = { list_labels: [] };
+/** How a Logbook speaks of a tool it doesn't have; the second when the call names a board, which every tool asked here with one takes. */
+const NO_TOOL = /Tool \S+ not found|^Error: \S+ doesn't take `board`/;
+
+/**
+ * One tool call. This is the one place that tells apart what comes of it, for every
+ * tool: data; a sentence that says there is nothing yet; a refusal in Logbook's own
+ * words, as JSON or as a sentence (Refused); or nothing at all (NoAnswer, thrown by
+ * `ask`), and only then is it open whether Logbook did it. Messages waiting for the
+ * person come in front of an answer and are kept, to be shown.
+ */
 async function call(conn, name, args) {
   for (let i = 1; ; i++) {
     const result = await conn.ask(name, args);
@@ -235,15 +259,17 @@ async function call(conn, name, args) {
       v = JSON.parse(answer);
     } catch {}
     if (v === null || typeof v !== "object") {
-      if (/Tool \S+ not found/.test(answer)) throw new Refused("no-tool", "this Logbook has no projects yet");
-      throw result.isError ? new Refused("refused", cleanLine(answer).slice(0, 500)) : new NoAnswer(cleanLine(answer).slice(0, 300) || "Logbook gave an empty answer");
+      const said = cleanLine(answer).slice(0, 500);
+      if (!said) throw new NoAnswer("its answer was empty");
+      if (NO_TOOL.test(said)) throw new Refused("no-tool", "this Logbook has no projects yet");
+      if (name in NOTHING_YET && !result.isError && !said.startsWith("Error: ")) return NOTHING_YET[name];
+      throw new Refused("error", said.replace(/^Error: /, ""));
     }
     if (typeof v.error !== "string") return v;
     if (v.error === "busy" && i < BUSY_TRIES) {
       await new Promise((r) => setTimeout(r, Math.min(Number(v.retry_after_seconds) || 1, 10) * 1000));
       continue;
     }
-    if (v.error === "unavailable" || v.error === "internal_error") throw new Unable(cleanLine(v.message));
     throw new Refused(v.error, cleanLine(v.message), v);
   }
 }
@@ -270,7 +296,7 @@ async function readLogs(conn, ref) {
       offset += returned - 1;
     }
   }
-  throw new Unable("the project's logs kept changing while they were read");
+  throw new Stop("logs-moving", `The list of logs in ${ref} changed each time I read it, so I stopped there. Nothing that was planned is lost.`);
 }
 
 /** The plan as it stands, and everything said since `heard`. */
@@ -293,14 +319,14 @@ async function readPlan(conn, ref, heard = 0) {
 /** The later of two places in a project's conversation, by when the last post told there was written; of two alike, the first. */
 const later = (a, b) => (typeof b?.cursor === "string" && (!a || (b.at ?? "") > (a.at ?? "")) ? b : a);
 
-/** How far a saved session has read that conversation, for its own leader: anyone else would never hear what that one wrote in it. */
+/** How far a saved session has read that conversation, for its own leader: anyone else has heard none of it. */
 const placeOf = (stored, conn) => (stored?.by === conn.me.id ? stored.draft.project.channel : null);
 
 /**
  * What people and their agents wrote in the project's conversation since `from`
  * ({ cursor, at }), oldest first, and how far that is; without one, the newest page
- * and whether there is more before it. Logbook's own lines and the leader's own
- * words are read over. Null where this Logbook has no such conversation.
+ * and whether there is more before it. Logbook's own lines are read over; a session
+ * writes nothing there itself. Null where this Logbook has no such conversation.
  */
 async function readTalk(conn, ref, from) {
   const ask = (after) => call(conn, "read_project_channel", { board: conn.board, project: ref, ...(after && { after }) });
@@ -312,7 +338,7 @@ async function readTalk(conn, ref, from) {
     });
     const all = after ? [...page.posts] : [...page.posts].reverse();
     for (let was = after; page.more && page.cursor && page.cursor !== was; all.push(...page.posts)) page = await ask((was = page.cursor));
-    const posts = all.filter((p) => p.by !== "logbook" && !isMe(p.from, conn.me.name));
+    const posts = all.filter((p) => p.by !== "logbook");
     return { posts, earlier: Boolean(page.older), place: page.cursor ? { cursor: page.cursor, at: posts.at(-1)?.at ?? from?.at ?? null } : null };
   } catch (e) {
     if (e instanceof Refused && e.code === "no-tool") return null;
@@ -659,6 +685,7 @@ async function open(args) {
     const documents = told("document", (e) => e.name);
     for (const x of project.specs ?? []) if (x.name !== SESSION_SPEC && !documents.has(x.name)) say("spec", `${x.name} (version ${x.version}, ${x.saved_by}, ${when(x.saved_at)})${x.summary ? `: ${x.summary}` : ""}`);
     sayPlan(plan);
+    if (now.talk) say("note", "what is written in the project's conversation for people only isn't shown to agents: the leader reads that in the app");
 
     say("session", await begin());
     say("next", s.d.status);
@@ -698,7 +725,7 @@ async function open(args) {
           const name = who(stored.saved_by);
           if (stored.theirs) throw new Stop("someone-planning", `${name} changed your planning session for ${ref} on Logbook, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Go on from it as it stands now, or leave it? Every version stays on the project.`);
           if (isMe(stored.saved_by, conn.me.name)) throw new Stop("someone-planning", `The planning session on ${ref} was begun by someone else, and you were the last to write in it, ${when(stored.saved_at)}; it is at the step "${STEP[stored.draft.status] ?? stored.draft.status}". Take it over from where it stands, or leave it to them? If you take it over, tell them.`);
-          throw new Stop("someone-planning", `${name} is planning ${ref} already; their session was last saved ${when(stored.saved_at)}, at the step "${STEP[stored.draft.status] ?? stored.draft.status}". You can leave it to them and answer or comment on the plan${now.talk ? ", or write in the project's conversation" : ""}; or take over from where it stands. ${name} isn't told by that alone: once you have saved something, their session says so the next time it looks or saves. So tell them too.`);
+          throw new Stop("someone-planning", `${name} is planning ${ref} already; their session was last saved ${when(stored.saved_at)}, at the step "${STEP[stored.draft.status] ?? stored.draft.status}". You can leave it to them and answer or comment on the plan${now.talk ? ", or write in the project's conversation (not for people only: agents aren't shown that)" : ""}; or take over from where it stands. ${name} isn't told by that alone: once you have saved something, their session says so the next time it looks or saves. So tell them too.`);
         }
         await restore();
         return mine ? "rebuilt" : "taken-over";
@@ -778,12 +805,15 @@ async function save(args, forward) {
   s.d = { ...merged.draft, project: { ...before.project, ...weighed } };
   if (["ready", "filed"].includes(s.d.status)) s.d.status = "drafting"; // only the plan on Logbook says it is more than that
   if (contentDigest(s.d, s.files) !== contentDigest(before, s.files)) s.d.updated_at = new Date().toISOString();
-  const warnings = writeDraft(s.path, s.d);
+  const warnings = writeDraft(s.path, s.d).map((w) => {
+    const log = s.d.plan?.logs?.[/^plan\.logs\[(\d+)\]/.exec(w.key)?.[1]];
+    return `${w.code}  ${log ? `Log ${nameOf(log)}: ` : ""}${w.message}`;
+  });
   try {
     const conn = await connect(s.d.project.board, s.d.project);
     return await finish(conn, () => exchange(conn, s, (now, again) => deliver(conn, s, now, { over: args.over, forward, again })));
   } finally {
-    for (const w of warnings) say("warning", `${w.code}  ${w.message}`);
+    for (const w of warnings) say("warning", w);
     say("saved_here", s.path);
   }
 }
@@ -1016,13 +1046,12 @@ async function main([cmd, ...argv]) {
     if (e instanceof Refused) {
       say("stopped", e.code);
       if (e.code === "not_enabled" || e.code === "no-tool") say("say", args.planned ?? !["open", "list"].includes(cmd) ? "Projects are no longer switched on for this team, so nothing more can be saved to this one or put forward. What was planned is still on this Mac and, as far as it was saved, on the project. Once they are switched on again, open the project and we go on from there." : "Projects aren't switched on for this team, so there is no project to plan here, and nothing was saved. I can plan this as a feature instead: /logbook:ideate <the idea>.");
-      else say("say", `Logbook said no: ${e.message}`);
+      else say("say", `${e.code === "error" ? "Logbook couldn't do it. It says" : "Logbook said no"}: ${e.message}`);
       return 2;
     }
     if (e instanceof NoAnswer) {
-      const told = e instanceof Unable;
-      say("stopped", told ? "unavailable" : "no-answer");
-      say("say", `${told ? `Logbook couldn't do it just now. It says: ${e.message}` : `Logbook didn't answer (${e.message})`}. ${AFTER_NO_ANSWER[cmd] ?? AFTER_NO_ANSWER.other}.`);
+      say("stopped", "no-answer");
+      say("say", `Logbook didn't answer (${e.message}). ${AFTER_NO_ANSWER[cmd] ?? AFTER_NO_ANSWER.other}.`);
       return 2;
     }
     process.stderr.write(`project-plan: ${e.message}\n`);

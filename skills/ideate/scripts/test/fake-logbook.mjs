@@ -1,7 +1,8 @@
 // A Logbook with one board of projects, in memory: what write_project_plan,
 // read_project_plan and update_project's save_spec promise about versions, which
 // logs a project holds and what is written in its conversation, no more. Its answers have the fields the real ones
-// have (logbook-answers.json; project-news.test.mjs compares them). Used by the
+// have (logbook-answers.json; project-news.test.mjs compares them), and what it says
+// in a sentence is worded as theirs (logbook-replies.json). Used by the
 // project session's tests. People and garden are invented.
 
 import { createServer } from "node:http";
@@ -11,11 +12,13 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
 
 /**
  * `t` closes it. Options: `off` (projects are not switched on), `noTools` (a
- * Logbook from before projects; or a RegExp, for the tools it doesn't have). On the answer: `calls` (every tool called),
+ * Logbook from before projects; or a RegExp, for the tools it doesn't have), `labels`
+ * (the board's; none is answered in a sentence). On the answer: `calls` (every tool called),
  * `lose(name, times)` (do it, and drop the answer), `cut(name, on)` (drop
  * its requests unread, until it is mended with false), `before(name, fn)` and `after(name, fn)` (something else
  * happens first, or right after it, once),
  * `answer(name, status, type, body)` (it can't, once: this comes back instead),
+ * `always(name, status, type, body)` (the same each time, until it is `always(name)`),
  * `stop(kill, n, unheard)` (the Mac stops once `n` writes have landed: before the
  * next one is sent or, `unheard`, before it hears of the last),
  * `messages` (put in front of the next answer), `page` (how many answers one read
@@ -24,7 +27,7 @@ const PEOPLE = { [KEYS.ana]: { name: "Ana", email: "ana@acme.test" }, [KEYS.bo]:
  * do in the app), `state()` (all it holds, to give
  * another one as `from`).
  */
-export async function fakeLogbook(t, { off = false, noTools = false, done = "", launch = null, from = null } = {}) {
+export async function fakeLogbook(t, { off = false, noTools = false, done = "", launch = null, from = null, labels = ["backend", "front-end"] } = {}) {
   const had = structuredClone(from ?? {});
   let clock = had.clock ?? Date.parse("2026-12-28T10:00:00.000Z");
   const now = () => new Date((clock += 1000)).toISOString();
@@ -39,12 +42,14 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
   const firsts = new Map();
   const nexts = new Map();
   const answers = new Map();
+  const steady = new Map();
   const self = { calls: [], messages: null, page: Infinity, rows: 200, talk: 50, tools: null, project, specs, versions, said, posts, logs, busy: 0, get filed() { return filed(); } };
   self.lose = (name, times = 1) => lost.set(name, times);
   self.cut = (name, on = true) => (on ? cuts.add(name) : cuts.delete(name));
   self.before = (name, fn) => firsts.set(name, fn);
   self.after = (name, fn) => nexts.set(name, fn);
   self.answer = (name, ...reply) => answers.set(name, reply);
+  self.always = (name, ...reply) => (reply.length ? steady.set(name, reply) : steady.delete(name));
   let stop = null;
   const halt = (req) => (stop.kill(), (stop = null), req.socket.destroy());
   self.stop = (kill, left, unheard = false) => (stop = { kill, left, unheard });
@@ -78,7 +83,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       const more = all.length - (a.offset ?? 0) - items.length;
       return { total: all.length, returned: items.length, offset: a.offset ?? 0, items, ...(more > 0 && { note: HINT }) };
     },
-    list_labels: () => [{ label: "backend", count: 0 }, { label: "front-end", count: 0 }],
+    list_labels: () => (labels.length ? labels.map((label) => ({ label, count: 0 })) : "No labels defined yet — use create_label."),
     get_project(a) {
       if (a.project !== "PRJ-4") return { error: "not_found", message: `There is no ${a.project} on this board.` };
       if (a.spec) return { ref: "PRJ-4", spec: { ...view(specs.get(a.spec).at(-1)), latest_version: specs.get(a.spec).length, text: specs.get(a.spec).at(-1).text } };
@@ -118,6 +123,8 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
     write_project_plan(a, me) {
       const v = latest();
       if (v?.state === "accepted") return { error: "conflict", message: "This plan was accepted." };
+      const strange = [...new Set([...a.plan.epics, ...a.plan.logs].flatMap((x) => x.labels ?? []))].filter((l) => !labels.includes(l));
+      if (strange.length) return { error: "validation_failed", message: `This plan can't be saved: this board has no label ${strange.map((l) => `"${l}"`).join(", or ")}. list_labels lists its labels, and create_label makes one. Nothing was written.` };
       if (!a.draft && !a.plan.logs.length) return { error: "validation_failed", message: "logs is empty" };
       const state = a.draft ? "draft" : "ready";
       const same = v && JSON.stringify(v.plan) === JSON.stringify(a.plan);
@@ -174,13 +181,14 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       if (writes && stop?.left === 0 && !stop.unheard) return halt(req);
       if (firsts.has(name)) (firsts.get(name)(), firsts.delete(name));
       self.calls.push({ name, args, by: me.name });
-      if (answers.has(name)) {
-        const [status, type, text] = answers.get(name);
+      if (answers.has(name) || steady.has(name)) {
+        const [status, type, text] = answers.get(name) ?? steady.get(name);
         answers.delete(name);
         return res.writeHead(status, { "Content-Type": type }).end(text);
       }
       let v;
-      if (!Object.hasOwn(tools, name) || (noTools && (noTools === true ? /project/ : noTools).test(name))) v = `MCP error -32602: Tool ${name} not found`;
+      if (!Object.hasOwn(tools, name) || (noTools && (noTools === true ? /project/ : noTools).test(name))) v = args.board === undefined ? `MCP error -32602: Tool ${name} not found` : `Error: ${name} doesn't take \`board\`: it acts on this connection's board. list_boards → accepts_board lists the tools that do.`;
+      else if ((args.board ?? "plots") !== "plots") v = `Error: No board "${args.board}" that this key can reach. Call list_boards for the slugs you can use.`;
       else if (off && /project/.test(name)) v = { error: "not_enabled", message: "Projects are not switched on." };
       else if (self.busy > 0 && /^write/.test(name)) (self.busy -= 1), (v = { error: "busy", message: "busy", retry_after_seconds: 0.01 });
       else v = structuredClone(tools[name](args, me));
@@ -192,7 +200,7 @@ export async function fakeLogbook(t, { off = false, noTools = false, done = "", 
       }
       let text = typeof v === "string" ? v : JSON.stringify(v, null, 2);
       if (self.messages) (text = `${self.messages}\n\n${text}`), (self.messages = null);
-      const result = { content: [{ type: "text", text }, { type: "text", text: 'Board: plots — "Plots".' }], ...(typeof v === "string" && { isError: true }) };
+      const result = { content: [{ type: "text", text }, { type: "text", text: 'Board: plots — "Plots".' }], ...(/^MCP error/.test(v) && { isError: true }) };
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
     });

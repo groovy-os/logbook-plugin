@@ -130,11 +130,15 @@ describe("saving after every step", () => {
     assert.equal(writes(book).length, there);
   });
 
-  test("what is piped in slowly is waited for", async (t) => {
+  test("what is piped in slowly is waited for, once it has begun for as long as it takes", async (t) => {
     const book = await fakeLogbook(t);
-    const m = await planned(t, book);
-    const r = await m.run("save", [], new Promise((done) => setTimeout(done, 500, { "+said": ["Slowly."] })));
-    assert.deepEqual([r.code, m.draft().said], [0, ["Slowly."]], r.err);
+    const [late, slow] = await Promise.all([planned(t, book), planned(t, await fakeLogbook(t))]);
+    const long = slow.run("save", [], new Promise(() => {}));
+    slow.child.stdin.write('{ "+said": ');
+    setTimeout(() => slow.child.stdin.end('["Slower."] }'), 5500);
+    const r = await late.run("save", [], new Promise((done) => setTimeout(done, 500, { "+said": ["Slowly."] })));
+    assert.deepEqual([r.code, late.draft().said], [0, ["Slowly."]], r.err);
+    assert.deepEqual([(await long).code, slow.draft().said], [0, ["Slower."]], (await long).err);
   });
 
   test("nothing piped in, and stdin left open: it says so and ends, and nothing is saved", async (t) => {
@@ -905,6 +909,7 @@ describe("the project itself, changed by someone else", () => {
   });
 });
 
+const LOCKED = "This organization's trial has ended. Someone can upgrade it in Logbook.";
 describe("words for what Logbook answered", () => {
   test("sent on to another address: neither the key nor what was planned goes there", async (t) => {
     const asked = [];
@@ -949,6 +954,15 @@ describe("words for what Logbook answered", () => {
     assert.deepEqual([p.code, p.all("problem").length, p.is("put_forward"), plan(book)], [1, 2, "no", [[1, "draft"]]]);
   });
 
+  test("a warning about a log names it, so that several of a kind can be told apart", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    const elsewhere = [{ repo: "acme/sheds", node: null, paths: ["app/"] }];
+    const r = await m.run("save", [], { "+touches": [{ ...elsewhere[0], change: "changed", why: "the sheds' own page" }], "+logs": [{ key: "hold", touches: elsewhere }, { key: "pay", touches: elsewhere }] });
+    const says = "every touch of this log is in acme/sheds, but it would be built in acme/plots; set its repo";
+    assert.deepEqual(r.all("warning"), [`repo-unsaid Log "Hold a plot" (hold): ${says}`, `repo-unsaid Log "Pay for a plot" (pay): ${says}`], r.out + r.err);
+  });
+
   test("after a send-back the plan is still its writer's, not whoever sent it back", async (t) => {
     const book = await fakeLogbook(t, { done: DONE });
     const m = await planned(t, book);
@@ -965,13 +979,10 @@ describe("words for what Logbook answered", () => {
     assert.deepEqual([r.code, r.is("stopped"), r.is("put_forward"), m.draft().status, plan(book)], [2, "no-answer", undefined, "drafting", [[1, "draft"]]]);
   });
 
-  const LOCKED = "This organization's trial has ended. Someone can upgrade it in Logbook.";
   for (const [name, reply, code, words] of [
     ["a sentence in JSON", [402, "application/json", JSON.stringify({ error: "payment_required", message: LOCKED })], "refused", `Logbook said no: ${LOCKED}`],
     ["plain text", [401, "text/plain", "Unauthorized. This key is not recognized."], "no-access", "Logbook said no: Unauthorized. This key is not recognized."],
     ["a request that was wrong", [400, "application/json", JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "One call at a time." } })], "refused", "Logbook said no: One call at a time."],
-    ["it can't just now", [503, "text/plain", "Back in a minute."], "unavailable", "Logbook couldn't do it just now. It says: Back in a minute."],
-    ["a page instead of an answer", [502, "text/html", "<html><b>Bad gateway</b></html>"], "unavailable", "Logbook couldn't do it just now. It says: an error without a reason (502)."],
   ]) {
     test(`${name}: passed on as it is, and never called no answer`, async (t) => {
       const book = await fakeLogbook(t);
@@ -1026,15 +1037,21 @@ describe("the person's logbook command line, when there is no key", () => {
 const servers = ${JSON.stringify(books.map(origin))};
 const at = process.argv.indexOf("--server");
 const server = at > 0 ? process.argv[at + 1] : servers.at(-1);
-if (!servers.includes(server)) (process.stderr.write("Not signed in to " + server + ". Run \`logbook login\`.\\n"), process.exit(3));
+const fail = (code, line) => (process.stderr.write("warning: an old sign-in\\n" + line + "\\n"), process.exit(code));
+if (!servers.includes(server)) fail(2, "Not signed in to " + server + ". Run \`logbook login\`.");
 if (process.argv[2] === "whoami") (process.stdout.write("Ana <ana@acme.test>\\nOrganizations: Acme\\nSigned in to " + server + ' as "ana\\'s Mac" (fingerprint ab12), kept in the keychain.\\n'), process.exit(0));
 let body = "";
 process.stdin.on("data", (d) => (body += d)).on("end", async () => {
   const [call, name, dash] = process.argv.slice(2);
   if (call !== "call" || dash !== "-") process.exit(9);
   const r = await fetch(server + "/api/mcp", { method: "POST", headers: { Authorization: "Bearer ${KEYS.ana}" }, body: JSON.stringify({ params: { name, arguments: JSON.parse(body) } }) });
+  const text = await r.text();
+  if (r.status >= 500) fail(3, server + " failed the MCP request (HTTP " + r.status + "). Try again.");
+  if (r.status !== 200) fail(1, server + " answered " + r.status + ": " + JSON.parse(text).message);
+  const { result } = JSON.parse(text.split("data: ")[1]);
   process.stderr.write("warning: an old sign-in\\n");
-  process.stdout.write(JSON.stringify(JSON.parse((await r.text()).split("data: ")[1]).result));
+  process.stdout.write(JSON.stringify(result));
+  if (result.isError || result.content[0].text.startsWith("Error: ")) process.exitCode = 1;
 });
 `);
     chmodSync(join(bin, "logbook"), 0o755);
@@ -1080,8 +1097,7 @@ process.stdin.on("data", (d) => (body += d)).on("end", async () => {
     signIn(m, other);
     m.connect({ mcpServers: m.entry(theirs.url, null) });
     const r = await m.open("--board", "plots");
-    assert.deepEqual([r.code, r.is("stopped")], [2, "no-answer"]);
-    assert.ok(r.is("say").includes(`Not signed in to ${origin(theirs)}. Run \`logbook login\``), r.is("say"));
+    assert.deepEqual([r.code, r.is("stopped"), r.is("say")], [2, "no-access", `Logbook said no: Not signed in to ${origin(theirs)}. Run \`logbook login\`.`]);
     m.connect({});
     names(m, "ftp://logbook.acme.test");
     const bad = await m.open("--board", "plots");
@@ -1100,7 +1116,27 @@ process.stdin.on("data", (d) => (body += d)).on("end", async () => {
     assert.deepEqual([later.calls, first.versions.length], [[], 1]);
     signIn(m, later);
     const r = await m.run("save", [], { "+said": ["One more thing."] });
-    assert.deepEqual([r.code, r.is("stopped"), later.calls, m.draft().said.at(-1)], [2, "no-answer", [], "One more thing."]);
+    assert.deepEqual([r.code, r.is("stopped"), later.calls, m.draft().said.at(-1)], [2, "no-access", [], "One more thing."]);
+  });
+
+  test("what it says is told apart as an answer over the network is: nothing yet, a refusal, or none", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = mac(t, book.url, null);
+    signIn(m, book);
+    await m.open();
+    m.briefs(projectFiles().briefs);
+    await m.run("save", [], whole());
+    book.answer("list_labels", 200, "text/event-stream", `data: ${JSON.stringify({ result: { content: [{ type: "text", text: "No labels defined yet — use create_label." }] } })}\n\n`);
+    const c = await m.run("check");
+    assert.deepEqual([c.code, c.all("problem").every((x) => x.endsWith("It has none"))], [1, true], c.out);
+    const r = await m.open("--board", "nosuch");
+    assert.deepEqual([r.is("stopped"), r.is("say")], ["error", 'Logbook couldn\'t do it. It says: No board "nosuch" that this key can reach. Call list_boards for the slugs you can use.']);
+    book.answer("get_project", 402, "application/json", JSON.stringify({ error: "payment_required", message: LOCKED }));
+    const locked = await m.run("look");
+    assert.deepEqual([locked.is("stopped"), locked.is("say")], ["error", `Logbook couldn't do it. It says: ${origin(book)} answered 402: ${LOCKED}`]);
+    book.always("get_project", 503, "text/plain", "Back in a minute.");
+    const none = await m.run("look");
+    assert.deepEqual([none.is("stopped"), none.is("say")], ["no-answer", `Logbook didn't answer (${origin(book)} failed the MCP request (HTTP 503). Try again.). Nothing was changed. I look again before we go on.`]);
   });
 });
 

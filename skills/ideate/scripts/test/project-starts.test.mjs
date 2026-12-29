@@ -43,13 +43,13 @@ const ACTS = {
     does: (b, bo) => {
       const leader = bo.name === "Bo" ? "Ana" : "Bo";
       b.person.post(bo.name, "Leave the shed out.");
-      b.person.post(leader, "Her own.");
-      b.person.post(leader, "Her own.", { by: "agent" });
+      b.person.post(leader, "Cash only.");
+      b.person.post(leader, "The taps leak.", { by: "agent" });
       b.person.post(bo.name, "It is closed until May.", { by: "agent", kind: "warning", log: "LOG-1" });
       b.person.post("Logbook", "LOG-1 was started.", { by: "logbook", kind: "status", milestone: "started", log: "LOG-1" });
     },
-    said: { post: ["> Leave the shed out.", "Bo's agent wrote in the project's conversation (a warning, about LOG-#)"] },
-    never: ["Her own.", "was started."],
+    said: { post: ["> Leave the shed out.", "Bo's agent wrote in the project's conversation (a warning, about LOG-#)", "(the leader) wrote in the project's conversation", "> Cash only.", "Your agent wrote in the project's conversation", "> The taps leak."] },
+    never: ["was started."],
   },
   "their project spec": { does: (b, bo) => b.tools.update_project({ save_spec: { name: SPEC, text: "Bo's own words." } }, bo), said: { spec: [`Bo changed ${SPEC} on the project (version #)`] } },
   "an answer": { needs: (b) => b.versions.length, does: (b, bo) => b.person.say(bo.name, "By size.", "price", "One price, or by size?"), said: { said: ['Bo answered "One price, or by size?" (price)'] } },

@@ -303,7 +303,8 @@ several epics and their logs in build order, each with a full brief.
   and go on from another Mac.
 - **Your team answers** the plan's open questions and comments on it in Logbook's app, where
   that part of the app has reached them, or writes in the project's conversation, where an agent
-  can write too. Whatever comes in, any change to the project's own goal, date or status, and
+  can write too (what is there for people only isn't shown to agents: read that in the app).
+  Whatever comes in, any change to the project's own goal, date or status, and
   any log someone put into the project or took out of it, is read to you at the session's next
   step; you decide what comes of it. Nothing goes forward for a project that was closed until it
   is open again.

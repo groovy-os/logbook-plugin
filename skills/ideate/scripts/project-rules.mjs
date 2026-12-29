@@ -470,7 +470,8 @@ function putBack(plan, kept) {
 // ---------------------------------------------------------------------------
 // The checks
 
-const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x.title ? ` (${x.key})` : ""}`;
+/** An epic or a log as the leader is told of it: its title, and its key. */
+export const nameOf = (x) => `"${cleanLine(x?.title) || x?.key}"${x?.key && x.key !== x.title ? ` (${x.key})` : ""}`;
 
 /**
  * What stands between this plan and Logbook, as { errors, unwritten, warnings }

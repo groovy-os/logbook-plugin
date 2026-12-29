@@ -129,8 +129,8 @@ project, in one command; so `draft.mjs` isn't used, and neither are the plan too
 Read all it prints. `say=` is a sentence to give the person as it is. What comes first
 (`new=` and its list) is what others did on Logbook since the last command: to the plan, the
 session, the project itself or the logs in it, or wrote in its conversation. It is printed
-**once**, so tell the person at once, whichever command it came with, and do what the `note=`
-under it says.
+**once** (only `open` prints again what nothing was saved after), so tell the person at once,
+whichever command it came with, and do what the `note=` under it says.
 `closed=` (`closed` or `done`): the project was ended there. Give `say=`, and plan nothing more
 until they choose: open it again (`set` with `{ "status": "open" }`), or end here.
 
@@ -213,8 +213,8 @@ Give the person `say=`, let them choose, never choose for them:
 | `closed` | As `closed=`, above |
 | `other-server` | Whichever they choose: connect to the first one and run it again; or `open PRJ-4` for the one here, again with `--draft` and the path if it prints `own_draft=` |
 | `accepted` | It is filed and locked. Show the refs and end |
-| `no-answer`, `unavailable` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
-| any other | `say=` holds Logbook's own reason |
+| `no-answer`, `logs-moving` | After a `save`, go on: the next one sends it all. Any other: run it again; it looks before it sends |
+| `error`, any other | `say=` holds Logbook's own words. Run it again only if they say to |
 
 ## Coming back
 
