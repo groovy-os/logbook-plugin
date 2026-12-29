@@ -35,7 +35,7 @@ describe("no code, no merge, no wider scope, no rule changed", () => {
   test("the scripts have no way to do any of it", () => {
     // the whole list of what a driver writes: another kind has to be added here, and thought about
     const acts = [...driver.slice(driver.indexOf("  acts = {"), driver.indexOf("\n  };", driver.indexOf("  acts = {"))).matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]);
-    assert.deepEqual(acts, ["queue", "file", "blockers", "brief", "stuck", "withdraw", "post"]);
+    assert.deepEqual(acts, ["queue", "file", "blockers", "brief", "stuck", "answer", "withdraw", "post"]);
     for (const text of [script, driver, read("skills/project/scripts/project-rules.mjs")]) {
       assert.doesNotMatch(text, /child_process|execFile|spawn\(|writeFile|_harness_|git (push|merge|commit)|gh pr/);
     }
@@ -68,10 +68,10 @@ describe("the pages say what the scripts do", () => {
     assert.deepEqual(said.flatMap(([names, yes]) => names.map((n) => [n, yes])), Object.entries(TOUCHES).map(([n, [yes]]) => [n, yes]));
   });
   test("each number", () => {
-    assert.deepEqual([minutes(TIMES.answer), minutes(TIMES.still), minutes(TIMES.limit), minutes(TIMES.awake), minutes(TIMES.atWork), minutes(TIMES.look), minutes(TIMES.call), LIMITS.rounds, LIMITS.parts, LIMITS.tries, LIMITS.told], [15, 30, 720, 6, 60, 3, 9.5, 3, 5, 3, 3]);
+    assert.deepEqual([minutes(TIMES.answer), minutes(TIMES.still), minutes(TIMES.limit), minutes(TIMES.awake), minutes(TIMES.atWork), minutes(TIMES.look), minutes(TIMES.call), LIMITS.rounds, LIMITS.backs, LIMITS.parts, LIMITS.tries, LIMITS.told], [15, 30, 720, 6, 60, 3, 9.5, 3, 3, 5, 3, 3]);
     for (const [text, words] of [
-      [record, "after 15 minutes you judge it"], [record, "After half an hour in which nothing moves"], [record, "after 12 hours in which nothing changed"], [record, "given six minutes before"], [record, "an hour after it was last heard"], [record, "about every three minutes"], [record, "after the third time, the choice that changes nothing"], [record, "twenty versions back"],
-      [page, "waits up to nine and a half minutes"], [page, "sets a log aside after three failed reviews"], [judging, "After three it sets the log aside"], [record, "three times at most"], [judging, "One to five parts"], [judging, "a quarter of an hour later nobody has answered"],
+      [record, "| after 15 minutes. While its builder is there, people are told that it decides"], [record, "After half an hour in which nothing moves"], [record, "after 12 hours in which nothing changed"], [record, "given six minutes before"], [record, "an hour after it was last heard"], [record, "about every three minutes"], [record, "after the third time, the choice that changes nothing"], [record, "twenty versions back"],
+      [page, "waits up to nine and a half minutes"], [page, "sets a log aside after three failed reviews"], [judging, "After three it sets the log aside"], [record, "three times at most"], [judging, "One to five parts"], [judging, "a quarter of an hour later nobody has answered"], [judging, "After three send backs by agents Logbook takes no more"], [readme, "after agents sent it back three times"],
       [readme, "within a quarter of an hour"], [readme, "for half an hour, it says once what is needed"], [readme, "After 12 hours without any change"], [readme, "After three reviews that asked for changes it is set aside"],
     ]) assert.ok(flat(text).includes(words), words);
     assert.match(driver, /OLDER_VERSIONS = 20;/);
@@ -86,7 +86,13 @@ describe("the pages say what the scripts do", () => {
     const wrote = flat(section(judging, "What a person wrote"));
     assert.ok(wrote.includes("`release` also has a log **built again**") && wrote.includes("Say in a `brief` beside it what should be different"));
     assert.ok(flat(section(judging, "A question")).includes("**what the builder recommends is never yours to say.**"));
+    // whoever builds it decides; the driver only where nobody does
+    assert.ok(flat(section(judging, "A question")).includes("While somebody is, whoever builds it decides, by this same rule, and you aren't asked."));
+    assert.ok(flat(readme).includes("is decided by whoever builds the log") && flat(readme).includes("Only when that builder is gone does the driver decide"));
     assert.ok(flat(section(judging, "A stuck log")).includes("never one that said READY"));
+    // a driver that has ended hears nobody: write first, then start it
+    assert.ok(flat(readme).includes("If the driver has ended, start it again after that.") && flat(readme).includes("What you write there after that is read once you start it again, as long as the build isn't finished."));
+    assert.ok(flat(record).includes("What people write after that is read when a driver is started again,** before all else; in a finished build it never is."));
     for (const text of [judging, readme, record]) assert.doesNotMatch(flat(text), /send(ing)? it back in Logbook/i);
     assert.ok(flat(readme).includes("whoever pressed Go gets no notice of these posts yet"));
     assert.ok(flat(section(record, "What ends each wait")).includes("Nothing is done because of a reply."));

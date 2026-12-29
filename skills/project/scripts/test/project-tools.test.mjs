@@ -4,11 +4,14 @@
 //   - Every other tool there is is in NOT_READ, with why.
 //   - The same build played on the project in memory (fake-project.mjs) gives the same
 //     answers, so what the other tests show holds for a real one.
+//   - So does every change of state a driver goes through, one call at a time
+//     (changes.mjs, recorded-changes.json).
 // After a change on Logbook's side, record it again and the tables say what is new.
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { STORIES, record } from "./changes.mjs";
 import { fakeProject } from "./fake-project.mjs";
 import { READS as MAY_READ, WRITES as MAY_WRITE } from "./play.mjs";
 
@@ -23,7 +26,7 @@ const READS = {
   whoami: ["name email project.slug", [["orgRole project.name", "what this person may do is Logbook's to refuse"]]],
   get_project: [
     `ref title status done_statement finds.number finds.description finds.source finds.needed finds.found_by specs.name specs.version plan.accepted.at
-     build.id build.state build.owner build.stands.code build.stands.since build.logs build.wont_build build.actions.action build.actions.ref`,
+     build.id build.state build.owner build.stands.code build.stands.since build.logs build.wont_build build.actions.action build.actions.ref build.actions.at`,
     [
       ["goal launch_on people repos created_by created_at updated_at finds.at", "whether something belongs is shown from the done statement alone, and nothing else here changes what comes next"],
       ["specs.size specs.summary specs.for_agents specs.saved_by specs.saved_at", "only its own record is read, and that answer says who saved it"],
@@ -31,34 +34,34 @@ const READS = {
       ["added_after_start", "a log that was added is in the build's own list"],
       ["build.stands.logs", "each log's own place in the queue says the same"],
       ["build.at_once build.repos build.plan_version build.usage_limit build.paused build.ended_at", "how many run at a time, on what and until when, a person and Flight Deck decide"],
-      ["build.actions.after build.actions.reason build.actions.by build.actions.at", "only how often a log was sent back is counted there"],
+      ["build.actions.after build.actions.reason build.actions.by", "only how often and when a log was sent back counts there"],
     ],
   ],
   "get_project with spec": ["spec.text spec.saved_by", [["ref spec.name spec.version spec.latest_version spec.size spec.summary spec.for_agents spec.saved_at", "it asked for that one version by its name"]]],
   read_project_channel: ["cursor more older posts.id posts.by posts.from posts.from_session posts.at posts.log posts.milestone posts.text", [["ref note", "the hint for an agent that reads it by hand"], ["posts.kind posts.audience", "a person's post is direction whatever its kind, and an agent's is information"]]],
   pull_item: [
-    "title description blocked_by others_on_run.participants.ended_at others_on_run.participants.last_active_at others_on_run.participants.reported.role others_on_run.participants.reported.last_steps.at others_on_run.participants.reported.last_steps.kind others_on_run.participants.reported.last_steps.text",
+    "ref title description blocked_by others_on_run.participants.your_other_agent others_on_run.participants.joined_at others_on_run.participants.ended_at others_on_run.participants.last_active_at others_on_run.participants.reported.role others_on_run.participants.reported.last_steps.at others_on_run.participants.reported.last_steps.kind others_on_run.participants.reported.last_steps.text",
     [
-      ["ref status priority work_project assignees created_by updated blocks links tasks recent_activity readiness", "the build's list has what counts of it"],
+      ["status priority work_project assignees created_by updated blocks links tasks recent_activity readiness", "the build's list has what counts of it"],
       ["plan", "a report says the same, and which stages are done"],
       ["notes", "notes are for whoever builds the log, who reads them there"],
-      ["others_on_run.about others_on_run.participants.agent others_on_run.participants.person others_on_run.participants.your_other_agent others_on_run.participants.joined_at others_on_run.participants.reported.branch", "whether anybody is at work counts, not who"],
+      ["others_on_run.about others_on_run.participants.agent others_on_run.participants.person others_on_run.participants.reported.branch", "whether anybody is at work counts, not who"],
     ],
   ],
   report_run: [
-    "state round summary run.id run.round.source run.round.asks.at run.round.asks.text run.round.asks.reviews.summary run.round.asks.reviews.required_changes questions.open plan.version plan.approval plan.stage_states",
+    "state round summary reported_at run.id run.round.source run.round.asks.at run.round.asks.text run.round.asks.reviews.summary run.round.asks.reviews.required_changes questions.open plan.version plan.approval plan.written_at plan.stage_states",
     [
       ["steps.by_kind.review", "how many reviews there were says nothing of how they ended; each is read by itself, from Logbook's line and its step"],
-      ["ref logs pr criteria risks touches reported_at run.status run.main_log run.round.number run.round.note steps.total steps.stored steps.not_stored steps.cap steps.by_kind.note waiting_on_person", "the build's list has what counts of it"],
+      ["ref logs pr criteria risks touches run.status run.main_log run.round.number run.round.note steps.total steps.stored steps.not_stored steps.cap steps.by_kind.note waiting_on_person", "the build's list has what counts of it"],
       ["run.round.asks.from run.round.asks.by run.round.asks.send_back run.round.asks.reviews.from run.round.asks.reviews.agent run.round.asks.reviews.verdict run.round.asks.reviews.advice run.round.asks.reviews.reported_at run.round.asks.reviews.changed_at", "what is asked for counts, not by whom"],
       ["questions.note questions.answered questions.withdrawn questions.closed", "only an open question keeps a log waiting"],
-      ["plan.log plan.stages plan.written_at plan.waits_for plan.note plan.decision", "a plan that waits for a person holds its log up, and which stages are done or failed says how a builder ended; the rest is its builder's"],
+      ["plan.log plan.stages plan.waits_for plan.note plan.decision", "a plan that waits for a person holds its log up, and which stages are done or failed says how a builder ended; the rest is its builder's"],
       ["run_messages", "handed over once, to whoever drove then; read_run_channel has them every time"],
       ["others_on_run", "pull_item has them"],
       ["reported", "what the report itself wrote"],
     ],
   ],
-  read_run_channel: ["run_id events.kind events.body.question.id events.at events.from.type events.from.client events.from.agent events.from.name events.body.text events.body.note events.body.question.text", [["ref status sessions since events.seq events.direction events.to_session events.from.role events.from.session_id events.body.option events.body.send_back", "what people wrote counts, not how it was handed over"]]],
+  read_run_channel: ["run_id since events.kind events.body.question.id events.at events.from.type events.from.client events.from.agent events.from.name events.body.text events.body.note events.body.question.text", [["ref status sessions events.seq events.direction events.to_session events.from.role events.from.session_id events.body.option events.body.send_back", "what people wrote counts, not how it was handed over"]]],
   list_backlog: ["total returned items.ref items.title items.size items.status", [["offset items.assignees items.assignee_emails items.created_by items.priority items.summary items.updated items.work_project", "a line for each log, to judge by"]]],
   update_project: ["spec.version", [["changed action log find title goal done_statement launch_on status people repos created_by created_at updated_at ref spec.name spec.new_version spec.size spec.summary spec.for_agents spec.saved_by spec.saved_at current_version", "the next look has it as it is by then"]]],
   create_item: ["ref", [["existing item work_project", "the same log comes back when it is asked for again"]]],
@@ -142,7 +145,9 @@ test("one build, played on a real Logbook and in memory: the same answers", () =
   for (const [i, { do: what, answer, ...a }] of steps.entries()) {
     p.later(what === "later" ? a.minutes * 60_000 : 1000);
     if (what !== "call") {
-      if (what !== "later") p[what](a);
+      const r = what === "later" ? null : p[what](a);
+      // a start goes up to the builder's first report there
+      if (what === "start") p.tool("report_run", { ref: r.log, session: r.session, state: "working" });
       continue;
     }
     const args = structuredClone(a.args);
@@ -151,4 +156,28 @@ test("one build, played on a real Logbook and in memory: the same answers", () =
     if (mine.cursor) cursor = mine.cursor;
     assert.deepEqual(heard(a.tool, mine), heard(a.tool, answer), `step ${i}: ${a.tool} ${JSON.stringify(a.args)}`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Every change of state, one call at a time
+
+describe("each change of state leaves the same to be read on a real Logbook and in memory", () => {
+  const real = JSON.parse(readFileSync(new URL("./recorded-changes.json", import.meta.url), "utf8"));
+  test("both know the same stories", () => assert.deepEqual(Object.keys(real), STORIES.map((s) => s.name)));
+  for (const story of STORIES) test(story.name, async () => {
+    const p = fakeProject({ logs: Array.from({ length: story.logs }, (_, i) => ({ title: `Part ${i + 1}` })) });
+    const on = {
+      tool: async (name, args, who) => p.tool(name, args, who),
+      act: async (name, a) => (name === "later" ? p.later(a.minutes * 60_000) : name === "answer" ? p.answer({ ...a, choice: "Euro" }) : p[name](a)),
+    };
+    const steps = story.steps.map(([name, does]) => [name, (o) => (p.later(1000), does(o))]);
+    const mine = await record({ ...story, steps }, on, () => p.clock.now + 1000);
+    let all = {};
+    for (const [i, [name, answer, news]] of real[story.name].entries()) {
+      // the recording has only what became different
+      all = Object.fromEntries([...new Set([...Object.keys(all), ...Object.keys(news)])].map((k) => [k, k in news && (Array.isArray(news[k]) || !news[k]) ? news[k] : k in news ? { ...all[k], ...news[k] } : all[k]]));
+      assert.deepEqual([i, ...JSON.parse(JSON.stringify(mine[i]))], [i, name, answer, all]);
+    }
+    assert.equal(mine.length, real[story.name].length);
+  });
 });

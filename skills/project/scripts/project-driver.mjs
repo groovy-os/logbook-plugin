@@ -14,7 +14,7 @@
 
 import { NoAnswer, Refused, call, readLogs, readPosts, readProject } from "../../_shared/scripts/logbook-call.mjs";
 import { cleanBody, cleanLine, digest } from "../../_shared/scripts/text.mjs";
-import { LIMITS, SAFE, SIGNED, STATE_SPEC, TIMES, broughtUp, closingPost, endId, judged, learn, messagesIn, newBuild, newState, nextAction, peopleIn, readAsBuilt, readReviews, readState, standing, startedOver, stateText, takeIn, takeQuestions, withParts } from "./project-rules.mjs";
+import { LIMITS, SAFE, SIGNED, STATE_SPEC, TIMES, answered, broughtUp, builtAgain, closingPost, endId, heardOf, judged, lastBack, learn, messagesIn, knownUntil, newBuild, newState, nextAction, peopleIn, readAsBuilt, readReviews, readState, roundFrom, roundInBuild, standing, stateText, stillSo, takeIn, takeQuestions, takenUp, unanswered, undecided, unheard, withParts } from "./project-rules.mjs";
 
 /** Logbook moved while this was at work, or nobody knows what became of a save: read it again and go on. */
 class Again extends Error {}
@@ -37,17 +37,24 @@ const REFUSED_KEY = /used that `key` for a post that says something else/;
 /** How many of its own acts one command may do before it says that it goes round in circles. */
 const ROUNDS_OF_ITS_OWN = 60;
 const OLDER_VERSIONS = 20;
+/** What was read this short a time ago is what is so now. */
+const MOMENT = 30_000;
 
 const list = (v) => (Array.isArray(v) ? v : []);
+/** A run that is over, or that nobody opened, has no answer: nothing more than that is wrong. */
+const gone = (e) => {
+  if (e instanceof Refused && !NO_MORE[e.code] && !lost(e)) return null;
+  throw e;
+};
 /** The questions of a run that is over, as { id, question, asked_at }: there only its conversation still has them. */
-const unanswered = (events) => list(events).filter((e) => e.kind === "question" && !events.some((x) => x.kind === "answer" && x.body?.question?.id === e.body?.question?.id)).map((e) => ({ id: e.body.question.id, question: cleanLine(e.body.text), asked_at: e.at }));
+const leftOpen = (events) => list(events).filter((e) => e.kind === "question" && !events.some((x) => x.kind === "answer" && x.body?.question?.id === e.body?.question?.id)).map((e) => ({ id: e.body.question.id, question: cleanLine(e.body.text), asked_at: e.at }));
 const ms = (iso) => Date.parse(iso ?? "") || 0;
 const number = (ref) => Number(ref.replace("LOG-", ""));
 
 export class Driver {
   /** `conn`: from logbook-call.mjs. `session`: this agent's own id, of which only a fingerprint is kept. */
   constructor({ conn, ref, session, now = Date.now, sleep = (time) => new Promise((done) => setTimeout(done, time)), tell = () => {}, takeOver = false }) {
-    Object.assign(this, { conn, ref, session, now, sleep, tell, takeOver, id: digest(`driver:${session}`).slice(0, 12), version: undefined, st: null, w: null, runs: {}, replies: [], dirty: false, unsaved: 0, known: new Set() });
+    Object.assign(this, { conn, ref, session, now, sleep, tell, takeOver, id: digest(`driver:${session}`).slice(0, 12), version: undefined, st: null, w: null, runs: {}, replies: [], dirty: false, unsaved: 0, known: new Set(), first: {}, since: {} });
     const { me } = conn;
     const names = [me.name, me.email, me.email?.split("@")[0]].filter(Boolean);
     this.isMine = (name) => names.includes(name);
@@ -75,11 +82,27 @@ export class Driver {
     // before what is new is heard: it can have failed again since it was taken up
     if (broughtUp(this.w, this.st, this.iso())) this.dirty = true;
     await this.listen();
-    this.answered();
+    await this.answers();
+    this.replied();
+  }
+
+  /** What became of each question that was asked and is unanswered: an answer can come at any time, also when it was settled without one. */
+  async answers() {
+    const all = unanswered(this.w, this.st);
+    for (const ref of new Set(all.map((d) => d.log))) {
+      const said = await this.ask("read_run_channel", { ref_or_run_id: ref, ...(this.since[ref] && { since: this.since[ref] }) }).catch(gone);
+      if (!said) continue;
+      this.since[ref] = said.since;
+      const over = this.w.build.logs.some((l) => l.ref === ref && l.status === "done");
+      for (const d of all.filter((x) => x.log === ref)) {
+        if (heardOf(d, said.events, this.st.build)) this.dirty = true;
+        if (over && d.verdict) this.dirty = d.over = true; // merged: nobody can answer there any more
+      }
+    }
   }
 
   /** What Logbook has handed over beside its answers: a reply to one of this driver's posts goes to the person it drives for, and nowhere else. */
-  answered() {
+  replied() {
     for (const m of this.conn.messages.flatMap(messagesIn)) if (m.id && m.to === "you" && m.project === this.ref && !this.replies.some((r) => r.id === m.id)) this.replies.push(m);
   }
 
@@ -116,32 +139,33 @@ export class Driver {
     this.st = st;
   }
 
-  /** After what is new was heard, for it can still be about the build before. */
-  begin() {
+  /** After what is new was heard, for it can still be about the build before. `knew`: up to when that one was known. */
+  begin(knew) {
     if (this.st.build === this.w.build.id) return;
-    newBuild(this.w, this.st, this.iso());
+    newBuild(this.w, this.st, this.now(), knew);
     this.dirty = true;
   }
 
   /** What is new in the project's conversation; at the first start, from when the plan was accepted. */
   async listen() {
     const { st, w } = this;
+    const knew = knownUntil(st);
     const got = await readPosts(this.conn, this.ref, st.read.cursor ?? undefined);
-    if (!got) return this.begin();
+    if (!got) return this.begin(knew);
     let { posts, older } = got;
-    if (!st.read.cursor) {
-      while (older && ms(posts[0]?.at) > ms(w.accepted)) {
-        const page = await this.ask("read_project_channel", { project: this.ref, before: older });
-        if (!page.posts.length) break;
-        posts = [...[...page.posts].reverse(), ...posts];
-        older = page.older;
-      }
-      posts = posts.filter((p) => ms(p.at) >= ms(w.accepted));
+    // `older` is there only where it was read from the newest page: with no place to go on from, or one that Logbook doesn't know any more
+    const from = ms(st.read.cursor ? st.read.at : w.accepted);
+    while (older && ms(posts[0]?.at) > from) {
+      const page = await this.ask("read_project_channel", { project: this.ref, before: older });
+      if (!page.posts.length) break;
+      posts = [...[...page.posts].reverse(), ...posts];
+      older = page.older;
     }
+    if (!st.read.cursor) posts = posts.filter((p) => ms(p.at) >= from);
     if (got.cursor) st.read.cursor = got.cursor;
     const { heard, changed } = takeIn(st, posts, { own: this.own });
-    this.begin();
-    for (const p of heard) if (!this.known.has(p.id)) this.known.add(p.id) && this.tell("heard", p);
+    this.begin(knew);
+    for (const p of heard) if (ms(p.at) >= from && !this.known.has(p.id)) this.known.add(p.id) && this.tell("heard", p);
     // how far it has read is no reason to save by itself: the next one reads those few posts again, and finds nothing new in them
     this.unsaved += posts.length;
     if (changed) await this.save();
@@ -151,47 +175,69 @@ export class Driver {
   /**
    * One log's run, read as its lead. Nothing is claimed and no clock moves. `light`: what
    * its builder says of it, in one short answer. `close`: also whether anybody is at
-   * work on it, how its reviews ended, and what people wrote there.
+   * work on it, how its reviews ended, and what people wrote there. A stage that is done
+   * stays done, and a builder can go on with the plan of the one before it: a plan and
+   * the steps count only when they were written since the newest builder came, and since
+   * the log's round began. And nothing in it counts that was said before the log was last
+   * started (`unheard`).
    */
   async readRun(ref, how) {
     const l = this.w.build.logs.find((x) => x.ref === ref);
-    const run = { read: this.now(), close: how === "close", title: "", id: "none", state: null, round: 1, open: [], plan: null, planned: null, packaged: false, failed: false, words: "", people: [], working: false, last: [] };
-    const gone = (e) => {
-      if (e instanceof Refused && !NO_MORE[e.code] && !lost(e)) return null;
-      throw e;
-    };
+    const run = { read: this.now(), close: how === "close", title: "", id: "none", state: null, round: 1, open: [], plan: null, planned: null, packaged: false, failed: false, summary: "", words: "", people: [], working: false, last: [] };
     // where its run has ended, a report would be refused, or open a new one
     const ended = !l || l.status === "done" || l.queue === "failed" || list(this.w.build.wont_build).some((x) => x.ref === ref && ["reopened", "failed"].includes(x.code));
     const v = ended ? null : await this.ask("report_run", { ref, session: this.session, role: "lead" }).catch(gone);
+    let steps = [];
+    const { source, asks } = v?.run.round ?? {};
+    // a round that somebody opened; the run names only its newest, and a review can have opened another since
+    const opened = [["person", "driver"].includes(source) ? ms(asks?.at) : 0];
+    let silent = false;
     if (v) {
       if (!this.st.driver.joined.includes(ref)) this.st.driver.joined.push(ref);
-      const { round } = v.run;
-      const stages = list(v.plan?.stage_states);
       Object.assign(run, { id: v.run.id, state: v.state, round: v.round ?? 1, open: list(v.questions?.open), plan: v.plan?.approval === "waiting" ? v.plan.version : null, planned: v.plan?.approval === "approved" ? v.plan.version : null });
-      run.packaged = stages.some((x) => x.key === "package" && x.state === "done");
-      run.failed = stages.some((x) => x.state === "failed");
-      run.words = run.packaged ? cleanLine(v.summary) : "";
-      run.asked = [round?.asks?.text, ...list(round?.asks?.reviews).flatMap((r) => [r.summary, ...list(r.required_changes)])].filter(Boolean).map(cleanLine);
-      if (["person", "driver"].includes(round?.source) && round.asks?.at && startedOver(this.st, ref, round.asks.at)) this.dirty = true;
+      run.asked = [asks?.text, ...list(asks?.reviews).flatMap((r) => [r.summary, ...list(r.required_changes)])].filter(Boolean).map(cleanLine);
     }
     if (run.close) {
       if (l?.status !== "done") {
         const item = await this.ask("pull_item", { query: ref, session: this.session });
         const all = list(item.others_on_run?.participants);
-        const steps = all.flatMap((p) => list(p.reported?.last_steps)).sort((a, b) => ms(a.at) - ms(b.at));
+        steps = all.flatMap((p) => list(p.reported?.last_steps)).sort((a, b) => ms(a.at) - ms(b.at));
         const builders = all.filter((p) => !["lead", "reviewer", "observer"].includes(p.reported?.role));
         run.title = item.title;
         run.working = builders.some((p) => !p.ended_at && this.now() - ms(p.last_active_at) < TIMES.atWork);
         run.heard = Math.max(0, ...builders.map((p) => ms(p.last_active_at)));
-        run.last = steps.slice(-3).map((x) => x.text);
-        run.words ||= cleanLine(steps.findLast((x) => x.kind === "note")?.text);
+        run.came = Math.max(0, ...builders.map((p) => ms(p.joined_at)));
         if (list(this.st.reviews[ref]).some((r) => r.said === null)) [this.dirty] = [true, readReviews(this.st, ref, steps)];
+        if (l && roundInBuild(this.st, l, run.came)) this.dirty = true;
+        if (l && builtAgain(this.w, this.st, l, Math.max(0, ...builders.filter((p) => p.your_other_agent).map((p) => ms(p.joined_at))), this.iso())) this.dirty = true;
+        const newest = builders.find((p) => ms(p.joined_at) === run.came);
+        const fresh = v?.state === "waiting_on_person" && builders.length > 1 && !newest.ended_at && this.now() - ms(newest.last_active_at) < TIMES.answer;
+        silent = ref in this.st.unsure || unheard({ spoke: ms(v?.reported_at), came: run.came, sent: lastBack(this.w, ref), opened: opened[0], fresh });
       }
       // what people wrote there: a report hands it over once, to whoever drove then
       const said = await this.ask("read_run_channel", { ref_or_run_id: ref }).catch(gone);
       run.people = peopleIn(said?.events);
-      if (ended && said?.run_id) Object.assign(run, { id: said.run_id, open: unanswered(said.events) });
+      for (const d of this.st.decisions.filter((x) => x.kind === "question" && x.log === ref && !x.answer)) if (heardOf(d, said?.events, this.st.build)) this.dirty = true;
+      opened.push(...list(said?.events).filter((e) => e.kind === "send_back").map((e) => ms(e.at)));
+      if (ended && said?.run_id) Object.assign(run, { id: said.run_id, open: leftOpen(said.events) });
     }
+    if (roundFrom(this.st, ref, Math.max(...opened))) this.dirty = true;
+    if (silent) run.state = null;
+    else if (v) {
+      const began = Math.max(ms(this.st.began[ref]), run.came ?? 0);
+      const mine = steps.filter((x) => ms(x.at) > began);
+      const written = ms(v.plan?.written_at);
+      const stages = written > ms(this.st.began[ref]) && written >= (run.came ?? 0) ? list(v.plan.stage_states) : [];
+      run.packaged = stages.some((x) => x.key === "package" && x.state === "done");
+      run.failed = stages.some((x) => x.state === "failed");
+      run.summary = run.packaged ? cleanLine(v.summary) : ""; // else it can be of whoever built it before
+      run.words = run.packaged ? run.summary : cleanLine(mine.findLast((x) => x.kind === "note")?.text);
+      run.last = mine.slice(-3).map((x) => x.text);
+    }
+    // since when it has stood like this, as far as this command has seen
+    const stand = [run.state, run.came, ms(v?.reported_at)].join();
+    if (run.close && this.first[ref]?.stand !== stand) this.first[ref] = { stand, at: run.read };
+    run.since = this.first[ref]?.at ?? run.read;
     if (takeQuestions(this.st, ref, run)) this.dirty = true;
     this.runs[ref] = run;
     if (l && readAsBuilt(this.st, l)) this.dirty = true;
@@ -221,10 +267,15 @@ export class Driver {
     queue: async (a, key, d) => {
       const own = this.w.build.logs.find((l) => l.ref === a.log)?.reason?.code === "driver"; // letting go of its own hold is no send back
       await this.ask("update_project", { project: this.ref, queue: { action: a.action, log: a.log, ...(a.action === "move" && { after: a.after }), reason: a.reason, key } });
-      if (a.action === "send_back" && !own) d.sent = [...new Set([...list(d.sent), a.log])];
+      if (a.action !== "send_back" || own) return;
+      d.sent = [...new Set([...list(d.sent), a.log])];
+      await this.readRun(a.log, "light"); // when the round began that this opened, while the run still names it
+      // it isn't built any more, and that is nobody else's doing
+      delete this.st.built[a.log];
+      this.st.checked = this.st.checked.filter((ref) => ref !== a.log);
     },
     file: async (a, _key, d) => {
-      const { ref } = await this.ask("create_item", { title: a.title, description: a.description, size: a.size, project: this.ref, reason: a.reason, external_id: `${this.ref}:${d.id}:${digest(a.title).slice(0, 8)}`, ...(a.blocked_by.length && { blocked_by: a.blocked_by.map(number) }) });
+      const { ref } = await this.ask("create_item", { title: a.title, description: a.description, size: a.size, project: this.ref, reason: a.reason, external_id: this.keyOf(d, a), ...(a.blocked_by.length && { blocked_by: a.blocked_by.map(number) }) });
       d.made = [...new Set([...list(d.made), ref])];
       return ref;
     },
@@ -242,6 +293,11 @@ export class Driver {
       if (this.w.build.logs.find((l) => l.ref === a.log)?.status !== "stuck") await this.ask("update_item", { number: number(a.log), status: "stuck" });
       d.marked = true;
     },
+    /** A person's answer that came in words: kept with the question, so nobody says that there was none. */
+    answer: (a) => {
+      const d = this.st.decisions.find((x) => x.id === a.question);
+      if (d && !d.answer) answered(d, { by: a.by, at: a.at, how: a.how }, this.st.build);
+    },
     withdraw: (a) => this.ask("report_run", { ref: a.log, session: this.session, role: "lead", withdraw: a.questions }),
     post: async (a, _key, d) => {
       const send = (kind) => this.ask("send_message", { project: this.ref, key: d.id, kind, body: a.text, ...(kind !== "status" && { audience: "everyone" }), ...(a.log && { item: number(a.log) }), session: this.session, from: SIGNED });
@@ -254,16 +310,17 @@ export class Driver {
   /**
    * All of a decision, from its first act: "done", "later" (Logbook won't send that log
    * back yet; the rest of it is done, and told, by now), or "refused", when Logbook won't
-   * have what it hangs on and it has to be decided again.
+   * have what it hangs on and it has to be decided again. Nothing of it is done, and
+   * nothing posted, that isn't so any more (`stillSo`).
    */
   async carry(d) {
     const { st, w } = this;
     const files = []; // the logs that this answer files, in its order; `made` also has those of an answer before it
     const filled = (v) => (typeof v === "string" ? withParts(v, files) : v);
-    // The log may have been taken up by somebody since this was decided.
-    if (["aside", "left"].includes(d.kind) && !w.build.logs.some((l) => l.ref === d.log && ["aside", "left", "stuck"].includes(standing(w, st, l).is))) {
-      delete st.refused[d.log];
-      return this.close(d, "somebody took it up again");
+    if (!(await this.stands(d))) {
+      if (d.kind === "question") return this.undecide(d);
+      await this.madeBy(d);
+      return this.close(d, "it was so no longer");
     }
     let wait = 0;
     for (const act of d.acts) {
@@ -276,10 +333,39 @@ export class Driver {
         if (!(e instanceof Refused) || lost(e)) throw e;
         const what = await this.refused(d, a, e);
         if (what === "again") return this.reopen(d, e);
+        if (d.kind === "stuck" && st.refused[a.log]) return this.close(d, "Logbook doesn't take it back"); // so there is no next builder to tell people of
         if (what > wait) wait = what;
       }
     }
     return wait ? this.later(d, wait) : this.close(d);
+  }
+
+  keyOf = (d, a) => `${this.ref}:${d.id}:${digest(a.title).slice(0, 8)}`;
+  /** The logs a decision wanted that are there, also where Logbook's answer was lost: known from here on, though nothing more of it is done. */
+  async madeBy(d) {
+    for (const a of d.acts.filter((x) => x.do === "file")) {
+      const { ref } = (await this.ask("pull_item", { external_id: this.keyOf(d, a), session: this.session }).catch(gone)) ?? {};
+      if (ref) d.made = [...new Set([...list(d.made), ref])];
+    }
+  }
+
+  /** Whether what a decision says is still so, by a fresh read when the last one is older than that. */
+  async stands(d) {
+    if (d.log && this.w.build.logs.some((l) => l.ref === d.log) && ["aside", "left", "stuck", "need", "asked", "question"].includes(d.kind) && !(this.now() - this.runs[d.log]?.read < MOMENT && this.runs[d.log].close)) {
+      if (this.now() - this.watch.at >= MOMENT) await this.look();
+      await this.readRun(d.log, "close");
+    }
+    return stillSo(this.w, this.st, d);
+  }
+
+  /** Somebody answered, or is at work on the log again: whatever was decided without them is not. */
+  async undecide(d) {
+    const { answer, wrote } = d;
+    const now = Object.assign(undecided(d), wrote && { wrote });
+    if (answer) answered(now, { by: answer.by, at: answer.at, how: answer.how }, this.st.build);
+    this.st.decisions[this.st.decisions.indexOf(d)] = now;
+    await this.save();
+    return "done";
   }
 
   /** What a refusal of one act means for its decision: "done", "again", or when to try it once more. */
@@ -325,7 +411,7 @@ export class Driver {
     for (const k of Object.keys(d)) if (!(k in kept)) delete d[k];
     d.done = true;
     if (why) d.dropped = why;
-    if (["aside", "left"].includes(d.kind) && why) d.lifted = this.iso();
+    if (["aside", "left"].includes(d.kind) && why) takenUp(this.w, this.st, d, this.iso());
     delete this.st.tried[d.id];
     if (d.log) delete this.runs[d.log]; // what was read of its run may be over
     await this.save();
@@ -385,8 +471,7 @@ export class Driver {
     const { st, w } = this;
     const at = st.decisions.indexOf(d);
     if (d.kind === "post" && d.acts.some((a) => a.do === "queue")) {
-      // a log of it may be there, and only the answer was lost: asked for again it is the same one, and known from here on
-      for (const a of d.acts.filter((x) => x.do === "file")) await this.acts.file(a, null, d).catch((e) => (!(e instanceof Refused) || lost(e) || NO_MORE[e.code] ? Promise.reject(e) : null));
+      await this.madeBy(d);
       st.decisions[at] = this.itemOf(d);
       st.tried[d.id] = { tries: st.tried[d.id]?.tries ?? 0, refused: "the build it was for ended before it was done", made: list(d.made) };
     } else if (["post", "reply", "find", "question", "settle", "stuck"].includes(d.kind) && d.acts.length) Object.assign(d, { build: w.build.id, acts: d.acts.filter((a) => a.do !== "queue") });
@@ -446,12 +531,14 @@ export class Driver {
   async round(until, asked = null) {
     for (let read = false; ; ) {
       // what was just read of the runs is newer than that look, so it needs no other one
-      if (!read) await this.look();
+      const looked = !read;
+      if (looked) await this.look();
       else if (broughtUp(this.w, this.st, this.iso())) this.dirty = true;
       read = false;
       this.w.asked = asked;
       const a = nextAction(this.w, this.st, this.now());
-      if (a.do === "end") return this.end(a);
+      if (a.do === "end" && (looked || !a.tell)) return this.end(a);
+      if (a.do === "end") continue; // what it says in the end is how things stand then
       if (a.do === "read") {
         for (const { ref, how } of a.logs) await this.readRun(ref, how);
         read = true;

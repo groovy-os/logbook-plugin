@@ -8,9 +8,12 @@
 //
 //   does    what happens, in order: { report, as } (report_run, by the builder, a
 //           reviewer, the loop, or Bo's builder), { status }, { plan }, { approve },
-//           { later: minutes }, { press } (a person, an app or the driver)
+//           { later: minutes }, { press } (a person, an app or the driver). Whoever is
+//           started reports that it works, unless the row says that it is `silent`
 //   stands  what the driver makes of it: at once, and once it has looked closely
 //   failed  how many reviews asked for changes since a person last had it built again
+//   untold  nothing tells a driver that comes later that a person did
+//   alone   what is pressed is for the whole build
 
 const STAGES = ["readiness", "research", "plan", "build", "verify", "review", "package"];
 const PR = "https://github.com/acme/plots/pull/34";
@@ -37,21 +40,23 @@ const STUCK = "Stuck at the fix-round cap after 3 rounds on PR #34: the empty pa
 const verdict = (round, said) => says({ review: { round, verdict: said, summary: "Read.", ...(said !== "pass" && { required_changes: ["Show the empty page."] }) } }, "reviewer");
 const ready = says({ state: "ready_for_review", session_ended: true });
 const HOUR = { later: 70 };
+const STARTS = { press: "start", silent: true };
+const GAVE_UP = [...upTo("build"), stopped("build", "Say which page the list belongs on: the brief names two."), { status: "stuck" }];
 const FAILED = { stages: [{ key: "review", state: "failed" }], session_ended: true };
 
 export const ENDINGS = [
   // -- logbook:autopilot ------------------------------------------------------
   { by: "autopilot", name: "at work", does: [...planned], stands: "running", failed: 0 },
   { by: "autopilot", name: "three reviews asked for changes, and the last fix is under way", does: [...planned, ...reviews(["changes", "changes", "changes"])], stands: "running", failed: 3 },
-  { by: "autopilot", name: "asks, and carries on", does: [...planned, asks, { later: 16 }, says({ state: "working" })], stands: "question", failed: 0 },
-  { by: "autopilot", name: "asks in a fix round, and is ready a moment later", does: [...planned, ...reviews(["changes"]), asks, says({ steps: [reviewed(2, "ready")] }), packed("ready_for_review", "People can see the free plots."), { later: 16 }], stands: "question", failed: 1 },
+  { by: "autopilot", name: "asks, and carries on", does: [...planned, asks, { later: 16 }, says({ state: "working" })], stands: "asked", failed: 0 },
+  { by: "autopilot", name: "asks in a fix round, and is ready a moment later", does: [...planned, ...reviews(["changes"]), asks, says({ steps: [reviewed(2, "ready")] }), packed("ready_for_review", "People can see the free plots."), { later: 16 }], stands: "settled", failed: 1 },
   { by: "autopilot", name: "its plan waits for approval", plansWait: true, does: [{ plan: STAGES }, says({ state: "waiting_on_person", steps: [step("note", "Version 1 of the plan waits for approval.", "plan")] })], stands: "need", failed: 0 },
   { by: "autopilot", name: "its plan waited twelve hours, and it stopped", plansWait: true, does: [{ plan: STAGES }, says({ state: "waiting_on_person" }), { later: 720 }, stopped(null, "Stopped waiting after 12 hours; version 1 still needs approval. Approve it, then start /logbook:autopilot again.")], stands: "need", failed: 0 },
   { by: "autopilot", name: "its plan was approved after it stopped", plansWait: true, does: [{ plan: STAGES }, says({ state: "waiting_on_person" }), stopped(null, "Stopped waiting after 12 hours; version 1 still needs approval."), { approve: true }], stands: "stuck", failed: 0 },
   { by: "autopilot", name: "reviewed, nothing left", does: [...planned, ...reviews(["changes", "ready"]), packed("ready_for_review", "People can see the free plots.")], stands: "review", failed: 1 },
   { by: "autopilot", name: "reviewed, a part left for a person", does: [...planned, ...reviews(["changes", "changes", "ready"]), packed("waiting_on_person", LEFT)], stands: "left", failed: 2 },
   { by: "autopilot", name: "changes asked for, and all of them left for a person", does: [...planned, ...reviews(["changes", "changes", "changes"]), packed("waiting_on_person", LEFT)], stands: "left", failed: 3 },
-  { by: "autopilot", name: "asked, left that part out, and was reviewed", does: [...planned, asks, ...reviews(["ready"]), packed("waiting_on_person", "Say which currency prices show. The rest can be merged."), { later: 16 }], stands: "question", failed: 0 },
+  { by: "autopilot", name: "asked, left that part out, and was reviewed", does: [...planned, asks, ...reviews(["ready"]), packed("waiting_on_person", "Say which currency prices show. The rest can be merged."), { later: 16 }], stands: "left", failed: 0 },
   { by: "autopilot", name: "asked, and stopped before the end", does: [...upTo("build"), asks, stopped("build", "Say which currency prices show: nothing can be built before that."), { later: 16 }], stands: "question", failed: 0 },
   { by: "autopilot", name: "gave up after four reviews", does: [...planned, ...reviews(["changes", "changes", "changes"]), capped(FAILED), { status: "stuck" }], stands: "aside", failed: 4 },
   { by: "autopilot", name: "gave up after four reviews, an hour ago", does: [...planned, ...reviews(["changes", "changes", "changes"]), capped(FAILED), HOUR], stands: "aside", failed: 4 },
@@ -83,9 +88,17 @@ export const ENDINGS = [
   { by: "an app", name: "could not start it", does: [{ press: "hold", code: "plugin_missing", message: "The Logbook plugin is not installed where it would run. Install it, then resume it." }], stands: "need", failed: 0 },
   { by: "an app", name: "needs a person's consent", does: [{ press: "hold", code: "no_consent", message: "Unattended builds are not allowed in this project yet. Allow them once to let Autopilot start it." }], stands: "need", failed: 0 },
   // -- an agent has sent it back as often as it may -------------------------------
-  { by: "the limit", name: "went quiet after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), says({ state: "working" }), HOUR], stands: "stuck", failed: 0 },
-  { by: "the limit", name: "gave up after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), stopped(null, "Say which page the list belongs on.")], stands: "stuck", failed: 0 },
-  { by: "the limit", name: "a verdict asked for changes after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), ready, verdict(1, "changes_requested")], stands: "stuck", failed: 1 },
+  { by: "the limit", name: "went quiet after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), says({ state: "working" }), HOUR], stands: "aside", failed: 0 },
+  { by: "the limit", name: "gave up after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), stopped(null, "Say which page the list belongs on.")], stands: "aside", failed: 0 },
+  { by: "the limit", name: "a verdict asked for changes after three send backs", does: [...[1, 2, 3].flatMap(() => [says({ state: "working" }), HOUR, { press: "agent" }, { press: "start" }]), ready, verdict(1, "changes_requested")], stands: "aside", failed: 1 },
+  // -- started again: its run says what the builder before said until the new one reports --
+  { by: "started again", name: "an app has taken it, and nobody is there yet", does: [...GAVE_UP, HOUR, { press: "agent" }, { press: "take" }], stands: "running", failed: 0 },
+  { by: "started again", name: "after the driver sent it back", does: [...GAVE_UP, HOUR, { press: "agent" }, STARTS], stands: "running", failed: 0 },
+  { by: "started again", name: "after a person resumed it, and its reviews had failed", does: [...planned, ...reviews(["changes", "changes", "changes"]), capped(FAILED), { status: "stuck" }, HOUR, { press: "resume" }, STARTS], stands: "running", failed: 0, untold: true },
+  { by: "started again", name: "after a part was left for a person", does: [...planned, ...reviews(["ready"]), packed("waiting_on_person", LEFT), HOUR, { press: "resume" }, STARTS], stands: "running", failed: 0 },
+  { by: "started again", name: "after it was reviewed, and a person queued it again", does: [...planned, ...reviews(["ready"]), packed("ready_for_review", "People can see the free plots."), { press: "queue again" }, STARTS], stands: "running", failed: 0 },
+  { by: "started again", name: "after a new Go", alone: true, does: [...GAVE_UP, { press: "stop" }, { press: "go" }, STARTS], stands: "running", failed: 0 },
+  { by: "started again", name: "and gone before it said a thing", does: [...GAVE_UP, HOUR, { press: "agent" }, STARTS, HOUR], stands: "stuck", failed: 0 },
 ];
 export const nameOf = (e) => `${e.by}: ${e.name}`;
 
@@ -105,9 +118,10 @@ export const PRESSES = ["agent", "the driver, within the hour", "resume", "resum
 export async function play(e, n, on, first) {
   const ref = `LOG-${n}`;
   let builder = first;
+  const works = says({ state: "working" });
   // each log has a pull request of its own
   const own = (v) => JSON.parse(JSON.stringify(v).replaceAll('"LOG:', `"${ref}:`).replaceAll("pull/34", `pull/${n}`).replaceAll("#34", `#${n}`).replaceAll("pr34", `pr${n}`));
-  for (const d of e.does) {
+  for (const d of [works, ...e.does.flatMap((x) => (x.press === "start" && !x.silent ? [x, works] : [x]))]) {
     if (d.report) {
       const [session, who, role] = { builder: [builder], reviewer: [`rev-${n}`, "ana", "reviewer"], lead: [`lead-${n}`, "ana", "lead"], bo: [`bo-${n}`, "bo"] }[d.as];
       if (d.as === "bo" && !on.claimed?.has(n)) (await on.tool("pull_item", { query: ref, claim: true, session }, who), (on.claimed ??= new Set()).add(n));
@@ -118,7 +132,7 @@ export async function play(e, n, on, first) {
     else if (d.later) await on.later(n, d.later);
     else if (d.approve) await on.press("approve", n);
     else {
-      const { press, ...more } = d;
+      const { press, silent: _, ...more } = d;
       const r = await on.press(press, n, more);
       if (press === "start") builder = r.session;
     }

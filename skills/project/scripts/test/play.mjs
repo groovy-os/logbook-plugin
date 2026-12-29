@@ -19,7 +19,7 @@ function allowed(name, a) {
   if (name === "update_project") return only("board", "project", "save_spec", "queue") && !(a.save_spec && a.queue) && (!a.queue || ["hold", "move", "send_back"].includes(a.queue.action));
   if (name === "update_item") return only("board", "number", "status", "description", "blocked_by") && (a.status === undefined || a.status === "stuck");
   if (name === "report_run") return only("board", "ref", "session", "role", "withdraw", "session_ended") && a.role === "lead";
-  if (name === "pull_item") return only("board", "query", "session");
+  if (name === "pull_item") return only("board", "query", "external_id", "session");
   if (name === "create_item") return Boolean(a.project && a.reason && a.external_id && a.size);
   if (name === "send_message") return Boolean(a.project && a.key && !("board" in a) && a.body.length <= 2000);
   return READS.includes(name);
@@ -59,7 +59,7 @@ export function connTo(p, { who = "ana", calls = [], fault = () => null } = {}) 
 }
 
 /** One command, as the command line runs it: `next`, or `decide` with an answer and then on. */
-export async function command(p, { session = "s1", who, given, about, minutes = TIMES.call / 60_000, fault, calls, told = [], onSleep = () => {}, takeOver }) {
+export async function command(p, { session = "s1", who, given, about, minutes = TIMES.call / 60_000, fault, calls, told = [], onSleep = () => {}, takeOver } = {}) {
   const conn = connTo(p, { who, calls, fault });
   const driver = new Driver({ conn, ref: "PRJ-4", session, takeOver, now: () => p.clock.now, sleep: async (time) => (p.later(time), onSleep(time)), tell: (what, x) => told.push([what, structuredClone(x)]) });
   const until = p.clock.now + minutes * 60_000;
@@ -136,7 +136,7 @@ export function everything(fakeProject) {
       } else if (l.title === "Prices" && b.times === 1) (say({ state: "waiting_on_person", questions: [{ id: "cur", question: "Which currency?" }] }), (b.over = true));
       else if (l.queue.state === "running") (say({ state: "ready_for_review" }), (b.passed = true));
     }
-    if (p.log("LOG-6").queue.code === "no_consent" && said(p).some((t) => t.startsWith("LOG-6 waits for a person"))) p.resume({ log: "LOG-6" });
+    if (p.log("LOG-6").queue.code === "no_consent" && said(p).some((t) => t.startsWith("LOG-6 needed a person"))) p.resume({ log: "LOG-6" });
   };
   const cancel = { title: "Cancel a plot", size: "S", description: "People can cancel." };
   const answer = (item) => ({

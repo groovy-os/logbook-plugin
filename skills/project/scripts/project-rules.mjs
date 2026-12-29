@@ -7,7 +7,7 @@
 // project-driver.mjs reads Logbook, asks here, and carries it out. The driver's own
 // record is one spec on the project (stateText, readState): what Logbook holds
 // itself is read from Logbook each time and never kept a second time. How each review
-// ended it holds nowhere for good, so that is noted there (readReviews).
+// ended it holds nowhere for good, so that is noted there ("Reviews", below).
 
 import { passage } from "../../add/scripts/find-rules.mjs";
 import { cleanBody, cleanLine, digest } from "../../_shared/scripts/text.mjs";
@@ -28,12 +28,15 @@ export const TIMES = Object.freeze({
   awake: 6 * MINUTE, // how long it has to have looked without a break before it believes that nothing moves: on a Mac that slept, the others wake too
   limit: 12 * 60 * MINUTE, // how long nothing changes before the driver hands over
 });
-export const LIMITS = Object.freeze({ rounds: 3, stuck: 4, backs: 3, told: 3, reviews: 20, behind: 20, parts: 5, filed: 20, tries: 3, delays: 8, reason: 300, why: 500, post: 2000, title: 200, brief: 20_000, line: 500, rows: 60, before: 30 });
+export const LIMITS = Object.freeze({ rounds: 3, backs: 3, told: 3, reviews: 20, behind: 20, parts: 5, filed: 20, tries: 3, delays: 8, reason: 300, why: 500, post: 2000, title: 200, brief: 20_000, line: 500, rows: 60, before: 30 });
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ms = (iso) => Date.parse(iso ?? "") || 0;
+const iso = (time) => new Date(time).toISOString();
 const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+/** Text that is part of a longer sentence. */
+const bare = (text) => text.replace(/\.$/, "");
 /** Text that goes on with another sentence. */
 const full = (text) => (/[.!?…:]["')\]]*$/.test(text) ? text : `${text}.`);
 const refOf = (v) => /^LOG-[1-9]\d*$/.exec(String(v ?? "").trim().toUpperCase())?.[0] ?? null;
@@ -64,15 +67,33 @@ export const PLACES = Object.freeze({
 /** Why a finished place in the queue won't be merged (`wont_build`), in the same words. */
 export const WONT = Object.freeze({ not_ready: "stuck", reopened: "stuck", pull_request_closed: "stuck", failed: "stuck", taken_out: "out" });
 
+/**
+ * What a log's run says is its last builder's until the next one reports: starting
+ * one changes nothing there. So whatever was said before the log was last started
+ * says nothing about whoever has it now. When that was, Logbook tells no agent in so
+ * many words; what it does tell is when a builder came (`came`), when an agent sent
+ * the log back (`sent`), and when somebody opened a round (`opened`). One that came
+ * and hasn't said yet how it stands may only just have begun, too (`fresh`): that
+ * holds until it has been silent for a while, or has ended its session.
+ */
+export const unheard = ({ spoke, came, sent, opened, fresh }) => spoke < Math.max(came, sent, opened) || fresh;
 /** Its builder has stopped for a person, and nobody is at work on it: Logbook calls it running for another hour, but nobody runs it. */
-const stopped = (l, run) => Boolean(run?.close) && run.state === "waiting_on_person" && !run.plan && (!run.working || l.status === "stuck") && (run.packaged || !run.open.length);
-/** Built and reviewed, and what is left is a person's: its builder packed it up and still waits for one, or its last review said READY and no stage failed. */
-const isLeft = (st, l, run) => stopped(l, run) && (run.packaged || (reviewsOf(st, l.ref).at(-1)?.said === "ready" && !run.failed));
+const stopped = (l, run) => Boolean(run?.close) && l.queue !== "claimed" && run.state === "waiting_on_person" && !run.plan && (!run.working || l.status === "stuck") && (run.packaged || !run.open.length);
+/**
+ * Built and reviewed, and what is left is a person's: its builder packed it up in this
+ * round and still waits for one, or the round's last review said READY and no stage
+ * failed. A review from before its newest builder came says nothing of what that one built.
+ */
+const isLeft = (st, l, run) => {
+  const last = reviewsOf(st, l.ref).at(-1);
+  return stopped(l, run) && (run.packaged || (last?.said === "ready" && !(run.came > ms(last.at)) && !run.failed));
+};
 /** The third verdict that asked for changes opens no round: the log keeps its place as built, and its run says ready. */
 const refusedLast = (st, l, run) => {
-  const last = st.reviews[l.ref]?.at(-1);
-  return Boolean(last?.verdict) && last.said === "changes" && last.round >= LIMITS.rounds && (!run || run.round === last.round);
+  const last = reviewsOf(st, l.ref).at(-1);
+  return Boolean(last?.recorded) && last.said === "changes" && last.round >= LIMITS.rounds && (!run || run.round === last.round);
 };
+const placeOf = (l) => PLACES[l.queue === "held" ? `held ${l.reason?.code ?? null}` : (l.queue ?? "none")] ?? "person";
 
 /**
  * { is, code, message } for one log of the build; `is` is a word of PLACES, "done",
@@ -83,11 +104,11 @@ export function standing(w, st, l) {
   if (l.status === "done") return { is: "done" };
   const run = w.runs[l.ref];
   const at = { code: l.reason?.code ?? null, message: cleanLine(l.reason?.message) };
-  let is = PLACES[l.queue === "held" ? `held ${at.code}` : (l.queue ?? "none")] ?? "person";
+  let is = placeOf(l);
   const wont = list(w.build.wont_build).find((x) => x.ref === l.ref);
   if (wont && is !== "running" && is !== "queued") [is, at.code, at.message] = [WONT[wont.code] ?? "person", wont.code, cleanLine(wont.message)];
-  // held for a teammate who isn't at work on it (any more): Logbook never lets go of that by itself
-  if (at.code === "teammate" && run?.close && !run.working) is = "person";
+  // held for a teammate who isn't at work on it (any more): Logbook never lets go of that by itself, and still says that they are
+  if (at.code === "teammate" && run?.close && !run.working) [is, at.message] = ["person", WAYS.anyway[1]];
   if (is === "review" && refusedLast(st, l, run)) [is, at.code, at.message] = ["stuck", "review_failed", "its last review asked for changes again"];
   if (["running", "stuck"].includes(is) && stopped(l, run)) [is, at.code, at.message] = ["stuck", "gave_up", run.words || "its builder stopped, and waits for a person"];
   const held = heldBy(st, w, l);
@@ -102,47 +123,109 @@ const heldBy = (st, w, l) => st.decisions.findLast((d) => d.build === w.build.id
 /** What set it aside, in whichever build, and still stands. */
 const setAside = (st, ref) => st.decisions.filter((d) => d.kind === "aside" && d.log === ref && d.done && !d.lifted);
 const isBuilt = (l) => l.status === "done" || l.queue === "done";
-/** Built when it was last read (`checked`), and not any more. */
-const movedOn = (st, l) => st.checked.includes(l.ref) && !isBuilt(l);
 /** Keeps which logs were read since they were built: true when that changed. */
 export function readAsBuilt(st, l) {
   if (st.checked.includes(l.ref) === isBuilt(l)) return false;
   st.checked = isBuilt(l) ? [...st.checked, l.ref] : st.checked.filter((x) => x !== l.ref);
   return true;
 }
-/** What has changed since in what the record says: true when anything had to be put right. */
+/** What has changed since in what the record says: true when anything had to be put right. Asked before anything new is heard. */
 export function broughtUp(w, st, at) {
+  const knew = knownUntil(st);
   let changed = false;
   for (const l of w.build.logs) {
     const { is, code } = standing(w, st, l);
-    // somebody has taken it up again
-    for (const d of st.decisions.filter((x) => ["aside", "left"].includes(x.kind) && x.done && !x.lifted && x.build === w.build.id && x.log === l.ref && is !== x.kind)) {
-      [d.lifted, changed] = [at, true];
-      delete st.refused[l.ref];
-      if (is !== "done") startedOver(st, l.ref, at);
-    }
+    // somebody has taken it up again: it stands otherwise, or a builder has come since and is gone already
+    for (const d of st.decisions.filter((x) => ["aside", "left"].includes(x.kind) && x.done && !x.lifted && x.build === w.build.id && x.log === l.ref && (is !== x.kind || w.runs[l.ref]?.came > ms(x.at)))) changed = takenUp(w, st, d, at);
     // what a person had to do is done; a log that is with a teammate may be a person's again once it was read
     for (const d of ofBuild(st, w, "need", l.ref).filter((x) => !x.over && !x.what.startsWith("plan-") && is !== "itself" && !(is === "person" && x.what === (code ?? l.queue ?? "none")))) [d.over, changed] = [true, true];
-    // it was built, and somebody has it built again: what was read of its run before is over
-    if (movedOn(st, l)) {
-      delete w.runs[l.ref];
-      // set aside in the build before, and taken up before this one could say so again
-      for (const d of setAside(st, l.ref).filter((x) => x.build !== w.build.id)) [d.lifted, changed] = [at, startedOver(st, l.ref, at)];
+    const since = st.built[l.ref];
+    if (isBuilt(l) === Boolean(since)) continue;
+    changed = true;
+    if (!since) {
+      st.built[l.ref] = at;
+      continue;
     }
+    // it was built at an earlier look, and somebody has it built again: what was read of its run before is over
+    delete st.built[l.ref];
+    if (l.ref in st.unsure) continue;
+    // an agent's send back opens a round of its own, or goes on with the one a review opened
+    if (lastBack(w, l.ref) > ms(since)) delete w.runs[l.ref];
+    else handedOn(w, st, l, ms(at), knew);
   }
   return changed;
 }
 
-/** Go was pressed again: what failed before is tried again, but for a log that this build takes as built although its last review asked for changes. */
-export function newBuild(w, st, at) {
-  // the first build it hears of is no second one: what was told of it by then is its own
-  if (st.build) for (const { ref } of w.build.logs.filter((l) => l.queue !== "done" || !refusedLast(st, l))) {
-    delete st.refused[ref];
-    startedOver(st, ref, at);
-    for (const d of setAside(st, ref)) d.lifted = at;
+/** When an agent last sent this log back, by what Logbook lists. */
+export const lastBack = (w, ref) => Math.max(0, ...list(w.build.actions).filter((a) => a.action === "send_back" && a.ref === ref).map((a) => ms(a.at)));
+
+/**
+ * Somebody goes on with a log that was set aside, or left to a person: from when its
+ * new builder came, or an agent sent it back, or from now while nobody can have it yet.
+ * Where none of that is known, from when it was decided.
+ */
+export function takenUp(w, st, d, at) {
+  const { came } = w.runs[d.log] ?? {};
+  const l = w.build.logs.find((x) => x.ref === d.log);
+  d.lifted = at;
+  delete st.refused[d.log];
+  const since = ms(d.at);
+  roundFrom(st, d.log, came > since ? came - 1 : lastBack(w, d.log) > since ? lastBack(w, d.log) : ["waiting", "claimed"].includes(l?.queue) ? ms(at) : since);
+  return true;
+}
+
+/** Up to when the record knows what became of the build it is about. Asked before anything new is heard. */
+export const knownUntil = (st) => Math.max(0, ms(st.read.at), ms(st.driver.over?.at), ...st.decisions.map((d) => ms(d.at)));
+
+/**
+ * Go was pressed, for the first time or again: what failed before is tried anew, but
+ * for a log that this build takes as built although its last review asked for changes.
+ *
+ * Logbook doesn't tell when a build began, and a driver can come long after that. But
+ * a stop takes every log from its builder, and a build gives each to a new one. So a
+ * log that nobody can have had yet begins now; for any other it is looked up when its
+ * newest builder came (roundInBuild), and until then, and where nobody came since
+ * `knew`, nothing that was told so far counts.
+ */
+export function newBuild(w, st, now, knew) {
+  st.unsure = {};
+  for (const l of w.build.logs.filter((x) => x.status !== "done")) {
+    const refused = l.queue === "done" && refusedLast(st, l) ? ms(reviewsOf(st, l.ref).at(-1).at) : null;
+    if (refused === null) handedOn(w, st, l, now, knew);
+    else {
+      // that review counts either way; the ones before it only where all of them were heard while the build before was going on
+      if (refused > knew) triedAnew(st, l.ref, refused - 1);
+      delete w.runs[l.ref];
+      st.unsure[l.ref] = knew;
+    }
   }
-  st.checked = [];
+  [st.built, st.checked] = [{}, []];
   st.build = w.build.id;
+}
+/** A log goes to a new builder, by somebody's hand or by a new build. Whether that builder is there already is looked up where it can be. */
+function handedOn(w, st, l, now, knew) {
+  delete w.runs[l.ref];
+  triedAnew(st, l.ref, Math.max(now, ms(st.read.at)));
+  if (["running", "review", "stuck"].includes(placeOf(l))) st.unsure[l.ref] = knew;
+}
+function triedAnew(st, ref, at) {
+  delete st.refused[ref];
+  for (const d of setAside(st, ref)) d.lifted = iso(at);
+  st.began[ref] = iso(at);
+}
+/** The round of a log that its new builder may have had before the driver heard of it: `came`, when the newest of its builders did. True when that is found out by now; a log that is being started waits for whoever comes: until then the newest is the one before. */
+export function roundInBuild(st, l, came) {
+  if (!(l.ref in st.unsure) || l.queue === "claimed" || (came <= st.unsure[l.ref] && placeOf(l) === "running")) return false;
+  if (came > st.unsure[l.ref]) triedAnew(st, l.ref, came - 1);
+  return delete st.unsure[l.ref];
+}
+
+/** The same for a log that was seen as built (`built`: since when) and is built once more by now, without anybody having looked in between: one of its owner's builders came after that. An agent who sent it back did not begin a new count. */
+export function builtAgain(w, st, l, came, at) {
+  if (!(l.ref in st.built) || came <= ms(st.built[l.ref])) return false;
+  if (lastBack(w, l.ref) <= ms(st.built[l.ref])) triedAnew(st, l.ref, came - 1);
+  st.built[l.ref] = at;
+  return true;
 }
 
 /**
@@ -158,14 +241,16 @@ function toRead(w, st, now) {
     const { is, code } = standing(w, st, l);
     const run = w.runs[l.ref];
     if (is === "done") return st.checked.includes(l.ref) ? null : "close";
+    if (l.ref in st.unsure) return "close";
     if (["stuck", "aside", "left"].includes(is) || l.waiting_on_person || code === "teammate") return "close";
-    if (movedOn(st, l)) return "light";
+    if (st.checked.includes(l.ref) && !isBuilt(l)) return "light";
     if (!["running", "review"].includes(is)) return null;
-    if (st.reviews[l.ref]?.some((r) => r.said === null) || run?.state === "waiting_on_person") return "close";
+    if (reviewsOf(st, l.ref).some((r) => r.said === null) || run?.state === "waiting_on_person") return "close";
     return is === "running" ? "light" : st.checked.includes(l.ref) ? null : "light";
   };
-  const fresh = (ref, close) => now - w.runs[ref]?.read < TIMES.reread && (w.runs[ref].close || !close);
-  return w.build.logs.map((l) => ({ ref: l.ref, how: how(l) })).filter(({ ref, how: h }) => h && !fresh(ref, h === "close"));
+  // at once when it was built since: whether somebody has it built again is told only by its not being built any more
+  const fresh = (l, close) => (st.checked.includes(l.ref) || !isBuilt(l)) && now - w.runs[l.ref]?.read < TIMES.reread && (w.runs[l.ref].close || !close);
+  return w.build.logs.map((l) => ({ l, how: how(l) })).filter((x) => x.how && !fresh(x.l, x.how === "close")).map((x) => ({ ref: x.l.ref, how: x.how }));
 }
 
 /** Every log that waits, over however many others, for one of `refs`. */
@@ -189,67 +274,88 @@ export function sorted(w, st) {
 }
 
 // ---------------------------------------------------------------------------
-// How often a log has failed
+// Reviews: the one place that reads them
+//
+// Logbook tells of each review in a line of its own, in the project's conversation.
+// `reviewIn` makes one fact of such a post, `takeIn` keeps it once, and `readReviews`
+// adds how it ended where only a step on the log's run says so. Every rule asks
+// `reviewsOf`, and nothing else reads a line, a step or the record's list.
 
-/** A review as Logbook tells it in a line of its own: a verdict that was recorded as one, or a step that says a review took place, and not how it ended. */
-const VERDICT = /^(LOG-\d+) was reviewed by .+, round (\d+): (changes requested|passed)\.$/;
-const REVIEW = /^(LOG-\d+) was reviewed(?:, round (\d+))?\. Reported by .+\.$/;
-/** How it ended, in the words logbook:review ends on and logbook:build, logbook:loop and logbook:autopilot report it with. */
-const SAYS = [[/\bREADY FOR HUMAN REVIEW\b/, "ready"], [/\bCHANGES REQUESTED\b/, "changes"]];
-export const saidIn = (text) => SAYS.find(([words]) => words.test(text))?.[1] ?? null;
-/** How far a step and Logbook's line about it can lie apart. */
+/** A verdict that was recorded as one: it ends the line, after a name that anybody can choose. */
+const RECORDED = /^LOG-\d+ was reviewed by .+, round (\d+): (changes requested|passed)\.$/;
+/** A step said that a review took place. How it ended isn't in the line. */
+const REPORTED = /^LOG-\d+ was reviewed, round (\d+)\. /;
+/** That step, as logbook:review and logbook:loop word it. Its verdict stands in front: what comes after "First:" is a finding, which can quote anything. */
+const STEP = /^Review round (\d+) of PR #\d+: (CHANGES REQUESTED|READY FOR HUMAN REVIEW), \d+ blocking findings?\b/;
+/** And the step after a review that asked for changes, as logbook:loop words it: it can still be there when the review's own isn't. */
+const FIXED = /^Fix round (\d+) pushed to PR #\d+\b/;
+/** How far a step and Logbook's line about it can lie apart: the line is written as soon as the step is stored, but an agent can say itself when its step was. */
 const SAME = 10 * MINUTE;
 
 /**
- * Per log, what is known of its reviews, oldest first, in the record: { at, round,
- * said, verdict }. `said`: "ready", "changes", null while its words haven't been read,
- * "unknown" where they aren't there any more, and "over" for the moment somebody had
- * the log built again.
+ * The review that a post tells of, or null: { id, at, round, said, recorded }, `id` the
+ * post's. `said`: "ready", "changes", null while its words haven't been read, and
+ * "unknown" where they aren't there any more, or are in no form that is known here. It
+ * is never taken for READY then.
  */
-const reviewsOf = (st, ref) => list(st.reviews[ref]).filter((r) => r.said !== "over");
-/** From here on its reviews are counted anew: a person or the driver had it built again. */
-export function startedOver(st, ref, at) {
-  const all = (st.reviews[ref] ??= []);
-  if (!all.length) return delete st.reviews[ref];
-  if (!all.some((r) => r.said === "over" && r.at === at)) all.push({ at, said: "over" });
-  all.sort((a, b) => ms(a.at) - ms(b.at));
+export function reviewIn(p) {
+  if (p.by !== "logbook" || p.milestone !== "reviewed" || !refOf(p.log)) return null;
+  const text = cleanLine(p.text);
+  const [, round, verdict] = RECORDED.exec(text) ?? REPORTED.exec(text) ?? [];
+  return { id: p.id, at: p.at, round: Number(round) || null, said: verdict ? (verdict === "passed" ? "ready" : "changes") : null, ...(verdict && { recorded: true }) };
+}
+/** What a step of kind "review" says: { round, said }, or null when it isn't in the skills' words. */
+export function stepSays(text) {
+  const [, round, verdict] = STEP.exec(cleanLine(text)) ?? [];
+  return round ? { round: Number(round), said: verdict === "CHANGES REQUESTED" ? "changes" : "ready" } : null;
+}
+/**
+ * The words of the reviews whose words weren't known yet, from the steps of the log's
+ * run, as { kind, at, text }. Each step is of one review, the nearest of its round: the
+ * same number comes again when a log is built again. A fix is of the last one before it.
+ */
+export function readReviews(st, ref, steps) {
+  const all = list(st.reviews[ref]);
+  const far = (s, r) => Math.abs(ms(s.at) - ms(r.at));
+  for (const s of steps.filter((x) => x.kind === "review")) {
+    const { round, said } = stepSays(s.text) ?? {};
+    const [of] = all.filter((r) => said && !r.recorded && far(s, r) <= SAME && round === (r.round ?? round)).sort((a, b) => far(s, a) - far(s, b));
+    if (of?.said === null) of.said = said;
+  }
+  for (const s of steps.filter((x) => x.kind === "note")) {
+    const round = Number(FIXED.exec(cleanLine(s.text))?.[1]);
+    const of = all.findLast((r) => r.round === round && ms(r.at) <= ms(s.at));
+    if (of && !["ready", "changes"].includes(of.said)) of.said = "changes";
+  }
+  for (const r of all) r.said ??= "unknown";
+}
+
+/** A log's round begins at `at`: what was told of it up to then counts no more. It never goes back. True when that is news. */
+export function roundFrom(st, ref, at) {
+  if (at <= ms(st.began[ref])) return false;
+  st.began[ref] = iso(at);
   return true;
 }
-/** What the steps of its run say about reviews whose words weren't known yet: `steps` as { at, text }. */
-export function readReviews(st, ref, steps) {
-  for (const r of list(st.reviews[ref]).filter((x) => x.said === null)) {
-    const near = steps.filter((s) => saidIn(s.text) && Math.abs(ms(s.at) - ms(r.at)) <= SAME && (r.round === null || Number(/\bround (\d+)\b/i.exec(s.text)?.[1] ?? r.round) === r.round));
-    r.said = near.sort((a, b) => Math.abs(ms(a.at) - ms(r.at)) - Math.abs(ms(b.at) - ms(r.at))).map((s) => saidIn(s.text))[0] ?? "unknown";
-  }
-}
-
 /**
- * The one count of failed rounds there is: the reviews that asked for changes since
- * the log's round began, whether they were recorded as verdicts or reported as steps,
- * and never one that said READY. A round that a review opened itself goes on from the
- * one before; one that a person or the driver opened starts anew, and so does a log
- * that somebody took up after it was set aside or left to a person. Only what was
- * read counts: a review whose words are gone, before a driver was there to read them,
- * isn't guessed at.
+ * What every rule asks: the reviews of this log since its round began, the oldest
+ * first. A round that a review opened itself goes on from the one before. One begins
+ * when a person or the driver opens one, when somebody takes the log up after it was
+ * set aside, left to a person or built, and when a new build gives it to a builder.
  */
-export function failedReviews(st, ref) {
-  const all = list(st.reviews[ref]);
-  return all.slice(all.findLastIndex((r) => r.said === "over") + 1).filter((r) => r.said === "changes").length;
+export function reviewsOf(st, ref) {
+  const all = list(st.reviews[ref]).filter((r) => ms(r.at) > ms(st.began[ref]));
+  // a verdict that was changed is told again, for the same round: the later one is the review's
+  return all.filter((r, i) => !(r.recorded && all.slice(i + 1).some((x) => x.recorded && x.round === r.round)));
 }
+/** The one count of failed rounds there is: how many of these asked for changes, however they were reported. What wasn't read isn't guessed at. */
+export const failedReviews = (st, ref) => reviewsOf(st, ref).filter((r) => r.said === "changes").length;
 
-/** Why no agent may try a log once more, in words for people, or null: Logbook won't take it back, its reviews, or going round in circles. */
+/** Why no agent may try a log once more, in words for people, or null: its reviews, or Logbook won't take it back. */
 export function failedOut(w, st, ref) {
-  if (st.refused[ref]) return st.refused[ref];
   const n = failedReviews(st, ref);
   if (n >= LIMITS.rounds) return `its reviews asked for changes ${n} times`;
-  const tried = triesOf(st, w, ref).length;
-  return tried >= LIMITS.stuck ? `it was tried again ${tried} times without getting further` : null;
+  return st.refused[ref] ?? (sentBack(st, w, ref) >= LIMITS.backs ? `agents sent it back ${LIMITS.backs} times in this build, as often as Logbook lets them` : null);
 }
-/** What was tried with a stuck log in this build since somebody last took it up. */
-const triesOf = (st, w, ref) => {
-  const since = Math.max(0, ...st.decisions.filter((d) => ["aside", "left"].includes(d.kind) && d.log === ref && d.lifted).map((d) => ms(d.lifted)));
-  return ofBuild(st, w, "stuck", ref).filter((d) => ["again", "split", "order"].includes(d.verdict) && ms(d.at) >= since);
-};
 /** How often agents have sent it back in this build; Logbook takes three. It shows only the last ten things done to the whole queue, so the driver's own are counted from its record too. */
 const sentBack = (st, w, ref) => Math.max(st.decisions.filter((d) => d.build === w.build.id && list(d.sent).includes(ref)).length, list(w.build.actions).filter((a) => a.action === "send_back" && a.ref === ref).length);
 
@@ -258,26 +364,21 @@ const sentBack = (st, w, ref) => Math.max(st.decisions.filter((d) => d.build ===
 
 /**
  * What a post asks of people, each with the button or the call it means: the only
- * sentences that name one. project-endings.test.mjs holds each to what a real Logbook
- * answered in every state in which it is said (recorded-ways.json).
- *   agent  the driver's own send back, once a person has asked for it
+ * sentences that name one. A post is read for as long as the conversation is, so each
+ * holds then, too: when the driver has ended, the log is being built again, its
+ * question is answered, or it is merged. project-endings.test.mjs holds each to what a
+ * real Logbook answered in every state in which it is said or can be read.
  */
 export const WAYS = Object.freeze({
-  write: ["the driver, within the hour", "To have it built again, write in this conversation what should be done differently."],
-  resume: ["resume", "No agent may send it back any more. To have it built again, resume it in the Autopilot queue."],
-  queue: ["queue again", "No agent may send it back any more. To have it built again, add it to the Autopilot queue once more."],
-  resumeLater: ["resume an hour later", "No agent may send it back any more. To have it built again, resume it in the Autopilot queue an hour after its builder stopped: until then Logbook has it as running."],
-  resumeToo: ["resume", "If it doesn't go on by itself then, resume it in the Autopilot queue."],
-  merge: ["merge", "Once that is done it can be merged. I never merge."],
-  approve: ["approve", "needs to be approved before it builds anything"],
-  answer: ["answer", "for an answer, in the log's own run"],
+  write: ["the driver, within the hour", "To have it built again, write in this conversation what should be done differently, and start me again after that if I have ended."],
+  person: ["resume or queue again, within the hour", "No agent may send it back any more. A person can have it built again in the Autopilot queue: there it can be resumed or added once more, at the latest an hour after its builder stopped."],
+  resumeToo: ["resume", "If it doesn't go on by itself after that, resume it in the Autopilot queue."],
+  anyway: ["start anyway", "Logbook held it for a teammate, and nobody was at work on it any more. As long as it is held, \"Start it anyway\" in the Autopilot queue has it built."],
+  approve: ["approve", "nothing is built before that is approved"],
+  answer: ["answer", "As long as it is open, it can be answered in the log's own run."],
 });
-/** How a log that no agent goes on with is taken up again, in the state it is in. */
-export function wayOn(w, st, l) {
-  if (!st.refused[l.ref] && sentBack(st, w, l.ref) < LIMITS.backs) return WAYS.write[1];
-  if (["running", "claimed"].includes(l.queue)) return WAYS.resumeLater[1];
-  return l.queue === "held" ? WAYS.resume[1] : WAYS.queue[1];
-}
+/** How a log that no agent goes on with is taken up again. */
+export const wayOn = (w, st, ref) => WAYS[st.refused[ref] || sentBack(st, w, ref) >= LIMITS.backs ? "person" : "write"][1];
 
 // ---------------------------------------------------------------------------
 // What next
@@ -309,13 +410,66 @@ const findId = (w, st, f) => {
 };
 
 /** When something last changed that the driver didn't do itself, as Logbook tells it; a start by a person and the decisions count too, one driver taking over from another doesn't. */
-const lastChange = (w, st) => Math.max(ms(w.build.stands?.since), ms(st.read.at), ms(st.driver.from), ...st.decisions.filter((d) => d.build === w.build.id && !["need", "still", "end", "left"].includes(d.kind)).map((d) => ms(d.at)));
+const lastChange = (w, st) => Math.max(ms(w.build.stands?.since), ms(st.read.at), ms(st.driver.from), ...st.decisions.filter((d) => d.build === w.build.id && !["need", "still", "end", "left", "asked"].includes(d.kind)).map((d) => ms(d.at)));
 
-/** Questions seen open on a log's run, kept until they are decided: true when one is new. */
+// Questions
+//
+// Whoever builds the log decides: a builder asks, goes on by its own rule, and says in
+// its pull request what it built. The driver decides one only where no builder is there
+// any more, for the next one. A person's answer goes before either, whenever it comes.
+
+/** Questions seen open on a log's run, kept with what became of them: true when one is new. */
 export function takeQuestions(st, ref, run) {
   const fresh = run.open.filter((q) => !has(st, questionId(ref, run.id, q.id)));
-  for (const q of fresh) st.decisions.push({ id: questionId(ref, run.id, q.id), kind: "question", log: ref, run: run.id, title: run.title, at: q.asked_at, question: q });
+  for (const { id, question, asked_at, ...q } of fresh) st.decisions.push(undecided({ id: questionId(ref, run.id, id), log: ref, run: run.id, title: run.title, question: { id, question, asked_at, ...(q.recommended && { recommended: q.recommended }) } }));
   return fresh.length > 0;
+}
+/** A question that is anybody's yet. */
+export const undecided = ({ id, log, run, title, question }) => ({ id, kind: "question", log, run, title, at: question.asked_at, question });
+const asks = (d) => `${d.log} asked: "${cut(cleanLine(d.question.question), LIMITS.line)}"`;
+
+/** The questions of this build that a person can have answered since they were last looked at: every look asks, until the log is merged. */
+export const unanswered = (w, st) => st.decisions.filter((d) => d.kind === "question" && !d.answer && !d.over && w.build.logs.some((l) => l.ref === d.log));
+/**
+ * What the log's own run says of a question by now: true when that is news. A button
+ * pressed is its answer. What else people wrote there since may be one, and is kept as
+ * their words. `build`: the one that runs by now, whose end tells of the answer.
+ */
+export function heardOf(d, events, build) {
+  const e = list(events).findLast((x) => x.kind === "answer" && x.body?.question?.id === d.question.id);
+  if (e && !d.answer) return answered(d, { by: cleanLine(e.from?.name) || "Somebody", at: e.at, how: cut([e.body.text, e.body.note].map(cleanLine).filter(Boolean).join(". "), LIMITS.line) }, build);
+  const wrote = peopleIn(list(events).filter((x) => x.kind !== "answer")).findLast((x) => ms(x.at) > ms(d.at)); // a button is of its own question
+  if (d.answer || !wrote || wrote.at === d.wrote?.at) return false;
+  d.wrote = { by: wrote.from, at: wrote.at, how: cut(cleanLine(wrote.text), LIMITS.line) };
+  return true;
+}
+/** A person's answer goes before whatever was settled without one. `late`: it was settled by then, and whether it is built like that nobody has checked. */
+export function answered(d, answer, build) {
+  Object.assign(d, { build, answer: { ...answer, ...(d.verdict && { late: true }) } });
+  if (!d.verdict) Object.assign(d, { verdict: "answered", done: true });
+  return true;
+}
+
+/**
+ * Whether what a decision says is so, asked once more just before anything of it is
+ * done or posted: somebody may have been faster, and whoever carries it out may not be
+ * who decided it. What a decision did itself doesn't speak against it.
+ */
+export function stillSo(w, st, d) {
+  const l = w.build.logs.find((x) => x.ref === d.log);
+  const run = w.runs[d.log];
+  const at = l && standing(w, st, l);
+  const sent = () => list(w.build.actions).some((a) => a.action === "send_back" && a.ref === d.log && list(d.acts).some((x) => x.do === "queue" && x.reason === a.reason));
+  const so = {
+    aside: () => ["stuck", "aside"].includes(at?.is),
+    left: () => at?.is === "left",
+    stuck: () => ["stuck", "aside", "left"].includes(at?.is) || sent(),
+    need: () => (d.what.startsWith("plan-") ? Boolean(l?.waiting_on_person) && `plan-${run?.plan}` === d.what : at?.is === "person" && (at.code ?? l.queue ?? "none") === d.what),
+    asked: () => Boolean(run?.open.some((q) => questionId(d.log, run.id, q.id) === d.about)),
+    question: () => (d.verdict === "answered" || !d.answer) && (d.verdict === "builder" || (at?.is !== "done" && !run?.working)),
+    still: () => d.why === waitsFor(w, st, sorted(w, st)).join("; "),
+  }[d.kind];
+  return !so || so();
 }
 
 /**
@@ -349,7 +503,7 @@ export function nextAction(w, st, now) {
     const post = st.decisions.find((d) => d.kind === "post" && !d.verdict);
     if (post) return { do: "judge", item: post };
     const reply = list(w.replies).find((r) => !st.decisions.some((d) => d.kind === "reply" && d.build === w.build.id && d.from === r.from));
-    if (reply) return make(w, now, { id: `reply-${reply.id}`, kind: "reply", from: reply.from, text: reply.text, verdict: "told", why: "Logbook doesn't say whether a person wrote it", acts: [note(`To ${reply.from}: your reply to one of my posts came to me alone, and Logbook doesn't say with it whether a person wrote it. So I haven't acted on it.`)] });
+    if (reply) return make(w, now, { id: `reply-${reply.id}`, kind: "reply", from: reply.from, text: reply.text, verdict: "told", why: "Logbook doesn't say whether a person wrote it", acts: [note(`To ${reply.from}: your reply to one of my posts reached me without a word on whether a person wrote it, so I did nothing about it.`)] });
     const find = w.finds.find((f) => !has(st, findId(w, st, f)));
     if (find) return { do: "judge", item: { kind: "find", id: findId(w, st, find), number: find.number, find } };
   }
@@ -367,22 +521,27 @@ export function nextAction(w, st, now) {
     if (!closed && now - ms(d.at) < TIMES.answer) continue;
     const run = w.runs[d.log];
     if (!run?.close || (!closed && run.read < ms(d.at) + TIMES.answer) || now - run.read >= TIMES.reread) return { do: "read", logs: [{ ref: d.log, how: "close" }] };
-    if (run.id !== "none" && (run.id !== d.run || !run.open.some((q) => q.id === d.question.id))) return { do: "forget", d }; // answered or taken back
+    if (run.id !== "none" && (run.id !== d.run || !run.open.some((q) => q.id === d.question.id))) return { do: "forget", d }; // taken back
+    const { is } = closed ? {} : standing(w, st, l);
+    const told = has(st, `asked-${d.id}`);
+    // whoever built it has decided, and what is left for a person is told in its own words
+    if (closed || ["review", "left"].includes(is)) return make(w, now, { ...d, verdict: "builder", why: "Its builder decided, by its own rule.", ...(run.summary && { how: cut(run.summary, LIMITS.reason) }), acts: told || d.wrote || is !== "review" ? [] : [status(`${asks(d)} Nobody had answered when it was built. Its pull request says what its builder made of that. ${WAYS.answer[1]}`, d.log)] });
+    if (run.working) {
+      if (told || d.wrote) continue;
+      const goes = run.state === "waiting_on_person" ? "Its builder had stopped for that." : "Its builder went on by its own rule: what can be changed later is built as it recommends, and the rest is left out. The log's pull request says which.";
+      return make(w, now, { id: `asked-${d.id}`, kind: "asked", log: d.log, about: d.id, verdict: "told", why: "whoever builds it decides", acts: [status(`${asks(d)} Nobody had answered after a quarter of an hour. ${goes} ${WAYS.answer[1]}`, d.log)] });
+    }
     const said = run.people.filter((x) => ms(x.at) > ms(d.at));
-    const built = closed ? "merged" : standing(w, st, l).is === "review" ? "ready" : null;
-    return { do: "judge", item: { ...d, about: aboutOf(d.id, said), question: { ...run.open.find((q) => q.id === d.question.id), ...d.question }, built, said } };
+    return { do: "judge", item: { ...d, about: aboutOf(d.id, said), question: { ...run.open.find((q) => q.id === d.question.id), ...d.question }, said } };
   }
   if (over) return end;
   for (const l of logs.filter((x) => x.waiting_on_person)) {
-    // decided, and its builder is gone without finishing: the question is what keeps the log from anybody
+    // settled, and its builder is gone without finishing: the open question is what keeps the log from anybody
     const run = w.runs[l.ref];
     const id = idOf(w, "settle", l.ref, digest(run.open.map((q) => q.id)).slice(0, 8));
-    if (!run.open.length || run.working || run.packaged || has(st, id)) continue;
-    const said = run.open.map((q) => st.decisions.find((d) => d.id === questionId(l.ref, run.id, q.id)));
-    if (said.some((d) => !d?.verdict)) continue;
+    if (!run.open.length || run.working || run.packaged || has(st, id) || st.decisions.some((d) => d.kind === "question" && d.log === l.ref && !d.verdict)) continue;
     if (lookAgain(l.ref)) return lookAgain(l.ref);
-    const text = said.map((d) => `"${d.question}" ${{ assumed: "Build it as its builder recommended when it asked", answered: "A person has answered" }[d.verdict] ?? "Leave that part out"}${d.how ? `: ${full(d.how)}` : "."}`).join("\n");
-    return make(w, now, { id, kind: "settle", log: l.ref, verdict: "settled", why: "its builder is gone", acts: [{ do: "brief", log: l.ref, text }, { do: "withdraw", log: l.ref, questions: run.open.map((q) => q.id) }] });
+    return make(w, now, { id, kind: "settle", log: l.ref, verdict: "settled", why: "its builder is gone", acts: [{ do: "withdraw", log: l.ref, questions: run.open.map((q) => q.id) }] });
   }
 
   // 5. logs that nobody works on
@@ -392,27 +551,31 @@ export function nextAction(w, st, now) {
     if (!["stuck", "aside", "left"].includes(is) || sending(l.ref)) continue;
     const run = w.runs[l.ref];
     const held = heldBy(st, w, l);
-    if (is === "left" && !held) return lookAgain(l.ref) ?? leave(w, st, now, l, run);
     const n = ofBuild(st, w, "stuck", l.ref).length + 1;
-    const item = { kind: "stuck", log: l.ref, title: run.title, code, message, run };
+    const id = idOf(w, "stuck", l.ref, n);
+    const last = ofBuild(st, w, "stuck", l.ref).at(-1);
+    const item = { kind: "stuck", log: l.ref, title: run.title, code, message, run, unread: reviewsOf(st, l.ref).filter((r) => r.said === "unknown").length, before: ofBuild(st, w, "stuck", l.ref) };
+    // an agent's own reason goes before what the script would say
+    const agents = last?.verdict === "aside" && !(run.came > ms(last.at)) && !(ms(ofBuild(st, w, "aside", l.ref).at(-1)?.at) >= ms(last.at)) ? last.why : null;
+    // whoever stopped still has its place: a new builder that hasn't come yet would look the same, so it is looked at twice
+    if (["running", "claimed"].includes(l.queue) && !held && !agents && run.read - run.since < TIMES.look && w.asked !== id && !st.tried[id]) {
+      if (lookAgain(l.ref)) return lookAgain(l.ref);
+      continue;
+    }
+    if (is === "left" && !held) return lookAgain(l.ref) ?? leave(w, st, now, l, run);
     if (is !== "stuck") {
       // people wrote in its own run after that: it may be what it waited for
       const said = run.people.filter((x) => ms(x.at) > ms(held.at));
-      if (said.length <= (ofBuild(st, w, "stuck", l.ref).findLast((d) => d.held === held.id)?.heard ?? 0)) continue;
-      const id = idOf(w, "stuck", l.ref, n);
+      if (said.length <= (ofBuild(st, w, "stuck", l.ref).findLast((d) => d.held === held.id)?.heard ?? 0) || wayOn(w, st, l.ref) === WAYS.person[1]) continue;
       return { do: "judge", item: { ...item, id, about: aboutOf(id, said), held: held.id, was: held, heard: said.length, said } };
     }
-    const id = idOf(w, "stuck", l.ref, n);
     if (code === "quiet" && w.watched < TIMES.awake && w.asked !== id) continue;
     if (run.working && !["review_failed", "gave_up"].includes(code)) continue; // Logbook would refuse; it is looked at again
     if (l.waiting_on_person && code !== "gave_up") continue;
     if (lookAgain(l.ref)) return lookAgain(l.ref);
-    const last = ofBuild(st, w, "stuck", l.ref).at(-1);
-    // an agent's own reason goes before what the script would say
-    const agents = last?.verdict === "aside" && !(ms(ofBuild(st, w, "aside", l.ref).at(-1)?.at) >= ms(last.at)) ? last.why : null;
     const why = agents ?? failedOut(w, st, l.ref);
     if (why) return aside(w, st, now, l, why, agents ? "" : run.words);
-    const settled = ofBuild(st, w, "settle", l.ref).at(-1);
+    const settled = st.decisions.findLast((d) => d.build === w.build.id && d.log === l.ref && (d.kind === "settle" || (d.kind === "question" && ["assumed", "left-out"].includes(d.verdict))));
     if (settled && !(ms(last?.at) > ms(settled.at))) return make(w, now, { id, kind: "stuck", log: l.ref, verdict: "again", why: "its question is settled", acts: [{ do: "queue", action: "send_back", log: l.ref, reason: "Its question is settled; the log's brief says how. Go on from what is there." }] });
     return { do: "judge", item: { ...item, id, about: aboutOf(id, run.people) } };
   }
@@ -421,11 +584,11 @@ export function nextAction(w, st, now) {
   for (const l of logs) {
     const { is, code, message } = standing(w, st, l);
     const told = (what) => ofBuild(st, w, "need", l.ref).filter((d) => d.what === what);
-    const tell = (what, why, text) => make(w, now, { id: idOf(w, "need", l.ref, what, told(what).length + 1), kind: "need", what, log: l.ref, verdict: "told", why, acts: [note(`${l.ref} waits for a person: ${text}`, l.ref)] });
+    const tell = (what, why, text) => make(w, now, { id: idOf(w, "need", l.ref, what, told(what).length + 1), kind: "need", what, log: l.ref, verdict: "told", why, acts: [note(`${l.ref} needed a person. ${text}`, l.ref)] });
     const place = code ?? l.queue ?? "none";
-    if (is === "person" && !told(place).some((d) => !d.over) && told(place).length < LIMITS.told) return tell(place, message || `it is ${l.queue}`, `${message ? full(message) : `Logbook has it as ${l.queue}${code ? ` (${code})` : ""}.`}${/\b(resume|start it anyway)\b/i.test(message) ? "" : ` ${WAYS.resumeToo[1]}`}`);
+    if (is === "person" && !told(place).some((d) => !d.over) && told(place).length < LIMITS.told) return tell(place, message || `it is ${l.queue}`, code === "teammate" ? message : `${message ? `Logbook's words: "${message}"` : `Logbook had it as ${l.queue}${code ? ` (${code})` : ""}.`}${/\b(resume|start it anyway)\b/i.test(message) ? "" : ` ${WAYS.resumeToo[1]}`}`);
     const plan = l.waiting_on_person && w.runs[l.ref]?.plan;
-    if (plan && !told(`plan-${plan}`).length) return tell(`plan-${plan}`, "its plan waits for approval", `its builder's plan (version ${plan}) ${WAYS.approve[1]}.`);
+    if (plan && !told(`plan-${plan}`).length) return tell(`plan-${plan}`, "its plan waits for approval", `Its builder wrote a plan (version ${plan}), and ${WAYS.approve[1]}.`);
   }
 
   // 7. what is on its way, or nothing more
@@ -437,8 +600,9 @@ export function nextAction(w, st, now) {
   if (!busy && quiet >= TIMES.limit) return { do: "end", why: "waited", tell: true };
   if (!busy && quiet >= TIMES.still) {
     const waits = waitsFor(w, st, by);
-    const id = idOf(w, "still", digest(waits.join(" ")).slice(0, 8));
-    if (waits.length && !has(st, id)) return make(w, now, { id, kind: "still", verdict: "told", why: waits.join(" "), acts: [note(`Nothing of ${w.ref} is being built, and this is what it waits for. ${waits.join(" ")} I go on by myself once one of these has happened.`)] });
+    const why = waits.join("; ");
+    const id = idOf(w, "still", digest(why).slice(0, 8));
+    if (waits.length && !has(st, id)) return make(w, now, { id, kind: "still", verdict: "told", why, acts: [note(`Nothing of ${w.ref} had moved for half an hour. What it needed then: ${full(why)}`)] });
   }
   return { do: "wait", by };
 }
@@ -452,25 +616,25 @@ function overBy(w) {
   return { projects_off: "projects-off", locked: "locked" }[w.build.stands?.code] ?? null;
 }
 
-/** What has to happen, and who can do it, when nobody is building. */
+/** What has to happen, and who can do it, when nobody is building: the ends of a sentence that says "needed". */
 export function waitsFor(w, st, by) {
-  const [plans, asked] = [true, false].map((is) => by.running.filter((ref) => w.build.logs.find((l) => l.ref === ref).waiting_on_person && Boolean(w.runs[ref]?.plan) === is));
+  const of = (ref) => w.build.logs.find((l) => l.ref === ref);
+  const [plans, asked] = [true, false].map((is) => by.running.filter((ref) => of(ref).waiting_on_person && Boolean(w.runs[ref]?.plan) === is));
   const said = [
-    by.review.length && `${isAre(by.review, "is", "are")} reviewed and ${by.review.length === 1 ? "waits" : "wait"} to be merged into the project's branch. I never merge.`,
-    by.left.length && `${isAre(by.left, "is", "are")} built and reviewed, with a part left for a person: ${leftWords(w, st, by.left)}`,
-    by.queued.length && `${isAre(by.queued, "waits", "wait")} for a Mac: Flight Deck has to be open on it, with room for another agent.`,
-    ...plans.map((ref) => `The plan of ${ref} ${WAYS.approve[1]}.`),
-    asked.length && `${isAre(asked, "waits", "wait")} ${WAYS.answer[1]}.`,
-    by.person.length && `${isAre(by.person, "waits", "wait")} for a person: ${by.person.map((ref) => cleanLine(w.build.logs.find((l) => l.ref === ref).reason?.message)).filter(Boolean).join(" ")}`.trim(),
-    by.itself.length && `${isAre(by.itself, "is", "are")} with somebody else, or already finishing.`,
+    by.review.length && `${by.review.join(", ")} to be merged into the project's branch, which a person does`,
+    ...by.left.map((ref) => `the part of ${ref} left for a person: "${ofBuild(st, w, "left", ref).at(-1)?.why}"`),
+    by.queued.length && `a Mac for ${by.queued.join(", ")}, with Flight Deck open and room for another agent`,
+    ...plans.map((ref) => `the plan of ${ref} to be approved`),
+    asked.length && `an answer to ${asked.join(", ")}, in the log's own run`,
+    ...by.person.map((ref) => `a person for ${ref}: ${standing(w, st, of(ref)).message || `Logbook had it as ${of(ref).queue}`}`),
+    by.itself.length && `somebody else to finish ${by.itself.join(", ")}`,
   ].filter(Boolean);
-  const outside = by.blocked.map((ref) => `${ref} waits for ${list(w.build.logs.find((l) => l.ref === ref).blocked_by).join(", ")}.`);
-  return (said.length ? said : outside).map(cleanLine);
+  const outside = by.blocked.map((ref) => `${list(of(ref).blocked_by).join(", ")} for ${ref}`);
+  return (said.length ? said : outside).map((x) => cleanLine(x).replace(/[.;]+$/, ""));
 }
-const leftWords = (w, st, refs) => refs.map((ref) => ofBuild(st, w, "left", ref).at(-1)).filter(Boolean).map((d) => `${d.log}: ${full(d.why)}`).join(" ");
 
 /** How a note ends: people can reply to one, and a reply goes to one person, without a word on who wrote it. */
-export const WHERE = "To tell me something, write a post of its own in this conversation: a reply to this one isn't taken as direction.";
+export const WHERE = "While I drive this build I act on posts in this conversation, and never on a reply to one.";
 const note = (text, log) => ({ do: "post", kind: "note", text: `${cut(text, LIMITS.post - WHERE.length - 1)} ${WHERE}`, ...(log && { log }) });
 const status = (text, log) => ({ do: "post", kind: "status", text, ...(log && { log }) });
 const make = (w, now, d) => ({ do: "make", d: { build: w.build.id, at: new Date(now).toISOString(), ...d } });
@@ -478,15 +642,15 @@ const make = (w, now, d) => ({ do: "make", d: { build: w.build.id, at: new Date(
 function aside(w, st, now, l, why, words) {
   const waiting = dependents(w.build.logs, [l.ref]);
   const n = ofBuild(st, w, "aside", l.ref).length + 1;
-  const say = `${l.ref} is set aside: ${full(why)}${words && !why.includes(words) ? ` Its builder's last words: "${cut(words, LIMITS.reason)}"` : ""} ${waiting.length ? `${isAre(waiting, "waits", "wait")} for it and ${waiting.length === 1 ? "stays" : "stay"} back too. ` : ""}The rest goes on. ${wayOn(w, st, l)}`;
+  const say = `I set ${l.ref} aside: ${full(why)}${words && !why.includes(words) ? ` Its builder's last words: "${cut(words, LIMITS.reason)}"` : ""}${waiting.length ? ` ${waiting.join(", ")} can't be built before it is.` : ""} ${wayOn(w, st, l.ref)}`;
   return make(w, now, { id: idOf(w, "aside", l.ref, n), kind: "aside", log: l.ref, verdict: "aside", why, waiting, acts: [{ do: "stuck", log: l.ref }, note(say, l.ref)] });
 }
 
 /** Built and reviewed, and a person has something to do: said in its builder's words. It isn't stuck, and what waits for it waits for its merge as for any other. */
 function leave(w, st, now, l, run) {
   const n = ofBuild(st, w, "left", l.ref).length + 1;
-  const why = run.words || "its builder didn't say what; its run and its pull request have it";
-  return make(w, now, { id: idOf(w, "left", l.ref, n), kind: "left", log: l.ref, verdict: "left", why, acts: [note(`${l.ref} is built and reviewed, and one part of it is left for a person. Its builder's words: "${cut(why, LIMITS.why)}" ${WAYS.merge[1]} ${wayOn(w, st, l)}`, l.ref)] });
+  const why = run.words || "its builder didn't say which";
+  return make(w, now, { id: idOf(w, "left", l.ref, n), kind: "left", log: l.ref, verdict: "left", why, acts: [note(`${l.ref} was built and reviewed, with one part left for a person. ${run.words ? `Its builder's words: "${cut(why, LIMITS.why)}"` : "Its builder didn't say which."} I never merge: a person does, once that is done. ${wayOn(w, st, l.ref)}`, l.ref)] });
 }
 
 // ---------------------------------------------------------------------------
@@ -503,7 +667,7 @@ export class Unusable extends Error {
 /** The answers each kind takes, one line each, as they are shown to the agent. */
 export const SHAPES = Object.freeze({
   post: [
-    '{"verdict":"follow","why":"…","reply":"…","do":[{"hold":"LOG-4"},{"release":"LOG-4"},{"first":"LOG-4"},{"move":"LOG-4","after":"LOG-2"},{"wait":"LOG-4","for":["LOG-2"]},{"brief":"LOG-4","add":"…"},{"file":{"title":"…","size":"S","description":"…","done_words":"…"}}]}',
+    '{"verdict":"follow","why":"…","reply":"…","do":[{"hold":"LOG-4"},{"release":"LOG-4"},{"first":"LOG-4"},{"move":"LOG-4","after":"LOG-2"},{"wait":"LOG-4","for":["LOG-2"]},{"brief":"LOG-4","add":"…"},{"answer":"question-…","how":"…"},{"file":{"title":"…","size":"S","description":"…","done_words":"…"}}]}',
     '{"verdict":"answer","why":"…","reply":"…"}',
     '{"verdict":"nothing","why":"…"}',
   ],
@@ -513,7 +677,7 @@ export const SHAPES = Object.freeze({
     '{"verdict":"out","why":"…"}',
   ],
   question: [
-    `{"touches":["${Object.keys(TOUCHES).join('" | "')}"],"why":"…","how":"what is left out, when it can't be undone"}`,
+    `{"touches":["${Object.keys(TOUCHES).join('" | "')}"],"why":"…","how":"what is to be left out, when it can't be undone"}`,
     '{"answered":true,"why":"…","how":"what the person wants, in their words"}   (only when a person wrote it in the log\'s run since)',
   ],
   stuck: [
@@ -587,12 +751,23 @@ const circles = (w, ref, on) => ref === on || dependents(w.build.logs, [ref]).in
 /** What a person may ask for in the project's conversation, each as the acts it takes. Anything else is answered. */
 const ASKED = {
   hold: (r, a) => [{ do: "queue", action: "hold", log: r.waiting(a.hold, "hold") }],
-  release: (r, a) => [{ do: "queue", action: "send_back", log: r.log(a.release, "release") }],
+  release: (r, a, { w, st }) => {
+    const log = r.log(a.release, "release");
+    if (log && w.build.logs.find((l) => l.ref === log).reason?.code !== "driver" && wayOn(w, st, log) === WAYS.person[1]) r.bad(`Logbook takes no send back of ${log} by an agent any more. Say in your reply what a person can do: ${WAYS.person[1]}`);
+    return [{ do: "queue", action: "send_back", log }];
+  },
   first: (r, a) => [{ do: "queue", action: "move", log: r.waiting(a.first, "first"), after: null }],
   move: (r, a) => [{ do: "queue", action: "move", log: r.waiting(a.move, "move"), after: r.log(a.after, "after") }],
-  wait: (r, a, w) => blockers(r, w, r.log(a.wait, "wait"), r.logs(a.for, "for")),
+  wait: (r, a, { w }) => blockers(r, w, r.log(a.wait, "wait"), r.logs(a.for, "for")),
   brief: (r, a) => [{ do: "brief", log: r.log(a.brief, "brief"), text: r.text(a.add, "add", LIMITS.brief, { body: true }) }],
-  file: (r, a, w) => [{ do: "file", ...r.brief(a.file, "file"), reason: `A person asked for it; the done statement says ${r.shown(a.file?.done_words, "file.done_words")}` }],
+  answer(r, a, { w, st, item }) {
+    const d = unanswered(w, st).find((x) => x.id === a.answer) ?? r.bad(`"answer" (${cleanLine(String(a.answer ?? "")) || "empty"}) is the id of a question nobody has answered: ${unanswered(w, st).map((x) => x.id).join(", ") || "there is none"}.`);
+    const how = r.text(a.how, "how", LIMITS.line);
+    if (!d || !how) return [];
+    const open = w.build.logs.find((l) => l.ref === d.log).status !== "done";
+    return [{ do: "answer", question: d.id, by: item.from, at: item.at, how }, ...(open ? [{ do: "brief", log: d.log, text: `${asks(d)} ${item.from} answered: ${how}` }] : [])];
+  },
+  file: (r, a) => [{ do: "file", ...r.brief(a.file, "file"), reason: `A person asked for it; the done statement says ${r.shown(a.file?.done_words, "file.done_words")}` }],
 };
 function blockers(r, w, log, on) {
   if (!on.length) r.bad("Name at least one open log it waits for.");
@@ -613,7 +788,7 @@ const JUDGE = {
     const reply = r.text(given.reply, "reply", 1200, { needed: verdict !== "nothing" });
     const acts = verdict !== "follow" ? [] : list(given.do).flatMap((a) => {
       const kinds = Object.keys(ASKED).filter((k) => isObject(a) && k in a);
-      return kinds.length === 1 ? ASKED[kinds[0]](r, a, w) : (r.bad(`"do" takes one of ${Object.keys(ASKED).join(", ")} in each entry. Anything else a person decides: answer instead.`), []);
+      return kinds.length === 1 ? ASKED[kinds[0]](r, a, { w, st, item }) : (r.bad(`"do" takes one of ${Object.keys(ASKED).join(", ")} in each entry. Anything else a person decides: answer instead.`), []);
     });
     if (verdict === "follow" && !acts.length && !r.problems.length) r.bad('"do" is empty: with nothing to do, the verdict is answer or nothing.');
     r.room(acts.filter((a) => a.do === "file").length);
@@ -629,50 +804,49 @@ const JUDGE = {
       const says = r.shown(given.done_words, "done_words");
       const log = r.brief(given.log, "log");
       r.room(1);
-      return { ...base, verdict: "in", acts: [{ do: "file", ...log, reason: cut(`Find ${number} of ${w.ref}: the done statement says ${says}`, LIMITS.why) }, status(cut(`Find ${number} is part of the project, so ${part(1)} was added: ${r.why} The done statement says ${says}`, LIMITS.post))] };
+      return { ...base, verdict: "in", acts: [{ do: "file", ...log, reason: cut(`Find ${number} of ${w.ref}: the done statement says ${says}`, LIMITS.why) }, status(cut(`I took find ${number} for part of the project and added ${part(1)}: ${r.why} The done statement says ${says}`, LIMITS.post))] };
     }
     if (given.verdict === "covered") {
       const by = r.log(given.by, "by");
-      return { ...base, verdict: "covered", by, acts: [status(`Find ${number} is covered by ${by}: ${r.why}`, by)] };
+      return { ...base, verdict: "covered", by, acts: [status(`I added nothing for find ${number}, which ${by} was to cover: ${r.why}`, by)] };
     }
     if (given.verdict !== "out") r.bad('"verdict" is in, covered or out.');
-    return { ...base, verdict: "out", acts: [status(`Find ${number} is left for a person, and nothing was added for it: ${r.why}`)] };
+    return { ...base, verdict: "out", acts: [status(`I added nothing for find ${number} and left it for a person: ${r.why}`)] };
   },
+  /** Nobody is there to build it, so the next one is told: what to build goes into the log's brief, and the question is taken back, before anybody reads of it. */
   question(item, given, w, st, r) {
+    const { log, run, title, question: { id, question, asked_at } } = item;
+    const settled = (more, told, text) => ({ log, run, title, question: { id, question, asked_at }, ...more, acts: [{ do: "brief", log, text: `${asks(item)} ${told}` }, { do: "withdraw", log, questions: [id] }, note(`${asks(item)} ${text} ${r.why}`, log)] });
     if (given.answered === true) {
       const how = r.text(given.how, "how", LIMITS.line);
-      const asked = cut(cleanLine(item.question.question), LIMITS.line);
       if (!item.said?.length) r.bad("No person has written in the log's run since the question was asked, so it isn't answered. What an agent wrote is not an answer.");
       const by = [...new Set(list(item.said).map((x) => x.from))].join(" and ");
-      return { log: item.log, question: asked, how, by, verdict: "answered", acts: [status(cut(`${item.log} asked: "${asked}" ${by} answered in its run, so this is what is built: ${full(how ?? "")} ${r.why}`, LIMITS.post), item.log)] };
+      return settled({ verdict: "answered", answer: { by, how, at: item.said?.at(-1)?.at } }, `${by} answered: ${full(how ?? "")}`, `${by} answered in its run, and its next builder was told so: ${full(how ?? "")}`);
     }
     const touches = [given.touches].flat().map((t) => cleanLine(String(t ?? "")).toLowerCase()).filter(Boolean);
     const strange = touches.filter((t) => !Object.hasOwn(TOUCHES, t));
     if (!touches.length || strange.length) r.bad(`"touches" takes one or more of ${Object.keys(TOUCHES).join(", ")}${strange.length ? `, not "${strange[0]}"` : ""}.`);
     const never = touches.filter((t) => TOUCHES[t]?.[0] === false);
-    const asked = cut(cleanLine(item.question.question), LIMITS.line);
+    const nobody = "Nobody answered, and nobody was at work on it any more.";
     if (!never.length) {
       // what it recommends is said only where Logbook hands it over: nobody guesses at it here
       const how = cut(cleanLine(item.question.recommended), LIMITS.line);
-      return { log: item.log, question: asked, touches, ...(how && { how }), verdict: "assumed", acts: [status(cut(`${item.log} asked: "${asked}" Nobody has answered, and it can be changed later, so it is built as its builder recommends${how ? `: ${full(how)}` : "."} ${r.why}`, LIMITS.post), item.log)] };
+      const words = how ? `: ${full(how)}` : ".";
+      return settled({ verdict: "assumed", touches, ...(how && { how }) }, `Nobody has answered. Build it as its builder recommended when it asked${words}`, `${nobody} It can be changed later, so its next builder was told to build what the last one recommended${words}`);
     }
     const how = r.text(given.how, "how", LIMITS.line);
-    const why = `it can't simply be undone (${never.map((t) => TOUCHES[t][1]).join("; ")})`;
-    const out = item.built ? `${item.log} is ${item.built === "merged" ? "merged" : "built"} already, so look at this${item.built === "merged" ? "" : " before it is merged"}. What should be left out until somebody answers: ${full(how ?? "")}` : `So it is left out: ${full(how ?? "")}`;
-    return { log: item.log, question: asked, touches, how, verdict: "left-out", acts: [status(cut(`${item.log} asked: "${asked}" Nobody has answered, and ${why}. ${out} ${r.why}`, LIMITS.post), item.log)] };
+    return settled({ verdict: "left-out", touches, how }, `Nobody has answered. Leave that part out: ${full(how ?? "")}`, `${nobody} It can't simply be undone (${never.map((t) => TOUCHES[t][1]).join("; ")}), so its next builder was told to leave it out: ${full(how ?? "")}`);
   },
   stuck(item, given, w, st, r) {
     const { log } = item;
     const back = (reason) => ({ do: "queue", action: "send_back", log, reason });
-    // Logbook takes it back once it has let go of the builder that stopped
-    const soon = ["running", "claimed"].includes(w.build.logs.find((l) => l.ref === log)?.queue) ? ", an hour after its last builder was heard" : "";
     if (given.verdict === "again") {
       const reason = r.text(given.reason, "reason", LIMITS.reason);
-      return { log, verdict: "again", acts: [{ do: "brief", log, text: reason }, back(reason), status(`${log} is sent back to be built again${soon}: ${reason}`, log)] };
+      return { log, verdict: "again", acts: [{ do: "brief", log, text: reason }, back(reason), status(`${log} should be built again, with this for its next builder: ${reason}`, log)] };
     }
     if (item.held) {
       if (given.verdict !== "stay") r.bad('"verdict" is again or stay.');
-      return { log, verdict: "stay", acts: [status(`What ${[...new Set(list(item.said).map((x) => x.from))].join(" and ")} wrote in ${log}'s run changes nothing about it: ${r.why}`, log)] };
+      return { log, verdict: "stay", acts: [status(`What ${[...new Set(list(item.said).map((x) => x.from))].join(" and ")} wrote in ${log}'s run changed nothing about it: ${r.why}`, log)] };
     }
     if (given.verdict === "split") {
       const parts = list(given.parts).map((p, i) => r.brief(p, `parts[${i}]`)).filter(Boolean);
@@ -689,13 +863,13 @@ const JUDGE = {
           { do: "blockers", log, add: parts.map((_, i) => part(i + 1)) },
           { do: "brief", log, text: `This log was split. ${made} ${parts.length === 1 ? "is" : "are"} built first. What stays here:\n${keeps}` },
           back(cut(`It was split; its brief says what stays here. ${r.why}`, LIMITS.reason)),
-          status(cut(`${log} was too much for one log and is split: ${made} first, then the rest of ${log}. ${r.why}`, LIMITS.post), log),
+          status(cut(`${log} was too much for one log, so I split it: ${made} first, then the rest of ${log}. ${r.why}`, LIMITS.post), log),
         ],
       };
     }
     if (given.verdict === "order") {
       const on = r.logs(given.wait_for, "wait_for");
-      return { log, verdict: "order", acts: [...blockers(r, w, log, on), back(cut(`It waits for ${on.join(", ")} first. ${r.why}`, LIMITS.reason)), status(`${log} now waits for ${on.join(", ")}: ${r.why}`, log)] };
+      return { log, verdict: "order", acts: [...blockers(r, w, log, on), back(cut(`It waits for ${on.join(", ")} first. ${r.why}`, LIMITS.reason)), status(`I made ${log} wait for ${on.join(", ")}: ${r.why}`, log)] };
     }
     if (given.verdict !== "aside") r.bad('"verdict" is again, split, order or aside.');
     return { log, verdict: "aside", acts: [] }; // the script sets it aside next, and says so
@@ -706,7 +880,7 @@ const JUDGE = {
 export function judged(item, given, w, st, now) {
   if (!isObject(given)) throw new Unusable(["The answer is one JSON object."]);
   const r = reader(w, st, given);
-  const { find: _f, question: _q, run: _r, said: _s, about: _a, was: _w, built: _b, title: _t, code: _c, message: _m, ...known } = item;
+  const { find: _f, question: _q, run: _r, said: _s, about: _a, was: _w, title: _t, code: _c, message: _m, unread: _u, before: _b, ...known } = item;
   const made = JUDGE[item.kind](item, given, w, st, r);
   if (r.problems.length) throw new Unusable([...new Set(r.problems)]);
   return { ...known, build: w.build.id, at: new Date(now).toISOString(), why: r.why, ...made };
@@ -735,7 +909,9 @@ export const peopleIn = (events) => list(events).filter((e) => e.from?.type === 
  * Posts taken into the record: { heard, changed }. `heard`, what agents wrote, is
  * shown once as information. A person's post is kept until it is answered. What
  * makes it a person's is Logbook's own mark (`by`), never what a text says. `changed`:
- * there was something in them that must not be read a second time.
+ * there was something in them that must be kept. A post can come twice (a place in the
+ * conversation that Logbook doesn't know any more is read from its newest page): what
+ * is kept has the post's id, so the second time changes nothing.
  */
 export function takeIn(st, posts, { own }) {
   const heard = [];
@@ -746,15 +922,10 @@ export function takeIn(st, posts, { own }) {
       changed = true;
     }
     if (p.by === "agent" && !(p.from_session === SIGNED && own(p.from))) heard.push(p);
-    if (p.by === "logbook" && p.milestone === "reviewed") {
-      const text = cleanLine(p.text);
-      const [, log, round, verdict] = VERDICT.exec(text) ?? REVIEW.exec(text) ?? [];
-      if (log) {
-        const all = (st.reviews[log] ??= []);
-        all.push({ at: p.at, round: Number(round) || null, said: verdict ? (verdict === "passed" ? "ready" : "changes") : null, ...(verdict && { verdict: true }) });
-        if (all.length > LIMITS.reviews) all.splice(0, all.length - LIMITS.reviews);
-        changed = true;
-      }
+    const review = reviewIn(p);
+    if (review && !list(st.reviews[p.log]).some((r) => r.id === p.id)) {
+      st.reviews[p.log] = [...list(st.reviews[p.log]), review].sort((a, b) => ms(a.at) - ms(b.at)).slice(-LIMITS.reviews);
+      changed = true;
     }
     if (p.by === "logbook" && p.milestone === "merged" && st.reviews[p.log]) changed = delete st.reviews[p.log];
     if (p.by !== "agent" && !(ms(p.at) <= ms(st.read.at))) st.read.at = p.at;
@@ -784,7 +955,7 @@ export function messagesIn(block) {
 
 const MARK = '{"project_driver":1,';
 
-export const newState = () => ({ build: null, driver: { id: null, since: null, from: null, joined: [] }, before: [], read: { cursor: null, at: null }, refused: {}, reviews: {}, checked: [], tried: {}, decisions: [] });
+export const newState = () => ({ build: null, driver: { id: null, since: null, from: null, joined: [] }, before: [], read: { cursor: null, at: null }, refused: {}, reviews: {}, began: {}, unsure: {}, built: {}, checked: [], tried: {}, decisions: [] });
 
 /**
  * What was finished in a build that another person's agent drove, taken from its
@@ -804,14 +975,20 @@ export function learn(st, theirs, build) {
 const KIND_TITLES = [
   ["Set aside", (d) => d.kind === "aside" && !d.lifted, (d) => `${d.log}: ${full(d.why)}${list(d.waiting).length ? ` ${isAre(d.waiting, "waits", "wait")} for it.` : ""}`],
   ["Built and reviewed, with a part left for a person", (d) => d.kind === "left" && !d.lifted, (d) => `${d.log}: ${d.why}`],
-  ["Built as its builder recommends, because nobody answered", (d) => d.verdict === "assumed", (d) => `${d.log}: "${d.question}"${d.how ? ` ${full(d.how)}` : ""} (${d.why})`],
-  ["Answered by a person", (d) => d.verdict === "answered", (d) => `${d.log}: "${d.question}" ${d.by}: ${d.how}`],
-  ["Left out until somebody answers", (d) => d.verdict === "left-out", (d) => `${d.log}: "${d.question}" ${d.how} (${d.why})`],
+  ["Questions settled without a person's answer", (d) => d.kind === "question" && d.verdict && !d.answer, (d) => settledWords(d)],
+  ["Questions a person answered", (d) => d.kind === "question" && d.answer, (d) => answerWords(d)],
   ["Finds", (d) => d.kind === "find" && d.verdict, (d) => `${d.number}: ${d.what} ${{ in: `Added as ${list(d.made).join(", ")}`, covered: `Covered by ${d.by}`, out: "Left for a person" }[d.verdict]}: ${d.why}`],
   ["What people wrote", (d) => d.kind === "post", (d) => `${d.from}: ${cut(cleanLine(d.text), 200)} ${d.verdict ? `(${{ follow: "done", answer: "answered", nothing: "noted" }[d.verdict]}: ${d.why})` : "(not answered yet)"}`],
   ["Replies that came to the driver alone", (d) => d.kind === "reply", (d) => `${d.from}: ${cut(cleanLine(d.text), 200)}`],
   ["Other decisions", (d) => d.kind === "stuck" || d.kind === "need", (d) => `${d.log}: ${{ again: "sent back", split: `split into ${list(d.made).join(", ")}`, order: "waits for others first", told: "waits for a person", aside: "to be set aside", stay: "stays as it is" }[d.verdict]}: ${d.why}`],
 ];
+/** A question and what came of it, for people: who settled it, and how. */
+const settledWords = (d) => `${d.log}, "${cut(cleanLine(d.question.question), 200)}": ${({
+  builder: () => `its builder decided. ${d.how ? `Its summary was: "${cut(d.how, 200)}"` : "See its pull request"}`,
+  assumed: () => `its next builder was told to build what was recommended${d.how ? `: ${bare(cut(d.how, 200))}` : ""}`,
+  "left-out": () => `its next builder was told to leave it out: ${bare(cut(d.how, 200))}`,
+}[d.verdict] ?? (() => "see its run"))()}${d.wrote ? `. ${d.wrote.by} wrote in its run after that: "${cut(d.wrote.how, 200)}"` : ""}`;
+const answerWords = (d) => `${d.log}, "${cut(cleanLine(d.question.question), 200)}": ${d.answer.by}, "${cut(d.answer.how, 200)}"${d.answer.late ? ", after it was settled without that, so look whether it is built like this" : ""}`;
 const lines = (st) => KIND_TITLES.map(([title, is, say]) => [title, st.decisions.filter(is).map((d) => cleanLine(say(d)))]);
 
 /** The record as people read it, and as the next driver does: its last line. */
@@ -833,35 +1010,54 @@ export function readState(text) {
   try {
     const { project_driver: _, ...v } = JSON.parse(line);
     const base = newState();
-    if (!isObject(v.driver) || !Array.isArray(v.decisions) || !isObject(v.read) || !isObject(v.refused) || !isObject(v.reviews) || !Array.isArray(v.checked) || !isObject(v.tried)) return null;
-    if (!v.decisions.every((d) => isObject(d) && typeof d.id === "string" && typeof d.kind === "string")) return null;
+    if (!isObject(v.driver) || !Array.isArray(v.decisions) || !isObject(v.read) || !isObject(v.refused) || !isObject(v.reviews) || !isObject(v.began) || !isObject(v.unsure) || !isObject(v.built) || !Array.isArray(v.checked) || !isObject(v.tried)) return null;
+    if (!v.decisions.every((d) => isObject(d) && typeof d.id === "string" && typeof d.kind === "string" && (d.kind !== "question" || isObject(d.question)))) return null;
     return { ...base, ...v, driver: { ...base.driver, ...v.driver, joined: list(v.driver.joined) }, before: list(v.before) };
   } catch {
     return null;
   }
 }
 
-/** The closing post: what was built, and what a person still has to look at. */
+/**
+ * The closing post: what was built, and what a person still has to look at. The driver
+ * is gone when it is read, so it names only what works without one, in the order in
+ * which it does. Where it gets too long the lists are cut, never what stands after them.
+ */
 export function closing(w, st, why) {
   const by = sorted(w, st);
-  const all = w.build.logs.length;
-  const mine = st.decisions.filter((d) => d.build === w.build.id || d.kind === "find");
-  const some = (verdict) => mine.filter((d) => d.verdict === verdict);
-  const quoted = (d) => `${d.log}, "${cut(d.question, 200)}"${d.how ? `: ${d.how.replace(/[.\s]+$/, "")}` : ""}`;
-  const said = [
-    `${by.done.length} of the ${all} logs in this build of ${w.ref} ${by.done.length === 1 ? "is" : "are"} built and merged.`,
-    by.left.length && `Built and reviewed, with a part left for a person: ${leftWords(w, st, by.left)}`,
-    by.aside.length && `Set aside: ${by.aside.map((ref) => `${ref} (${ofBuild(st, w, "aside", ref).at(-1).why.replace(/\.$/, "")})`).join("; ")}.`,
-    by.behind.length && `${isAre(by.behind, "was", "were")} not built, because ${by.behind.length === 1 ? "it waits" : "they wait"} for one of these.`,
-    by.kept.length && `Held back: ${by.kept.join(", ")}.`,
-    by.out.length && `Taken out: ${by.out.join(", ")}.`,
-    some("assumed").length && `Nobody answered, so built as the builder recommends: ${some("assumed").map(quoted).join("; ")}.`,
-    some("left-out").length && `Left out until somebody answers: ${some("left-out").map(quoted).join("; ")}.`,
-    some("out").length && `Finds left for a person: ${some("out").map((d) => d.number).join(", ")}.`,
-    why === "waited" ? `Nothing has changed for ${TIMES.limit / 3_600_000} hours, so I stop here. ${waitsFor(w, st, by).join(" ")} Start me again after that.` : "Nobody has checked the whole against the done statement yet.",
-    why === "built" && `I stop here, and read nothing until somebody starts me again. ${by.aside.length ? "To have one of these built again, start me and write in this conversation what should be done differently." : "Start me again once something of this is taken up."}`,
+  const questions = st.decisions.filter((d) => d.kind === "question" && d.build === w.build.id);
+  const told = (d) => has(st, `asked-${d.id}`);
+  const reason = (kind, ref) => `${ref} (${cut(bare(ofBuild(st, w, kind, ref).at(-1).why), LIMITS.reason)})`;
+  const lists = [
+    ["What was missing", why === "waited" ? waitsFor(w, st, by).map((x) => cut(x, LIMITS.why)) : []],
+    ["Built and reviewed, with a part left for a person", why === "waited" ? [] : by.left.map((ref) => reason("left", ref))],
+    ["Set aside", by.aside.map((ref) => reason("aside", ref))],
+    ["Not built, for want of one of these", by.behind],
+    ["Held back", by.kept],
+    ["Taken out", by.out],
+    ["Questions settled without a person's answer", questions.filter((d) => d.verdict && !d.answer).map(settledWords)],
+    ["Questions a person answered", questions.filter((d) => d.answer && (d.answer.late || told(d))).map(answerWords)],
+    ["Finds left for a person", st.decisions.filter((d) => d.kind === "find" && d.verdict === "out").map((d) => String(d.number))],
+    ["Posts of people that nobody has answered", st.decisions.filter((d) => d.kind === "post" && !d.verdict).map((d) => `${d.from}, "${cut(cleanLine(d.text), 120)}"`)],
+  ].map(([title, items]) => ({ title, items: [...items], more: 0 }));
+  const person = by.aside.filter((ref) => wayOn(w, st, ref) === WAYS.person[1]);
+  const text = () => [
+    `When I stopped, ${by.done.length} of the ${w.build.logs.length} logs in this build of ${w.ref} ${by.done.length === 1 ? "was" : "were"} built and merged.`,
+    ...lists.filter((x) => x.items.length || x.more).map((x) => full(`${x.title}: ${[...x.items, ...(x.more ? [`${x.more} more`] : [])].join("; ")}`)),
+    lists.some((x) => x.more) && `What is cut here stands in the project's document ${STATE_SPEC}.`,
+    "Nobody had checked the whole against the done statement.",
+    why === "waited" && `Nothing had changed for ${TIMES.limit / 3_600_000} hours. Start me again once something of this is done.`,
+    why === "built" && "No agent could get any further.",
+    why !== "finished" && by.aside.length > person.length && "To have a log built again, write in this conversation what should be done differently, and start me again after that.",
+    why !== "finished" && person.length > 0 && `${person.join(", ")}: ${WAYS.person[1]}`,
   ].filter(Boolean).join(" ");
-  return cut(cleanLine(said), LIMITS.post - WHERE.length - 1);
+  while (cleanLine(text()).length > LIMITS.post) {
+    const long = lists.reduce((a, b) => (a.items.join("; ").length >= b.items.join("; ").length ? a : b));
+    if (!long.items.length) break;
+    long.items.pop();
+    long.more += 1;
+  }
+  return cut(cleanLine(text()), LIMITS.post);
 }
 export const endId = (w, st, why) => idOf(w, "end", why, digest([sorted(w, st), why === "waited" ? lastChange(w, st) : 0]).slice(0, 8));
-export const closingPost = (w, st, why) => note(closing(w, st, why));
+export const closingPost = (w, st, why) => ({ do: "post", kind: "note", text: closing(w, st, why) });

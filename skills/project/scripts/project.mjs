@@ -25,7 +25,7 @@ import { CannotRun, NoAnswer, Refused, Stop, connect } from "../../_shared/scrip
 import { sessionId } from "../../_shared/scripts/session-rules.mjs";
 import { cleanLine } from "../../_shared/scripts/text.mjs";
 import { Driver } from "./project-driver.mjs";
-import { LIMITS, SHAPES, TIMES, Unusable, sorted } from "./project-rules.mjs";
+import { LIMITS, SHAPES, TIMES, Unusable, sorted, unanswered } from "./project-rules.mjs";
 
 const USAGE = `usage:
   node project.mjs next <PRJ-N> --session <id> [--board <slug>] [--minutes <n>] [--take-over]
@@ -106,8 +106,10 @@ const DID = {
   need: (d) => `told people what ${d.log} needs: ${d.why}`,
   still: (d) => `told people what the build waits for: ${d.why}`,
   left: (d) => `told people what is left for them of ${d.log}, which is built and reviewed: ${d.why}`,
-  reply: (d) => `${d.from} replied to one of the driver's posts, which only this person's agents see, and was told where to write: ${d.text}`,
-  settle: (d) => `took back the open question of ${d.log}, whose builder is gone, and wrote what was decided into its brief`,
+  reply: (d) => `${d.from} replied to one of the driver's posts, which only this person's agents see, and was told where to write`,
+  asked: (d) => `told people that a question of ${d.log} is open: whoever builds it decides`,
+  question: (d) => (d.verdict === "builder" ? `${d.log} is built, and its question was never answered: ${d.why}` : `${d.id}, ${d.verdict}${d.why ? `: ${d.why}` : ""}`),
+  settle: (d) => `took back the open question of ${d.log}, whose builder is gone`,
   end: () => null,
 };
 const did = (d) => {
@@ -133,10 +135,11 @@ function judge(a, { item, rows, tried }, { w, st }) {
   }
   if (item.kind === "find") quote(`Find ${item.number}, by ${item.find.found_by}${item.find.source ? `, from ${item.find.source}` : ""}${item.find.needed ? ", who says the goal needs it" : ""}`, item.find.description);
   if (["find", "post"].includes(item.kind)) quote("The done statement", w.done_statement);
+  if (item.kind === "post") for (const d of unanswered(w, st)) quote(`${d.id}: ${d.log} asked, and nobody has answered`, d.question.question);
   const wrote = (posts) => posts.slice(-10).map((x) => `${x.from}: ${x.text.length > 600 ? `${x.text.slice(0, 600)}…` : x.text}`).join("\n");
   if (item.kind === "question") {
     const { question: q } = item;
-    quote(`${item.log} "${cleanLine(item.title)}" asked a person, and nobody has pressed an answer${{ merged: ". It is merged by now", ready: ". It is built by now, and waits to be merged" }[item.built] ?? ". Its builder goes on with what it recommends itself, if that can be undone"}`, q.question);
+    quote(`${item.log} "${cleanLine(item.title)}" asked a person. Nobody has pressed an answer, and nobody is at work on it any more: say what its next builder is told`, q.question);
     if (q.context) quote("What its builder says about it", q.context);
     if (Array.isArray(q.options)) quote("The answers to choose from", q.options.map((o) => cleanLine(String(o?.label ?? o))).join("\n"));
     if (q.recommended) quote("What its builder recommends", q.recommended);
@@ -149,7 +152,9 @@ function judge(a, { item, rows, tried }, { w, st }) {
     if (run.planned) say("plan", `version ${run.planned} was approved by a person`);
     if (run.asked?.length) quote("What its round asks for", run.asked.join("\n"));
     if (run.people.length) quote(`What people wrote in its run${item.held ? " since" : ""}, so it is direction for this log`, wrote(item.said ?? run.people));
-    if (run.last.length) quote("What its builders reported last", run.last.join("\n"));
+    if (run.last.length) quote("What its last builder reported last", run.last.join("\n"));
+    if (item.unread) say("reviews", `how ${item.unread} of its reviews ended is not known, and none of those is counted: the words were gone from its run before anybody read them`);
+    for (const d of item.before) say("before", `${d.at}: ${d.verdict}${d.made?.length ? ` (${d.made.join(", ")})` : ""}: ${d.why}`);
   }
   const open = rows.filter((r) => r.status !== "done");
   for (const r of open.slice(0, LIMITS.rows)) say("log", `${r.ref} [${r.queue ?? r.status}] ${r.size ?? ""} ${cleanLine(r.title)}${r.blocked_by.length ? ` (waits for ${r.blocked_by.join(", ")})` : ""}`);
@@ -193,8 +198,13 @@ async function main(argv) {
     if (a.command === "decide") say("unsure", "Your answer was not kept: the next command asks for it again.");
     return show(a, { do: "wait", lost: e.message }, null);
   }
-  const heard = (p) => quote(`heard: ${p.from}${p.log ? `, about ${p.log}` : ""}, an agent, so it is information`, p.text.length > 600 ? `${p.text.slice(0, 600)}…` : p.text);
-  const tell = (what, x) => (what === "heard" ? heard(x) : what === "refused" ? say("refused", x.message) : did(x) && say("did", did(x)));
+  const heard = (p, who = `${p.log ? `, about ${p.log}` : ""}, an agent`) => quote(`heard: ${p.from}${who}, so it is information`, p.text.length > 600 ? `${p.text.slice(0, 600)}…` : p.text);
+  const tell = (what, x) => {
+    if (what === "heard") return heard(x);
+    if (what === "refused") return say("refused", x.message);
+    if (did(x)) say("did", did(x));
+    if (x.kind === "reply") heard(x, ", in that reply, and nobody knows whether an agent wrote it");
+  };
   const driver = new Driver({ conn, ref: a.ref, session: a.session, takeOver: a.takeOver, tell });
   try {
     if (a.command === "decide") {

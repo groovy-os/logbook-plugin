@@ -1,9 +1,10 @@
 // A project being built, in memory: its logs, its place in the queue, the runs, the
 // conversation and the documents, as far as a driver can see or change them, and
-// what people, their Mac and the builders do to it. recorded.json is the same story
-// played on a real Logbook, and recorded-ways.json every way a run can stand with what
-// each button answers there; project-tools.test.mjs and project-endings.test.mjs play
-// both here and compare. People, app and logs are invented.
+// what people, their Mac and the builders do to it. Three things were played on a real
+// Logbook too, and the tests play them here and compare: recorded.json, one build with
+// every tool; recorded-changes.json, every change of state, one call at a time; and
+// recorded-ways.json, every way a run can stand with what each button answers there.
+// People, app and logs are invented.
 //
 // `tool(name, args, who)` answers as Logbook's tool does: an object, or a sentence.
 // Everything else is somebody's doing: go, start, merge, post, … `clock.now` is the
@@ -44,19 +45,22 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
   /** Somebody else's agent has built on it: Logbook holds it for them, and a send back doesn't change that. */
   const others = (run) => run && !run.closed && run.people.some((p) => p.who !== build.owner && builds(p));
   const builds = (p) => !["lead", "reviewer", "observer"].includes(p.role);
-  const heard = (run) => Math.max(run.reported, run.waited ?? 0);
+  /** When Logbook last heard of a builder: its start, what it reported, and a question or a plan, asked or settled. */
+  const heard = (l) => Math.max(l.queue.started ?? 0, l.run?.reported ?? 0, l.run?.heard ?? 0, l.run?.waited ?? 0);
   function settle() {
     if (!build || build.state !== "building") return;
     for (const l of items) {
       if (l.before) continue;
       l.queue ??= { state: "waiting", at: ++ids };
       const q = l.queue;
-      if (l.status === "done" && !["done", "removed", "failed"].includes(q.state)) Object.assign(q, q.state === "running" || q.code === "quiet" ? { state: "done" } : { state: "removed", code: "build_log_done" });
+      if (l.status === "done" && !["done", "removed", "failed", "claimed"].includes(q.state)) Object.assign(q, q.state === "running" || q.code === "quiet" ? { state: "done" } : { state: "removed", code: "build_log_done" });
       if (q.state === "waiting" && openBlockers(l).length) Object.assign(q, { state: "held", code: "blocked" });
       if (q.state === "held" && q.code === "blocked" && !openBlockers(l).length) Object.assign(q, { state: "waiting", code: null });
       if (q.state === "waiting" && !q.anyway && (others(l.run) || atWork(l.run))) Object.assign(q, { state: "held", code: "teammate", message: `${NAMES[l.run.people.find((p) => p.who !== build.owner)?.who ?? build.owner]} is already working on ${l.ref}. Start it anyway to join their run, or remove it.` });
-      if (q.state === "running" && !waits(l.run) && clock.now - heard(l.run) >= HOUR) Object.assign(q, { state: "held", code: "quiet" });
-      if (["running", "done"].includes(q.state) && l.run?.state === "ready_for_review") (q.state = "done"), l.run.people.filter((p) => p.who === build.owner).forEach((p) => (p.over = true));
+      if (q.state === "running" && !waits(l.run) && clock.now - heard(l) >= HOUR) Object.assign(q, { state: "held", code: "quiet" });
+      // it is built once it is reported ready after its start: a run can still say so from the time before
+      if ((q.state === "running" || q.code === "quiet") && l.run?.state === "ready_for_review" && l.run.ready >= q.started) Object.assign(q, { state: "done", code: null });
+      if (q.state === "done" && l.run?.state === "ready_for_review") l.run.people.filter((p) => p.who === build.owner).forEach((p) => (p.over = true));
     }
     if (items.every((l) => l.status === "done")) Object.assign(build, { state: "done", ended: iso() });
   }
@@ -76,7 +80,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
   };
   function stands() {
     const is = (test) => items.filter((l) => l.queue && test(l)).map((l) => l.ref);
-    const running = is((l) => l.queue.state === "running" && !waits(l.run));
+    const running = is((l) => l.queue.state === "claimed" || (l.queue.state === "running" && !waits(l.run)));
     const asked = is((l) => l.queue.state === "running" && waits(l.run));
     const queued = is((l) => l.queue.state === "waiting");
     const code = build.state === "paused" ? "paused" : build.state !== "building" ? "over" : running.length ? "running" : asked.length ? "needs_person" : queued.length ? "waiting_for_mac" : "needs_person";
@@ -92,7 +96,13 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
   };
 
   // -- runs ---------------------------------------------------------------------
-  const openRun = (l) => (l.run && !l.run.closed ? l.run : (l.run = { id: id("run"), state: "working", round: 1, source: null, asks: null, reviews: 0, questions: [], reported: clock.now, people: [], closed: false, steps: [], summary: null, plan: null }));
+  /** A log's run is opened by the first who comes to work on it, and says nothing until somebody reports. */
+  const openRun = (l, who) => {
+    if (l.run && !l.run.closed) return l.run;
+    l.run = { id: id("run"), state: null, round: 1, source: null, asks: null, questions: [], reported: null, people: [], closed: false, steps: [], summary: null, plan: null };
+    milestone(l, "started", `${l.ref} was started by claude (${NAMES[who]}).`);
+    return l.run;
+  };
   const join = (run, who, session, role) => {
     let p = run.people.find((x) => x.session === session && x.who === who);
     if (!p) run.people.push((p = { who, session, joined: clock.now, steps: [] }));
@@ -105,12 +115,13 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
   const atWork = (run) => run && !run.closed && run.people.some((p) => builds(p) && !p.ended && !p.over && clock.now - p.active < HOUR && p.active > (run.opened ?? 0));
   function report(a, who) {
     const l = byRef(a.ref);
-    if (!l?.run || l.run.closed) return no("no_open_run", `${a.ref} has no open run. ${NOTHING}`);
+    // one that is over still answers whoever was on it
+    if (!l?.run || (l.run.closed && !l.run.people.some((x) => x.who === who && x.session === a.session))) return no("no_open_run", `${a.ref} has no open run. ${NOTHING}`);
     const run = l.run;
     const p = join(run, who, a.session, a.role);
-    const lead = p.role === "lead";
-    const did = Boolean(a.state || a.questions || a.review || a.steps || a.pr || a.withdraw);
-    if (!lead || did) run.reported = clock.now;
+    // a question, a stage or a goodbye alone is no report
+    if (a.state || a.review || a.steps || a.pr || a.summary) run.reported = clock.now;
+    if (a.questions || a.stages) run.heard = clock.now;
     for (const s of a.steps ?? []) {
       run.steps.push(s.kind);
       p.steps.push({ ...s, at: clock.now });
@@ -118,6 +129,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       if (s.kind === "review") milestone(l, "reviewed", `${l.ref} was reviewed${round ? `, round ${round}` : ""}. Reported by claude (${NAMES[who]}).`);
     }
     if (a.state) run.state = a.state;
+    if (a.state === "ready_for_review") run.ready = clock.now;
     if (a.pr) run.pr = "open";
     if (a.summary) run.summary = a.summary;
     for (const x of a.stages ?? []) run.plan.stages.filter((y) => y.key === x.key && y.state !== "done").forEach((y) => (y.state = x.state)); // done stays done
@@ -148,9 +160,9 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     for (const k of run.steps) counts[k] = (counts[k] ?? 0) + 1;
     const of = (state) => run.questions.filter((q) => q.state === state);
     return {
-      ref: l.ref, run: { id: run.id, status: "open", main_log: l.ref, ...(run.round > 1 && { round: { number: run.round, source: run.source, asks: run.asks, note: "" } }) }, logs: [l.ref], summary: run.summary, state: run.state, pr: run.pr ? "acme/plots#11" : null,
-      steps: { total: run.steps.length, stored: run.steps.length, not_stored: 0, cap: 500, by_kind: counts }, criteria: [], risks: [], touches: [], reported_at: iso(run.reported), ...(run.round > 1 && { round: run.round }),
-      ...(waits(run) && { waiting_on_person: true }), ...(run.plan && { plan: { log: l.ref, version: 1, stages: run.plan.stages.length, approval: run.plan.approval, stage_states: run.plan.stages.map((x) => ({ key: x.key, ...(x.state && { state: x.state }) })) } }),
+      ref: l.ref, run: { id: run.id, status: run.closed ? "merged" : "open", main_log: l.ref, ...(run.round > 1 && { round: { number: run.round, source: run.source, asks: run.asks, note: "" } }) }, logs: [l.ref], summary: run.summary, state: run.state, pr: run.pr ? "acme/plots#11" : null,
+      steps: { total: run.steps.length, stored: run.steps.length, not_stored: 0, cap: 500, by_kind: counts }, criteria: [], risks: [], touches: [], reported_at: run.reported && iso(run.reported), ...(run.round > 1 && { round: run.round }),
+      ...(waits(run) && { waiting_on_person: true }), ...(run.plan && { plan: { log: l.ref, version: 1, stages: run.plan.stages.length, written_at: run.plan.written_at, approval: run.plan.approval, stage_states: run.plan.stages.map((x) => ({ key: x.key, ...(x.state && { state: x.state }) })) } }),
       ...(run.questions.length && { waiting_on_person: waits(run), questions: { note: "", open: of("open").map((q) => ({ id: q.id, question: q.question, asked_by: `claude (${NAMES[q.by]})`, asked_at: q.at })), answered: of("answered").map((q) => q.id), withdrawn: of("withdrawn").map((q) => q.id), closed: [] } }),
       reported: { steps: { stored: 0, duplicate: 0, not_stored: 0 }, criteria: 0, attached: [], opened: false, ...(review && { review }), ...(a.withdraw && { questions: { asked: [], already_asked: [], withdrawn, refused: [] } }) },
     };
@@ -169,7 +181,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     const fail = (code, text) => no(code, `${text} ${NOTHING}`);
     if (q.state === "removed" && action === "send_back") return fail("a_persons", `A person decides about ${log}.`);
     if (l.status === "done" && action === "send_back") return fail("not_open", `${log} is done, archived or no longer in this project.`);
-    if (q.state === "running") return fail("started", `${log} is being built, so it can't be ${{ hold: "held", move: "moved", send_back: "sent back" }[action]}.`);
+    if (["running", "claimed"].includes(q.state)) return fail("started", `${log} is being built, so it can't be ${{ hold: "held", move: "moved", send_back: "sent back" }[action]}.`);
     if (action !== "send_back" && ["done", "removed", "failed"].includes(q.state)) return fail("finished", `${log} is ${q.state} in the queue, so there is nothing to ${action}.`);
     if (action === "hold") {
       if (q.state === "paused") return fail("a_persons", "A person holds it.");
@@ -227,10 +239,10 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       return { total: all.length, returned: all.length, offset: 0, items: all.map((l) => ({ ref: l.ref, title: l.title, work_project: "PRJ-4", size: l.size, status: l.status, priority: "medium", created_by: "Ana", updated: iso() })) };
     },
     pull_item(a, who) {
-      const l = byRef(a.query);
-      if (!l) return `No item ${a.query}`;
-      if (a.claim) (join(openRun(l), who, a.session), (l.status = "in_progress"));
-      const people = (l.run?.people ?? []).filter((p) => p.session !== a.session);
+      const l = a.external_id ? items.find((x) => x.external_id === a.external_id) : byRef(a.query);
+      if (!l) return a.external_id ? `No item with external_id "${a.external_id}"` : `No item ${a.query}`;
+      if (a.claim) (join(openRun(l, who), who, a.session), l.status === "backlog" && (l.status = "in_progress"));
+      const people = (l.run?.closed ? [] : (l.run?.people ?? [])).filter((p) => p.session !== a.session);
       return {
         ref: l.ref, title: l.title, work_project: "PRJ-4", status: l.status, priority: "medium", description: l.description, links: [], tasks: [], notes: [], ...(l.blocked_by.length && { blocked_by: l.blocked_by.map((r) => `${r} [${byRef(r).status}] ${byRef(r).title}`) }),
         ...(people.length && { others_on_run: { about: "", participants: people.map((p) => ({ person: NAMES[p.who], agent: `claude (${NAMES[p.who]})`, ...(p.who === who && { your_other_agent: true }), joined_at: iso(p.joined), last_active_at: iso(p.active), reported: { last_steps: p.steps.slice(-3).map((s) => ({ kind: s.kind, text: s.text, at: iso(s.at) })), ...(p.role && { role: p.role }) }, ...(p.ended && { ended_at: iso(p.ended) }) })) } }),
@@ -270,10 +282,11 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       const l = byRef(a.ref_or_run_id);
       return { run_id: l.run?.id ?? null, ref: l.ref, status: l.run ? (l.run.closed ? "merged" : "open") : null, sessions: [], events: structuredClone(l.said ?? []), since: l.said?.at(-1)?.seq ?? 0 };
     },
-    write_plan(a) {
+    write_plan(a, who) {
       const { run } = byRef(a.ref);
-      run.plan = { approval: run.plansWait ? "waiting" : "not_needed", stages: a.stages.map((x) => ({ key: x.key })) };
-      run.reported = clock.now;
+      run.plan = { written_at: iso(), approval: plansWait ? "waiting" : "not_needed", stages: a.stages.map((x) => ({ key: x.key })) };
+      run.heard = clock.now;
+      join(run, who, a.session);
       return { ref: a.ref, written: true, plan: { log: a.ref, version: 1, stages: a.stages.length, written_at: iso(), approval: run.plan.approval } };
     },
     message_run(a, who) {
@@ -310,7 +323,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     pause: () => (build.state = "paused"),
     goOn: () => (build.state = "building"),
     stop() {
-      for (const l of items) if (["waiting", "held", "paused"].includes(l.queue?.state)) l.queue = { state: "removed", code: "build_stopped" };
+      for (const l of items) if (["waiting", "claimed", "running", "held", "paused"].includes(l.queue?.state)) l.queue = { state: "removed", code: "build_stopped" };
       Object.assign(build, { state: "stopped", ended: iso() });
     },
     /** Somebody answers one of Ana's posts: it goes to her agents alone, in front of the next three answers they get, and nothing in it says who wrote it. */
@@ -341,7 +354,8 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
           if (!run || run.closed || run.state !== "ready_for_review") return no("not_ready_for_review", `Only a run that is ready for review can be sent back. ${NOTHING}`);
           wrote(l, "send_back", who, { text: note });
           nextRound(run, "person", { from: "person", by: NAMES[who], at: iso(), text: note });
-          l.queue = who === build.owner ? { state: "waiting", at: ++ids } : { state: "held", code: "sent_back", at: ++ids, message: `${NAMES[who]} sent ${log} back for round ${run.round} (round ${run.round - 1} was ready for review). Resume it to start the build again, or remove it.` };
+          // started again already: whoever has it goes on, in the new round
+          if (q.state !== "running") l.queue = who === build.owner ? { state: "waiting", at: ++ids } : { state: "held", code: "sent_back", at: ++ids, message: `${NAMES[who]} sent ${log} back for round ${run.round} (round ${run.round - 1} was ready for review). Resume it to start the build again, or remove it.` };
           return { ok: true };
         },
         answer() {
@@ -356,7 +370,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
         approve() {
           if (!run?.plan) return no("no_plan", `${log} has no plan yet.`);
           if (run.plan.approval === "not_needed") return no("not_waiting", "Version 1 needs no approval.");
-          if (run.plan.approval === "waiting") [run.plan.approval, run.waited] = ["approved", clock.now];
+          if (run.plan.approval === "waiting") ([run.plan.approval, run.waited] = ["approved", clock.now]), wrote(l, "plan_decision", who, { text: "" });
           return { ok: true };
         },
         merge: () => (self.merge({ log }), { ok: true }),
@@ -367,6 +381,8 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       return r;
     },
     sendBack: ({ log, ...more }) => self.press("send back", log, more),
+    queueAgain: ({ log }) => self.press("queue again", log),
+    startAnyway: ({ log }) => self.press("start anyway", log),
     resume: ({ log }) => self.press("resume", log),
     plansWait: ({ on }) => (plansWait = on),
     approve: ({ log }) => self.press("approve", log),
@@ -376,22 +392,31 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     answer: ({ log, choice = "The first.", ...more }) => self.press("answer", log, { choice, ...more }),
     edit: (f) => Object.assign(project, f),
     // -- what their Mac and the builders do
-    /** The next log in line gets a builder: { log, session }, or null. */
-    start({ session } = {}) {
+    /** Their app takes the next log in line: { log }, or null. */
+    take() {
       settle();
       if (build?.state !== "building") return null;
       const l = items.filter((x) => x.queue?.state === "waiting").sort((a, b) => a.queue.at - b.queue.at)[0];
-      if (!l) return null;
-      l.queue.state = "running";
-      l.status = "in_progress";
-      const run = openRun(l);
-      Object.assign(run, { reported: clock.now, state: "working", plansWait });
-      const s = session ?? id("builder");
-      l.queue.anyway = false;
-      join(run, build.owner, s);
-      if (!run.told) milestone(l, "started", `${l.ref} was started by claude (${NAMES[build.owner]}).`);
-      run.told = true;
-      return { log: l.ref, session: s };
+      return l ? (Object.assign(l.queue, { state: "claimed", anyway: false }), { log: l.ref }) : null;
+    },
+    /** It opens a session for the builder, before that one has done a thing, or leaves that to its claim. */
+    open: ({ log, session }) => join(openRun(byRef(log), build.owner), build.owner, session),
+    /** It says that the builder is started. What the log's run says stays as it was, and a stuck log stays stuck. */
+    went({ log }) {
+      const l = byRef(log);
+      if (l.queue.state !== "claimed") return no("not_claimed", "Nobody has taken it.");
+      Object.assign(l.queue, { state: "running", started: clock.now });
+      if (l.status === "backlog") l.status = "in_progress";
+      return { ok: true };
+    },
+    /** All that happens until a builder has claimed its log: { log, session }, or null. It has reported nothing by then. */
+    start({ session = id("builder") } = {}) {
+      const { log } = self.take() ?? {};
+      if (!log) return null;
+      self.open({ log, session });
+      self.went({ log });
+      self.tool("pull_item", { query: log, claim: true, session }, build.owner);
+      return { log, session };
     },
     /** An app could not start it, or may not: whoever it was given to is gone. */
     hold({ log, reason, message }) {
