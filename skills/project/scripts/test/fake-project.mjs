@@ -1,0 +1,348 @@
+// A project being built, in memory: its logs, its place in the queue, the runs, the
+// conversation and the documents, as far as a driver can see or change them, and
+// what people, their Mac and the builders do to it. recorded.json is the same story
+// played on a real Logbook; project-tools.test.mjs plays it here and compares what
+// both answer. People, app and logs are invented.
+//
+// `tool(name, args, who)` answers as Logbook's tool does: an object, or a sentence.
+// Everything else is somebody's doing: go, start, merge, post, … `clock.now` is the
+// time, and only the test moves it.
+
+const MIN = 60_000;
+export const HOUR = 60 * MIN;
+const NAMES = { ana: "Ana", bo: "Bo" };
+const no = (error, message) => ({ error, message });
+const NOTHING = "Nothing was written.";
+
+export function fakeProject({ logs, done = "- People can rent a plot.\n- They can cancel it.", start = Date.parse("2026-12-28T10:00:00.000Z") }) {
+  const clock = { now: start };
+  const iso = (t = clock.now) => new Date(t).toISOString();
+  const items = []; // { ref, title, size, status, description, blocked_by, external_id, reason, queue, run, backs }
+  const project = { ref: "PRJ-4", title: "Rent a plot online", goal: "People rent a plot.", done_statement: done, status: "open", finds: [], specs: new Map() };
+  const posts = [];
+  const spent = { queue: new Map(), posts: new Map() };
+  let build = null;
+  let ids = 0;
+  let plansWait = false; // the setting of whoever pressed Go: a builder's plan waits for a person
+  const id = (what) => `${what}-${(ids += 1)}`;
+  const byRef = (ref) => items.find((l) => l.ref === ref);
+  /** Something written in a log's own run; an agent's stands under its person's name too, and only `client` and `agent` tell. */
+  const wrote = (l, kind, who, body, agent) => (l.said ??= []).push({ seq: ++ids, at: iso(), kind, direction: "to_session", from: { type: "person", role: null, client: agent ? "mcp" : "mac", name: NAMES[who], session_id: null, ...(agent && kind === "message" && { agent: `claude (${NAMES[who]})` }) }, to_session: null, body });
+  const add = ({ title, size = "S", blocked_by = [], description = "", ...more }) => {
+    items.push({ ref: `LOG-${items.length + 1}`, title, size, status: "backlog", description, blocked_by: [...blocked_by], queue: null, run: null, backs: 0, ...more });
+    return items.at(-1);
+  };
+  for (const l of logs) add(l);
+  const say = (by, from, text, more = {}) => posts.push({ id: id("post"), at: iso(), by, from, ...more, text });
+  const milestone = (l, what, text) => say("logbook", "Logbook", text, { kind: "status", milestone: what, log: l.ref });
+
+  // -- the queue, brought up to date as a read does it ------------------------
+  const openBlockers = (l) => l.blocked_by.filter((r) => byRef(r)?.status !== "done");
+  const waits = (run) => Boolean(run && !run.closed && (run.questions.some((q) => q.state === "open") || run.plan === "waiting"));
+  const heard = (run) => Math.max(run.reported, run.waited ?? 0);
+  function settle() {
+    if (!build || build.state !== "building") return;
+    for (const l of items) {
+      if (l.before) continue;
+      l.queue ??= { state: "waiting", at: ++ids };
+      const q = l.queue;
+      if (l.status === "done" && !["done", "removed", "failed"].includes(q.state)) Object.assign(q, q.state === "running" ? { state: "done" } : { state: "removed", code: "build_log_done" });
+      if (q.state === "waiting" && openBlockers(l).length) Object.assign(q, { state: "held", code: "blocked" });
+      if (q.state === "held" && q.code === "blocked" && !openBlockers(l).length) Object.assign(q, { state: "waiting", code: null });
+      if (q.state === "running" && !waits(l.run) && clock.now - heard(l.run) >= HOUR) Object.assign(q, { state: "held", code: "quiet" });
+      if (q.state === "running" && l.run.state === "ready_for_review") (q.state = "done"), l.run.people.forEach((p) => (p.over = true));
+    }
+    if (items.every((l) => l.status === "done")) Object.assign(build, { state: "done", ended: iso() });
+  }
+  const SAYS = { quiet: "Its run has reported nothing for 60 minutes, so it no longer counts as running.", driver: "The agent driving the build held it.", no_consent: "You haven't allowed agents to start in this folder yet." };
+  const queueOf = (l) => {
+    const q = l.queue;
+    const why = q.code && ["held", "removed"].includes(q.state) ? { code: q.code, message: q.message ?? SAYS[q.code] ?? `Waiting on ${openBlockers(l).join(", ")}. It takes its turn by itself once that is done.` } : null;
+    return { ref: l.ref, status: l.status, queue: q.state, ...(why && { reason: why }), ...(q.state === "running" && waits(l.run) && { waiting_on_person: true }), ...(openBlockers(l).length && l.status !== "done" && { blocked_by: openBlockers(l) }) };
+  };
+  const wont = (l) => {
+    if (l.status === "done") return null;
+    if (l.queue?.state === "removed") return ["taken_out", "A person took it out of the build."];
+    if (l.queue?.state !== "done") return null;
+    if (l.run.closed) return ["reopened", "Its run ended, as merged or done, and the log is open."];
+    if (l.run.pr === "closed") return ["pull_request_closed", "Its pull request was closed without a merge."];
+    return l.run.state !== "ready_for_review" || waits(l.run) ? ["not_ready", "Its run doesn't say it is ready for review any more: a reviewer asked for changes, it waits for a person, or somebody works on it again."] : null;
+  };
+  function stands() {
+    const is = (test) => items.filter((l) => l.queue && test(l)).map((l) => l.ref);
+    const running = is((l) => l.queue.state === "running" && !waits(l.run));
+    const asked = is((l) => l.queue.state === "running" && waits(l.run));
+    const queued = is((l) => l.queue.state === "waiting");
+    const code = build.state === "paused" ? "paused" : build.state !== "building" ? "over" : running.length ? "running" : asked.length ? "needs_person" : queued.length ? "waiting_for_mac" : "needs_person";
+    const now = JSON.stringify([code, running, asked, queued, is((l) => ["held", "failed"].includes(l.queue.state))]);
+    if (build.stood !== now) Object.assign(build, { stood: now, since: iso() });
+    return { code, logs: { running, needs_person: asked, waiting_for_mac: queued }[code] ?? [], since: build.since };
+  }
+  const buildOf = () => {
+    settle();
+    const s = stands();
+    const not = items.map((l) => [l, wont(l)]).filter(([, w]) => w && build.state !== "stopped").map(([l, [code, message]]) => ({ ref: l.ref, code, message }));
+    return { id: build.id, state: build.state, owner: NAMES[build.owner], paused: build.state === "paused" ? "person" : null, ended_at: build.ended ?? null, plan_version: 1, usage_limit: null, at_once: 3, repos: [], stands: s, logs: items.filter((l) => l.queue).map(queueOf), ...(not.length && { wont_build: not }), actions: build.actions.slice(-10).reverse() };
+  };
+
+  // -- runs ---------------------------------------------------------------------
+  const openRun = (l) => (l.run && !l.run.closed ? l.run : (l.run = { id: id("run"), state: "working", round: 1, source: null, asks: null, reviews: 0, questions: [], reported: clock.now, people: [], closed: false, steps: [] }));
+  const join = (run, who, session, role) => {
+    let p = run.people.find((x) => x.session === session && x.who === who);
+    if (!p) run.people.push((p = { who, session, joined: clock.now, steps: [] }));
+    if (role) p.role = role;
+    Object.assign(p, { active: clock.now, ended: null });
+    return p;
+  };
+  const nextRound = (run, source, asks) => (run.steps.push("review"), Object.assign(run, { round: run.round + 1, source, asks, state: "working", opened: clock.now }));
+  /** The queue's own builder is over once its log is ready, until it is heard from in a later round. */
+  const atWork = (run) => run && !run.closed && run.people.some((p) => !["lead", "reviewer", "observer"].includes(p.role) && !p.ended && clock.now - p.active < HOUR && (!p.over || p.active > (run.opened ?? Infinity)));
+  function report(a, who) {
+    const l = byRef(a.ref);
+    if (!l?.run || l.run.closed) return no("no_open_run", `${a.ref} has no open run. ${NOTHING}`);
+    const run = l.run;
+    const p = join(run, who, a.session, a.role);
+    const lead = p.role === "lead";
+    const did = Boolean(a.state || a.questions || a.review || a.steps || a.pr || a.withdraw);
+    if (!lead || did) run.reported = clock.now;
+    for (const s of a.steps ?? []) (run.steps.push(s.kind), p.steps.push(s));
+    if (a.state) run.state = a.state;
+    if (a.pr) run.pr = "open";
+    const withdrawn = [];
+    for (const q of a.questions ?? []) if (!run.questions.some((x) => x.id === q.id)) (run.questions.push({ ...q, state: "open", by: who, at: iso() }), wrote(l, "question", who, { text: q.question, question: { id: q.id } }, true));
+    for (const x of a.withdraw ?? []) {
+      const q = run.questions.find((y) => y.id === x && y.by === who);
+      if (q?.state === "open") (Object.assign(q, { state: "withdrawn" }), (run.waited = clock.now));
+      if (q) withdrawn.push(x);
+    }
+    let review;
+    if (a.review) {
+      const bad = a.review.verdict === "changes_requested";
+      milestone(l, "reviewed", `${l.ref} was reviewed by claude (${NAMES[who]}), round ${run.round}: ${bad ? "changes requested" : "passed"}.`);
+      review = { round: run.round, verdict: a.review.verdict, recorded: "new" };
+      run.steps.push("review");
+      if (bad && run.round < 3) {
+        nextRound(run, "review", { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), reviews: [{ from: "agent", agent: `claude (${NAMES[who]})`, verdict: "changes_requested", summary: a.review.summary, required_changes: a.review.required_changes ?? [], advice: [], reported_at: iso(), changed_at: null }] });
+        review.opened = run.round;
+      } else if (bad) review.to_person = true;
+    }
+    if (a.session_ended) p.ended = clock.now;
+    const counts = {};
+    for (const k of run.steps) counts[k] = (counts[k] ?? 0) + 1;
+    const of = (state) => run.questions.filter((q) => q.state === state);
+    return {
+      ref: l.ref, run: { id: run.id, status: "open", main_log: l.ref, ...(run.round > 1 && { round: { number: run.round, source: run.source, asks: run.asks, note: "" } }) }, logs: [l.ref], summary: null, state: run.state, pr: run.pr ? "acme/plots#11" : null,
+      steps: { total: run.steps.length, stored: run.steps.length, not_stored: 0, cap: 500, by_kind: counts }, criteria: [], risks: [], touches: [], reported_at: iso(run.reported), ...(run.round > 1 && { round: run.round }),
+      ...(waits(run) && { waiting_on_person: true }), ...(run.plan && { plan: { log: l.ref, version: 1, approval: run.plan } }),
+      ...(run.questions.length && { waiting_on_person: waits(run), questions: { note: "", open: of("open").map((q) => ({ id: q.id, question: q.question, asked_by: `claude (${NAMES[q.by]})`, asked_at: q.at })), answered: of("answered").map((q) => q.id), withdrawn: of("withdrawn").map((q) => q.id), closed: [] } }),
+      reported: { steps: { stored: 0, duplicate: 0, not_stored: 0 }, criteria: 0, attached: [], opened: false, ...(review && { review }), ...(a.withdraw && { questions: { asked: [], already_asked: [], withdrawn, refused: [] } }) },
+    };
+  }
+
+  // -- the driver's hand on the queue ---------------------------------------------
+  function queue({ action, log, after, reason, key }, who) {
+    if (!build || !["building", "paused"].includes(build.state)) return no("not_building", `PRJ-4 is not being built. ${NOTHING}`);
+    if (who !== build.owner) return no("not_yours", `PRJ-4 is being built by someone else. ${NOTHING}`);
+    settle();
+    const l = byRef(log);
+    if (!l?.queue) return no("not_in_build", `${log} is not in this build. ${NOTHING}`);
+    const what = JSON.stringify([action, log, after ?? null, reason]);
+    if (spent.queue.has(key)) return spent.queue.get(key) === what ? { changed: false, ref: "PRJ-4", action, log } : no("key_reused", `That "key" names another decision of this build. Give this one its own. ${NOTHING}`);
+    const q = l.queue;
+    const fail = (code, text) => no(code, `${text} ${NOTHING}`);
+    if (q.state === "removed" && action === "send_back") return fail("a_persons", `A person decides about ${log}.`);
+    if (l.status === "done" && action === "send_back") return fail("not_open", `${log} is done, archived or no longer in this project.`);
+    if (q.state === "running") return fail("started", `${log} is being built, so it can't be ${{ hold: "held", move: "moved", send_back: "sent back" }[action]}.`);
+    if (action !== "send_back" && ["done", "removed", "failed"].includes(q.state)) return fail("finished", `${log} is ${q.state} in the queue, so there is nothing to ${action}.`);
+    if (action === "hold") {
+      if (q.state === "paused") return fail("a_persons", "A person holds it.");
+      Object.assign(q, { state: "held", code: "driver" });
+    } else if (action === "move") q.at = after ? byRef(after).queue.at + 0.5 : 0;
+    else if (q.state === "waiting" || q.code === "blocked") return fail("waiting", q.state === "waiting" ? `${log} is waiting for its turn already.` : `${log} waits for the logs that block it, and goes on by itself.`);
+    else if (q.code === "driver") Object.assign(q, { state: "waiting", code: null });
+    else if (q.state === "paused" || !["quiet", undefined, null].includes(q.code)) return fail("a_persons", `A person decides about ${log}.`);
+    else if (l.backs >= 3) return fail("needs_person", `${log} was sent back 3 times in this build, which is as often as an agent may. It needs a person now: say in the project what is wrong with it, and go on with the rest.`);
+    else if (atWork(l.run) && q.state !== "failed") return fail("agent_at_work", `Somebody is at work on ${log}. Try again once their session has ended, or an hour after they were last heard from.`);
+    else {
+      l.backs += 1;
+      if (l.run && !l.run.closed && l.run.state === "ready_for_review") nextRound(l.run, "driver", { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), text: reason });
+      Object.assign(q, { state: "waiting", code: null });
+    }
+    spent.queue.set(key, what);
+    build.actions.push({ action, ref: log, after: after ?? null, reason, by: `claude (${NAMES[who]})`, at: iso() });
+    return { changed: true, ref: "PRJ-4", action, log };
+  }
+
+  const view = (s) => ({ name: s.name, version: s.version, size: s.text.length, for_agents: s.for_agents, summary: s.summary, saved_by: s.saved_by, saved_at: s.saved_at });
+  const cursor = (i) => Buffer.from(`c${i}`).toString("base64url");
+  const place = (c) => Number(Buffer.from(c, "base64url").toString().slice(1));
+  const tools = {
+    whoami: (_, who) => ({ name: NAMES[who], email: `${who}@acme.test`, orgRole: "admin", project: { slug: "plots", name: "Plots" } }),
+    get_project(a) {
+      if (a.spec) {
+        const all = project.specs.get(a.spec);
+        const s = all?.[(a.spec_version ?? all.length) - 1];
+        return s ? { ref: "PRJ-4", spec: { ...view(s), latest_version: all.length, text: s.text } } : no("not_found", `PRJ-4 has no spec "${a.spec}". Nothing was read.`);
+      }
+      const { specs, finds, ...p } = project;
+      return { ...p, launch_on: null, people: [], repos: ["acme/plots"], created_by: "Ana", created_at: iso(start), updated_at: iso(), finds, specs: [...specs.values()].map((v) => view(v.at(-1))), plan: { version: 1, state: "accepted", epics: 0, logs: logs.length, size: 1, written_by: "Ana", written_at: iso(start), copy_of: null, accepted: { by: "Ana", at: iso(start), complete: true }, sent_back: null }, added_after_start: [], ...(build && { build: buildOf() }) };
+    },
+    update_project(a, who) {
+      if (a.queue) return queue(a.queue, who);
+      if (a.add_find) return (project.finds.push({ number: project.finds.length + 1, ...a.add_find, found_by: `claude (${NAMES[who]})`, at: iso() }), { changed: true, find: project.finds.at(-1) });
+      const s = a.save_spec;
+      const had = project.specs.get(s.name) ?? [];
+      if (s.expected_version !== undefined && s.expected_version !== had.length) return { ...no("version_conflict", `"${s.name}" is at version ${had.length} now. ${NOTHING}`), current_version: had.length };
+      if (had.at(-1)?.text === s.text) return { changed: false, spec: { new_version: false, ...view(had.at(-1)) } };
+      project.specs.set(s.name, [...had, { name: s.name, version: had.length + 1, text: s.text, for_agents: s.for_agents, summary: s.summary, saved_by: `claude (${NAMES[who]})`, saved_at: iso() }]);
+      return { changed: true, spec: { new_version: true, ...view(project.specs.get(s.name).at(-1)) } };
+    },
+    read_project_channel(a) {
+      const limit = a.limit ?? 50;
+      const from = a.after === undefined ? null : place(a.after);
+      const page = from !== null ? posts.slice(from, from + limit) : posts.slice(0, a.before ? place(a.before) : undefined).slice(-limit).reverse();
+      const end = from !== null ? from + page.length : posts.length;
+      const first = (a.before ? place(a.before) : posts.length) - page.length;
+      return { ref: "PRJ-4", note: "", posts: structuredClone(page), ...(end > 0 && !a.before && { cursor: cursor(end) }), ...(from !== null ? { more: end < posts.length } : first > 0 && { older: cursor(first) }) };
+    },
+    list_backlog(a) {
+      const all = items.filter((l) => a.include_done || l.status !== "done");
+      return { total: all.length, returned: all.length, offset: 0, items: all.map((l) => ({ ref: l.ref, title: l.title, work_project: "PRJ-4", size: l.size, status: l.status, priority: "medium", created_by: "Ana", updated: iso() })) };
+    },
+    pull_item(a, who) {
+      const l = byRef(a.query);
+      if (!l) return `No item ${a.query}`;
+      const people = (l.run?.people ?? []).filter((p) => p.session !== a.session);
+      return {
+        ref: l.ref, title: l.title, work_project: "PRJ-4", status: l.status, priority: "medium", description: l.description, links: [], tasks: [], notes: [], ...(l.blocked_by.length && { blocked_by: l.blocked_by.map((r) => `${r} [${byRef(r).status}] ${byRef(r).title}`) }),
+        ...(people.length && { others_on_run: { about: "", participants: people.map((p) => ({ person: NAMES[p.who], agent: `claude (${NAMES[p.who]})`, ...(p.who === who && { your_other_agent: true }), joined_at: iso(p.joined), last_active_at: iso(p.active), reported: { last_steps: p.steps.slice(-3).map((s) => ({ kind: s.kind, text: s.text, at: iso(p.active) })), ...(p.role && { role: p.role }) }, ...(p.ended && { ended_at: iso(p.ended) }) })) } }),
+      };
+    },
+    report_run: report,
+    create_item(a, who) {
+      const had = a.external_id && items.find((l) => l.external_id === a.external_id);
+      if (had) return { existing: true, ref: had.ref, work_project: "PRJ-4", item: { ref: had.ref } };
+      const strange = (a.blocked_by ?? []).find((n) => !byRef(`LOG-${n}`));
+      if (strange) return `Error: No LOG-${strange} on this board. Blockers must be logs on the same board.`;
+      if (!a.size) return "Error: `size` is required for logs (S/M/L/XL). If this decomposes into shippable pieces, pass kind:'epic' and omit size.";
+      if (!a.reason) return no("scope_locked", `PRJ-4's plan is accepted, so a log needs a reason. ${NOTHING}`);
+      const l = add({ title: a.title, size: a.size, description: a.description, blocked_by: (a.blocked_by ?? []).map((n) => `LOG-${n}`), external_id: a.external_id, reason: a.reason, by: who });
+      return { existing: false, ref: l.ref, work_project: "PRJ-4", item: { ref: l.ref } };
+    },
+    update_item(a, who) {
+      const l = byRef(`LOG-${a.number}`);
+      if (!l) return `No item LOG-${a.number}`;
+      if (a.blocked_by) {
+        const on = a.blocked_by.map((n) => `LOG-${n}`);
+        const strange = on.find((r) => !byRef(r));
+        if (strange) return `Error: No ${strange} on this board. Blockers must be logs on the same board.`;
+        const reach = (r, to) => r === to || byRef(r).blocked_by.some((x) => reach(x, to));
+        const round = on.find((r) => reach(r, l.ref));
+        if (round) return `Error: That would be a cycle: ${round} already waits on ${l.ref}.`;
+        l.blocked_by = on;
+      }
+      if (a.description !== undefined) l.description = a.description;
+      if (a.status && a.status !== l.status) {
+        l.status = a.status;
+        if (a.status === "stuck") milestone(l, "stuck", `${l.ref} was marked stuck by claude (${NAMES[who]}).`);
+      }
+      return `Updated ${l.ref} — status: ${l.status}, priority: medium${a.blocked_by ? `, blocked by: ${l.blocked_by.join(", ") || "nothing"}` : ""}`;
+    },
+    read_run_channel(a) {
+      const l = byRef(a.ref_or_run_id);
+      return { run_id: l.run?.id ?? null, ref: l.ref, status: l.run ? (l.run.closed ? "closed" : "open") : null, sessions: [], events: structuredClone(l.said ?? []), since: l.said?.at(-1)?.seq ?? 0 };
+    },
+    write_plan(a) {
+      const { run } = byRef(a.ref);
+      run.plan = run.plansWait ? "waiting" : null;
+      return { ref: a.ref, written: true, plan: { log: a.ref, version: 1, stages: a.stages.length, written_at: iso(), approval: run.plan } };
+    },
+    message_run(a, who) {
+      const l = byRef(a.ref_or_run_id);
+      wrote(l, "message", who, { text: a.text }, true);
+      return { run_id: l.run.id, ref: l.ref, seq: ids, kind: "message", to_session: null, text: a.text, kept: true };
+    },
+    send_message(a, who) {
+      const what = JSON.stringify([a.body, a.kind, a.item ?? null]);
+      if (spent.posts.has(a.key)) return spent.posts.get(a.key) === what ? "Already posted in PRJ-4's conversation under that `key`, so nothing was posted now." : "Error: you used that `key` for a post that says something else. Nothing was sent. Send this one with a new key.";
+      if (a.key) spent.posts.set(a.key, what);
+      say("agent", `claude (${NAMES[who]})`, a.body, { ...(a.from && { from_session: a.from }), kind: a.kind ?? "note", ...(a.kind !== "status" && { audience: a.audience ?? "agents" }), ...(a.item && { log: `LOG-${a.item}` }) });
+      return a.kind === "status" ? "Posted in PRJ-4's conversation. People see it there; it is never put into another agent's replies." : "Posted in PRJ-4's conversation. 1 teammate can read it in their Logbook app and browser too.";
+    },
+  };
+
+  const self = {
+    clock, items, project, posts, spent, iso, get build() { return build; },
+    log: byRef,
+    tool: (name, args, who = "ana") => (tools[name] ? structuredClone(tools[name](args, who)) : `MCP error -32602: Tool ${name} not found`),
+    later: (time) => (clock.now += time),
+    // -- what people do
+    go({ who = "ana" } = {}) {
+      build = { id: id("build"), owner: who, state: "building", actions: [] };
+      spent.queue = new Map();
+      // what was merged before isn't in the new build, and what is built already is not built again
+      for (const l of items) {
+        const built = l.run && !l.run.closed && l.run.state === "ready_for_review";
+        Object.assign(l, { before: l.status === "done", queue: l.status === "done" ? null : { state: built ? "done" : "waiting", at: ++ids }, backs: 0 });
+        l.run?.people.forEach((x) => (x.over = true));
+      }
+      settle();
+    },
+    pause: () => (build.state = "paused"),
+    goOn: () => (build.state = "building"),
+    stop() {
+      for (const l of items) if (["waiting", "held", "paused"].includes(l.queue?.state)) l.queue = { state: "removed", code: "build_stopped" };
+      Object.assign(build, { state: "stopped", ended: iso() });
+    },
+    post: ({ body, who = "bo", on }) => say("person", NAMES[who], body, { kind: "note", audience: "everyone", ...(on && { log: on }) }),
+    sendBack({ log, note = "Once more." }) {
+      const l = byRef(log);
+      if (!l.run || l.run.closed) return;
+      wrote(l, "send_back", "ana", { text: note });
+      nextRound(l.run, "person", { from: "person", by: "Ana", at: iso(), text: note });
+      l.queue = { state: "waiting", at: ++ids };
+    },
+    resume: ({ log }) => Object.assign(byRef(log).queue, { state: "waiting", code: null, message: null }),
+    plansWait: ({ on }) => (plansWait = on),
+    approve: ({ log }) => Object.assign(byRef(log).run, { plan: "approved", waited: clock.now }),
+    pauseEntry: ({ log }) => Object.assign(byRef(log).queue, { state: "paused" }),
+    remove: ({ log }) => Object.assign(byRef(log).queue, { state: "removed" }),
+    write: ({ log, text, who = "ana" }) => wrote(byRef(log), "message", who, { text }),
+    answer({ log, choice = "The first.", note, who = "ana" }) {
+      const l = byRef(log);
+      for (const q of l.run.questions.filter((x) => x.state === "open")) {
+        Object.assign(q, { state: "answered" });
+        l.run.waited = clock.now;
+        wrote(l, "answer", who, { ...(note && { note }), text: choice, option: true, question: { id: q.id, text: q.question } });
+      }
+    },
+    edit: (f) => Object.assign(project, f),
+    // -- what their Mac and the builders do
+    /** The next log in line gets a builder: { log, session }, or null. */
+    start({ session } = {}) {
+      settle();
+      if (build?.state !== "building") return null;
+      const l = items.filter((x) => x.queue?.state === "waiting").sort((a, b) => a.queue.at - b.queue.at)[0];
+      if (!l) return null;
+      l.queue.state = "running";
+      l.status = "in_progress";
+      const run = openRun(l);
+      Object.assign(run, { reported: clock.now, state: "working", plansWait });
+      const s = session ?? id("builder");
+      join(run, build.owner, s);
+      if (!run.told) milestone(l, "started", `${l.ref} was started by claude (${NAMES[build.owner]}).`);
+      run.told = true;
+      return { log: l.ref, session: s };
+    },
+    hold: ({ log, reason, message }) => Object.assign(byRef(log).queue, { state: "held", code: reason, message }),
+    fail: ({ log }) => (Object.assign(byRef(log).queue, { state: "failed" }), (byRef(log).run.closed = true)),
+    merge({ log }) {
+      const l = byRef(log);
+      Object.assign(l, { status: "done" });
+      if (l.run) l.run.closed = true;
+      milestone(l, "merged", `${l.ref} was merged: acme/plots#101.`);
+      settle();
+    },
+  };
+  return self;
+}
