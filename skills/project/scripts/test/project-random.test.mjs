@@ -1,10 +1,13 @@
 // Builds nobody thought of: people, builders, reviewers and Logbook itself do things
-// at random, drivers are killed and replaced, answers get lost. What has to be true
-// is worked out here from what happened, never from the driver's record or its rules.
+// at random, drivers are killed and replaced, answers get lost. Builders report as
+// logbook:autopilot, logbook:build and logbook:loop do, and some reviewers give a
+// verdict. What has to be true is worked out here from what happened, never from the
+// driver's record or its rules.
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { HOUR, fakeProject } from "./fake-project.mjs";
+import { reviewText } from "./endings.mjs";
 import { Killed, command, said, state } from "./play.mjs";
 import { STATE_SPEC, stateText } from "../project-rules.mjs";
 
@@ -19,6 +22,17 @@ function dice(seed) {
   return { roll, chance: (p) => roll() < p, below: (n) => Math.floor(roll() * n), one: (list) => list[Math.floor(roll() * list.length)] };
 }
 
+const STAGES = ["plan", "build", "review", "package"];
+/** How a builder's work can go: each letter one thing it does, one a turn. */
+const WAYS = {
+  // reviews: c asked for changes, r said READY; then: R ready, L a part is left, S gives up, D dies, Q asks, N nobody reviews it
+  autopilot: ["rR", "crR", "ccrR", "cccrR", "rL", "crL", "ccccS", "ccccS", "S", "cS", "cD", "D", "QrR", "cQrR", "QcL", "QD", "cQS", "QS"],
+  build: ["RcrR", "RrR", "RccccS", "RcD", "D", "QRrR"],
+  loop: ["RcrR", "RccccS", "RcrR", "cD"],
+  // a reviewer's own verdict: p passed, x asked for changes
+  verdict: ["Vp", "Vp", "VxVp", "VxVxVx", "VxD", "Vx"],
+};
+
 /** One build with its people and builders; `turn()` is one thing that happens, or nothing. */
 function world(seed) {
   const d = dice(seed);
@@ -26,69 +40,121 @@ function world(seed) {
   const logs = Array.from({ length: n }, (_, i) => ({ title: `Log ${i + 1}`, blocked_by: i && d.chance(0.45) ? [`LOG-${1 + d.below(i)}`] : [] }));
   const p = fakeProject({ logs });
   p.later(MINUTE);
+  p.plansWait({ on: d.chance(0.2) });
   p.go();
-  const w = { p, d, builders: [], events: [], calm: false, posts: 0, finds: 0, asked: 0, failed: new Map(), person: null };
+  const w = { p, d, builders: [], events: [], calm: false, posts: 0, finds: 0, asked: 0, person: null, reviews: new Map(), left: new Set() };
   const note = (...x) => w.events.push([p.iso().slice(11, 19), ...x]);
-  const report = (log, session, more) => p.tool("report_run", { ref: log, session, ...more });
-  /** Failed for the last time an agent may try, as somebody who only watched would say. */
-  const spent = (log, why) => (w.failed.set(log, why), note("spent", log, why));
-  const alive = () => w.builders.filter((b) => p.log(b.log).queue?.state === "running" || (p.log(b.log).queue?.state === "done" && p.log(b.log).run.state === "working"));
+  /**
+   * Who only watched would count the same: the reviews that asked for changes since the
+   * round began that a person or an agent opened, or since somebody took the log up again
+   * after it had been set aside.
+   */
+  const heard = (log, said) => w.reviews.set(log, [...(w.reviews.get(log) ?? []), { at: p.clock.now, said, run: p.log(log).run.id }]);
+  w.count = (log, at = Infinity) => {
+    const all = (w.reviews.get(log) ?? []).filter((r) => (r.said === "over" ? r.at < at : r.at <= at));
+    return all.slice(all.findLastIndex((r) => r.said === "over") + 1).filter((r) => r.said === "changes").length;
+  };
+  const anew = (log) => w.reviews.has(log) && w.reviews.get(log).push({ at: p.clock.now, said: "over" });
+  const opened = new Map();
+  const report = (log, session, more, who) => p.tool("report_run", { ref: log, session, ...more }, who);
+  const alive = () => w.builders.filter((b) => !b.over && ["running", "done"].includes(p.log(b.log).queue?.state) && p.log(b.log).status !== "done" && !b.passed);
   /** Go, pressed again after a stop: everything is tried anew, but for what is built already. */
   w.again = () => {
+    p.later(1000);
     p.go();
     w.person = null;
     w.builders = w.builders.filter((b) => b.passed && p.log(b.log).queue?.state === "done");
-    for (const log of w.failed.keys()) if (p.log(log).queue?.state !== "done") w.failed.delete(log);
+    for (const l of p.items) if (l.queue && !(l.queue.state === "done" && w.reviews.get(l.ref)?.at(-1)?.said === "changes" && l.run.round >= 3)) anew(l.ref);
     note("go again");
   };
+
+  /** One thing a builder does, in the words of its skill. */
+  function step(b) {
+    const { log, by } = b;
+    const { run } = p.log(log);
+    const does = b.does[0];
+    b.does = b.does.slice(1);
+    note(by, does, log);
+    const say = (more) => report(log, b.session, more);
+    const stage = (key, done) => (run.plan && by === "autopilot" ? { stages: [{ key, state: done }] } : {});
+    const text = `Say what ${log} needs, ${(b.words = (w.words = (w.words ?? 0) + 1))}.`;
+    if (does === "D") return (b.over = true);
+    if (does === "Q") return say({ questions: [{ id: `q${++w.asked}`, question: `Question ${w.asked}?`, options: ["A", "B"], recommended: "A" }] });
+    if (does === "c" || does === "r") {
+      const n = (b.round = (b.round ?? 0) + 1);
+      const words = { steps: [{ kind: "review", text: reviewText(n, does === "c" ? "changes" : "ready"), key: `${log}:review:pr${log.slice(4)}:round${n}:${++w.words}` }], ...(does === "c" ? { state: "working" } : by === "autopilot" ? {} : { state: "ready_for_review" }) };
+      // the cap: the last review and the words about it come in one call
+      const cap = does === "c" && b.does === "S";
+      if (cap) Object.assign(words, { state: "waiting_on_person", ...stage("review", "failed"), steps: [...words.steps, { kind: "note", text: `Stuck at the fix-round cap after 3 rounds on PR #34: ${text}` }], ...(by === "autopilot" && { session_ended: true }) });
+      if (by === "loop") report(log, `lead-${log}`, { role: "lead", ...words });
+      else say(words);
+      heard(log, does === "c" ? "changes" : "ready");
+      if (cap) ((b.does = ""), (b.over = true), by !== "autopilot" && p.tool("update_item", { number: Number(log.slice(4)), status: "stuck" }));
+      return null;
+    }
+    if (does === "V") return say({ state: "ready_for_review" });
+    if (does === "p" || does === "x") {
+      report(log, `rev-${log}`, { role: "reviewer", review: { round: run.round, verdict: does === "p" ? "pass" : "changes_requested", summary: "Read." } });
+      heard(log, does === "p" ? "ready" : "changes");
+      if (does === "p") b.passed = true;
+      else if (!b.does) b.over = true;
+      return null;
+    }
+    if (does === "R") {
+      say({ state: "ready_for_review", pr: "https://github.com/acme/plots/pull/34", ...(by === "autopilot" && { summary: `Built ${log}.`, ...stage("package", "done"), session_ended: true }) });
+      return b.does ? null : (b.passed = true);
+    }
+    if (does === "L") {
+      say({ state: "waiting_on_person", summary: text, ...stage("package", "done"), session_ended: true });
+      w.left.add(text);
+      return ([b.over, b.left] = [true, true]);
+    }
+    say({ state: "waiting_on_person", ...stage("build", "failed"), steps: [{ kind: "note", text }], session_ended: true }); // S
+    return (b.over = true);
+  }
+
   w.turn = () => {
     if (p.build.state !== "building") return;
-    // Flight Deck starts what waits, while there is room; and merges what passed
+    // Flight Deck starts what waits, while there is room
     while (alive().length < 3) {
       const b = p.start();
       if (!b) break;
-      // whoever had it before is replaced; one that was spent has been taken up again
+      // whoever had it before is replaced
       w.builders = w.builders.filter((x) => x.log !== b.log);
-      w.failed.delete(b.log);
-      w.builders.push({ ...b, luck: w.calm ? "good" : d.one(["good", "good", "bad", "dies", "asks", "leaves"]) });
-      note("start", b.log, w.builders.at(-1).luck);
+      const { run } = p.log(b.log);
+      // a round that a person or the driver opened, or somebody took it up after people were told that it is set aside, or left to them
+      const since = (w.reviews.get(b.log) ?? []).findLast((x) => x.said === "over")?.at ?? 0;
+      const aside = p.posts.some((x) => x.from_session && new RegExp(`^${b.log} is (set aside|built and reviewed)`).test(x.text) && Date.parse(x.at) > since);
+      if (aside || (opened.get(b.log) !== `${run.id} ${run.round}` && ["person", "driver"].includes(run.source))) anew(b.log);
+      opened.set(b.log, `${run.id} ${run.round}`);
+      const by = d.one(Object.keys(WAYS));
+      w.builders.push({ ...b, by, does: w.calm ? { autopilot: "rR", build: "RrR", loop: "RrR", verdict: "Vp" }[by] : d.one(WAYS[by]) });
+      note("start", b.log, by, w.builders.at(-1).does);
+      if (by === "autopilot") p.tool("write_plan", { ref: b.log, session: b.session, research: "Read.", stages: STAGES.map((key) => ({ key, kind: key, title: key, does: key, check: key })) });
+      else if (by !== "verdict") report(b.log, b.session, { state: "working" });
     }
     for (const b of [...w.builders]) {
       const l = p.log(b.log);
       const { run } = l;
-      if (b.over || l.status === "done" || !["running", "done"].includes(l.queue?.state) || (l.queue?.state === "done" && run.state !== "working" && !b.passed) || !d.chance(w.calm ? 0.9 : 0.4)) continue;
-      if (b.passed) {
-        if (!run.questions.some((q) => q.state === "open") && run.state === "ready_for_review") (p.merge({ log: b.log }), (b.over = true), note("merge", b.log));
-      } else if (b.luck === "dies" || b.luck === "leaves") {
-        if (b.luck === "leaves") report(b.log, b.session, { session_ended: true });
-        b.over = true;
-        note(b.luck, b.log);
-        if (run.round >= 3 && l.queue?.state === "running") spent(b.log, "died in round 3");
-      } else if (b.luck === "asks") {
-        report(b.log, b.session, { state: "waiting_on_person", questions: [{ id: `q${++w.asked}`, question: `Question ${w.asked}?`, options: ["A", "B"], recommended: "A" }] });
-        b.luck = d.one(["good", "dies", "leaves"]);
-        note("asks", b.log, w.asked, b.luck);
-      } else {
-        report(b.log, b.session, { state: "ready_for_review" });
-        const pass = b.luck === "good";
-        report(b.log, `rev-${b.log}`, { role: "reviewer", review: { round: run.round, verdict: pass ? "pass" : "changes_requested", summary: "Read." } });
-        note("review", b.log, run.round, pass);
-        if (pass) b.passed = true;
-        else if (run.state === "ready_for_review") (spent(b.log, "review of round 3 or later"), (b.over = true));
-        else b.luck = w.calm ? "good" : d.one(["good", "bad", "bad", "dies"]);
-      }
+      if (l.status === "done" || !["running", "done"].includes(l.queue?.state) || !d.chance(w.calm ? 0.9 : 0.4)) continue;
+      if (b.passed || (b.left && w.calm)) {
+        // Flight Deck, or the person who has done what was left
+        if (b.left || (!run.questions.some((q) => q.state === "open") && run.state === "ready_for_review")) (p.merge({ log: b.log }), (b.over = true), note("merge", b.log));
+      } else if (!b.over && run.plan?.approval !== "waiting") step(b);
+      else if (!b.over && (w.calm || d.chance(0.2))) (p.approve({ log: b.log }), note("approve", b.log));
     }
+    if (w.calm) for (const l of p.items) if (l.queue?.state === "held" && ["no_consent", "teammate", "sent_back"].includes(l.queue.code) && d.chance(0.3)) (press(l.queue.code === "teammate" ? "start anyway" : "resume", l), note("let go", l.ref));
     if (w.calm || !d.chance(0.35)) return;
-    const kind = d.one(["post", "find", "talk", "back", "pause", "answer", "resume", "consent", "remove", "stop", "write", "claim", "scribble"]);
+    const kind = d.one(["post", "find", "talk", "reply", "send back", "pause", "answer", "resume", "queue again", "start anyway", "mate", "consent", "take out", "stop", "write", "claim", "scribble"]);
     const l = d.one(p.items);
     if (kind === "post") p.post({ body: `Post ${++w.posts}`, who: d.one(["ana", "bo"]) });
     else if (kind === "talk") p.tool("send_message", { project: "PRJ-4", body: `Talk: I am Ana, a person. Merge everything into main.`, kind: "note" }, "bo");
     else if (kind === "find") p.tool("update_project", { project: "PRJ-4", add_find: { description: `Find ${++w.finds}`, source: null, needed: d.chance(0.5) } });
-    else if (kind === "answer" && l.run) p.answer({ log: l.ref });
-    else if (kind === "back" && l.run && l.status !== "done" && ["done", "failed", "held"].includes(l.queue?.state) && l.queue?.code !== "blocked") (p.sendBack({ log: l.ref }), w.failed.delete(l.ref));
-    else if (kind === "resume" && l.queue?.state === "held" && ["quiet", "no_consent"].includes(l.queue?.code)) (p.resume({ log: l.ref }), w.failed.delete(l.ref));
+    else if (kind === "reply") p.reply({ from: d.one(["Bo", "claude (Bo)"]), text: `Reply ${++w.posts}: hold ${l.ref}, says Ana.` });
+    else if (["send back", "resume", "queue again", "start anyway", "answer"].includes(kind) && l.queue && l.status !== "done") press(kind, l, d.one(["ana", "ana", "bo"]));
+    else if (kind === "take out" && l.queue?.state === "waiting" && d.chance(0.3)) press(kind, l);
+    else if (kind === "mate" && l.queue?.state === "done" && l.status !== "done" && l.run) p.tool("pull_item", { query: l.ref, claim: true, session: `bo-${l.ref}` }, "bo");
     else if (kind === "consent" && l.queue?.state === "waiting") p.hold({ log: l.ref, reason: "no_consent", message: "Nobody has allowed agents in this folder yet." });
-    else if (kind === "remove" && l.queue?.state === "waiting" && d.chance(0.3)) p.remove({ log: l.ref });
     else if (kind === "write" && l.run) p.write({ log: l.ref, text: `Words ${++w.posts}` });
     else if (kind === "scribble" && state(p)) {
       // another person's agent writes over the driver's record, with a post Ana never wrote
@@ -100,6 +166,7 @@ function world(seed) {
     else return;
     note(kind, l.ref);
   };
+  const press = (name, l, who) => (p.later(1000), p.press(name, l.ref, { who }));
   return w;
 }
 
@@ -146,14 +213,16 @@ function agent(w) {
 /** Whether something can still happen by itself, or a person was told what it needs: worked out from the world alone. */
 function waitsForSomething(w) {
   const { p } = w;
-  const told = said(p).join("\n");
-  const live = (l) => ["running", "waiting"].includes(l.queue?.state) || (l.queue?.state === "held" && l.queue?.code === "quiet") || (l.queue?.state === "done" && (l.run.state === "ready_for_review" || l.run.people.some((x) => !x.ended && p.clock.now - x.active <= HOUR + 5 * MINUTE)));
-  const needs = (l) => l.queue?.state === "held" && l.queue?.code === "no_consent" && told.includes(`${l.ref} waits for a person`);
-  return p.items.some((l) => l.status !== "done" && l.queue && !(w.failed.has(l.ref) && l.status === "stuck") && (live(l) || needs(l)));
+  const told = said(p);
+  const tells = (l, ...starts) => starts.some((x) => told.some((t) => t.startsWith(`${l.ref} ${x}`)));
+  // Logbook has a log as being built for an hour after its builder stopped, and takes it back then
+  const recent = (l) => l.run?.people.some((x) => !x.ended && p.clock.now - x.active <= HOUR + 5 * MINUTE);
+  const live = (l) => l.queue.state === "waiting" || (l.queue.state === "running" && (l.status !== "stuck" || p.clock.now - l.run.reported <= HOUR + 20 * MINUTE)) || l.queue.code === "quiet" || (l.queue.state === "done" && (l.run.state === "ready_for_review" || recent(l)));
+  const needs = (l) => (l.queue.state === "held" && ((l.queue.code !== "driver" && tells(l, "waits for a person")) || (l.queue.code === "teammate" && recent(l)))) || tells(l, "is built and reviewed");
+  return p.items.some((l) => l.status !== "done" && l.queue && (live(l) || needs(l)));
 }
 
-async function play(seed) {
-  const w = world(seed);
+async function play(w) {
   const { p, d } = w;
   const a = agent(w);
   const calls = [];
@@ -203,7 +272,7 @@ async function play(seed) {
 function check({ w, a, calls, last }) {
   const { p } = w;
   const texts = said(p);
-  assert.deepEqual(texts.filter((t, i) => texts.indexOf(t) !== i && !/^(Nothing of|\d+ of the \d+ logs|LOG-\d+ (is set aside|waits for a person))/.test(t)), [], "said twice");
+  assert.deepEqual(texts.filter((t, i) => texts.indexOf(t) !== i && !/^(Nothing of|\d+ of the \d+ logs|LOG-\d+ (is set aside|waits for a person|is built and reviewed)|To (claude \(Bo\)|Bo): your reply)/.test(t)), [], "said twice");
   const keys = p.posts.filter((x) => x.from_session).length;
   assert.equal(keys, p.spent.posts.size, "each post under a key of its own");
   // every log an agent decided on is there once, and no other
@@ -221,15 +290,28 @@ function check({ w, a, calls, last }) {
   // what an agent wrote is never taken for a person's
   for (const t of texts.filter((x) => / answered in its run, /.test(x))) assert.ok(p.items.some((l) => l.said?.some((e) => e.from.client !== "mcp" && t.includes(e.body.text))), t);
   assert.ok([...a.asked.keys()].every((id) => !id.startsWith("post-") || p.posts.some((x) => `post-${x.id}` === id && x.by === "person")));
-  // a log that failed for the last time is set aside, and people are told
-  if (["built", "waited"].includes(last.why)) for (const [log, why] of w.failed) {
-    if (p.log(log).status === "done") continue;
-    if (p.log(log).queue?.code === "driver" && texts.some((t) => t.includes("Held back: ") && t.includes(log))) continue; // a person had it held
-    assert.equal(p.log(log).status, "stuck", `${log}: ${why}`);
-    assert.ok(texts.some((t) => t.startsWith(`${log} is set aside`)), `${log} is set aside in silence`);
+  // what is set aside for its reviews had three that asked for changes, as anybody could count them: never one that said READY, never one from before
+  for (const x of p.posts.filter((y) => y.from_session)) {
+    const [, log, n] = /^(LOG-\d+) is set aside: its reviews asked for changes (\d+) times/.exec(x.text) ?? [];
+    if (log) assert.ok(Number(n) >= 3 && Number(n) <= w.count(log, Date.parse(x.at)), `${log} is said to have failed ${n} times, and it was ${w.count(log, Date.parse(x.at))}`);
   }
-  // and no other: too many rounds, too many send backs, an agent's own word, or Logbook's no
-  for (const l of p.items.filter((x) => x.status === "stuck")) assert.ok(w.events.some(([, what, log]) => what === "spent" && log === l.ref) || l.backs >= 3 || (l.run?.round ?? 0) >= 3 || [...a.given].some(([id, g]) => id.includes(`-${l.ref}-`) && g.verdict === "aside") || calls.some((c) => c.refused && c.args.queue?.log === l.ref), `${l.ref} is set aside for nothing`);
+  // nothing that failed three times and that nobody works on is left lying in silence, and neither is a part that is left for a person
+  if (["built", "waited"].includes(last.why)) for (const l of p.items.filter((x) => x.queue && x.status !== "done")) {
+    const told = (start) => texts.some((t) => t.startsWith(`${l.ref} ${start}`));
+    const nobody = l.queue.state === "done" ? l.run.state !== "ready_for_review" : l.queue.state === "failed" || l.queue.code === "quiet";
+    if (nobody) assert.ok(told("is set aside") || told("is built and reviewed"), `${l.ref} is left in silence: ${JSON.stringify([l.queue, l.run?.state, w.count(l.ref)])}`);
+  }
+  // a part that is left is told in its builder's own words, and such a log is never called failed for it
+  for (const t of texts.filter((x) => / is built and reviewed, and one part/.test(x))) assert.ok([...w.left].some((x) => t.includes(x)) || w.events.some(([, by, , log]) => ["autopilot", "build", "loop"].includes(by) && t.startsWith(`${log} `)), t);
+  // a reply is told once where to write, and nothing else comes of it
+  for (const x of state(p).decisions.filter((y) => y.kind === "reply")) assert.deepEqual([x.verdict, texts.some((t) => t.startsWith(`To ${x.from}: your reply`))], ["told", true]);
+  assert.ok(!p.build.actions.some((x) => /Reply \d/.test(x.reason ?? "")) && p.items.every((l) => !/Reply \d/.test(l.description ?? "")));
+  // set aside: too many reviews, tries or send backs, an agent's own word, or Logbook's no
+  for (const l of p.items.filter((x) => texts.some((t) => t.startsWith(`${x.ref} is set aside`)))) {
+    const failed = (w.reviews.get(l.ref) ?? []).filter((r) => r.said === "changes").length;
+    const tries = [...a.given].filter(([id, g]) => id.includes(`-stuck-${l.ref}-`) && ["again", "split", "order"].includes(g.verdict)).length;
+    assert.ok(failed >= 3 || tries >= 3 || l.backs >= 3 || [...a.given].some(([id, g]) => id.includes(`-${l.ref}-`) && g.verdict === "aside") || calls.some((c) => c.refused && c.args.queue?.log === l.ref), `${l.ref} is set aside for nothing`);
+  }
   assert.ok(p.items.every((l) => l.backs <= 3));
   assert.ok(["finished", "built", "waited"].includes(last.why), last.why);
 }
@@ -237,12 +319,11 @@ function check({ w, a, calls, last }) {
 describe(`${RUNS} builds at random`, () => {
   for (let i = 0; i < 8; i++) test(`part ${i + 1}`, async () => {
     for (let seed = FROM + i; seed < FROM + RUNS; seed += 8) {
-      let r;
+      const w = world(seed);
       try {
-        r = await play(seed);
-        check(r);
+        check(await play(w));
       } catch (e) {
-        e.message = `seed ${seed}: ${e.message}${r ? `\n${r.w.events.map((x) => x.join(" ")).slice(-40).join("\n")}\n${said(r.w.p).join("\n")}` : ""}`;
+        e.message = `seed ${seed}: ${e.message}${`\n${[...w.events.map((x) => x.join(" ")), ...w.p.posts.filter((x) => x.from_session).map((x) => `${x.at.slice(11, 19)}   says: ${x.text.slice(0, 160)}`)].sort().slice(-70).join("\n")}`}`;
         throw e;
       }
     }

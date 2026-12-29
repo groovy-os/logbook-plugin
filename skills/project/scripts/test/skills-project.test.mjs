@@ -49,11 +49,12 @@ describe("no code, no merge, no wider scope, no rule changed", () => {
 describe("the pages say what the scripts do", () => {
   test("a section for each kind of question", () => {
     const sections = Object.values(JSON.parse(/say\("page", .*?\$\{(\{.*?\})\[item\.kind\]/.exec(script)[1].replace(/(\w+): "/g, '"$1": "')));
-    assert.equal(sections.length, Object.keys(SHAPES).length);
+    assert.deepEqual(Object.keys(SHAPES), ["post", "find", "question", "stuck", "held"], "a held log is asked about as a stuck one is");
+    assert.equal(sections.length, 4);
     for (const s of sections) section(judging, s);
   });
   test("each verdict and each thing a person can ask for has its line", () => {
-    const at = { post: "What a person wrote", find: "A find", stuck: "A stuck log" };
+    const at = { post: "What a person wrote", find: "A find", stuck: "A stuck log", held: "A stuck log" };
     for (const [kind, heading] of Object.entries(at)) for (const shape of SHAPES[kind]) {
       const verdict = /"verdict":"(\w+)"/.exec(shape)[1];
       assert.match(section(judging, heading), new RegExp(`\\*\\*\`${verdict}\`\\*\\*`), `${kind}: ${verdict}`);
@@ -67,11 +68,11 @@ describe("the pages say what the scripts do", () => {
     assert.deepEqual(said.flatMap(([names, yes]) => names.map((n) => [n, yes])), Object.entries(TOUCHES).map(([n, [yes]]) => [n, yes]));
   });
   test("each number", () => {
-    assert.deepEqual([minutes(TIMES.answer), minutes(TIMES.still), minutes(TIMES.limit), minutes(TIMES.awake), minutes(TIMES.atWork), minutes(TIMES.look), minutes(TIMES.call), LIMITS.rounds, LIMITS.parts, LIMITS.tries], [15, 30, 720, 6, 60, 3, 9.5, 3, 5, 3]);
+    assert.deepEqual([minutes(TIMES.answer), minutes(TIMES.still), minutes(TIMES.limit), minutes(TIMES.awake), minutes(TIMES.atWork), minutes(TIMES.look), minutes(TIMES.call), LIMITS.rounds, LIMITS.parts, LIMITS.tries, LIMITS.told], [15, 30, 720, 6, 60, 3, 9.5, 3, 5, 3, 3]);
     for (const [text, words] of [
       [record, "after 15 minutes you judge it"], [record, "After half an hour in which nothing moves"], [record, "after 12 hours in which nothing changed"], [record, "given six minutes before"], [record, "an hour after it was last heard"], [record, "about every three minutes"], [record, "after the third time, the choice that changes nothing"], [record, "twenty versions back"],
-      [page, "waits up to nine and a half minutes"], [page, "sets a log aside after three failed rounds"], [judging, "after three that failed the script sets the log aside"], [judging, "One to five parts"], [judging, "a quarter of an hour later nobody has answered"],
-      [readme, "within a quarter of an hour"], [readme, "for half an hour, it says once what is needed"], [readme, "After 12 hours without any change"], [readme, "After three failed rounds, as Logbook counts them"],
+      [page, "waits up to nine and a half minutes"], [page, "sets a log aside after three failed reviews"], [judging, "After three it sets the log aside"], [record, "three times at most"], [judging, "One to five parts"], [judging, "a quarter of an hour later nobody has answered"],
+      [readme, "within a quarter of an hour"], [readme, "for half an hour, it says once what is needed"], [readme, "After 12 hours without any change"], [readme, "After three reviews that asked for changes it is set aside"],
     ]) assert.ok(flat(text).includes(words), words);
     assert.match(driver, /OLDER_VERSIONS = 20;/);
   });
@@ -80,6 +81,15 @@ describe("the pages say what the scripts do", () => {
     assert.ok(ends.length > 10);
     for (const why of ends) assert.ok(section(record, "How it ends").includes(`\`${why}\``), why);
     for (const [, why] of `${driver}${read("skills/project/scripts/project-rules.mjs")}`.matchAll(/new Over\("([\w-]+)"|why: "(?:[\w-]+)", tell/g)) if (why) assert.ok(ends.includes(why), why);
+  });
+  test("what the owner decided, in words an agent and a person read", () => {
+    const wrote = flat(section(judging, "What a person wrote"));
+    assert.ok(wrote.includes("`release` also has a log **built again**") && wrote.includes("Say in a `brief` beside it what should be different"));
+    assert.ok(flat(section(judging, "A question")).includes("**what the builder recommends is never yours to say.**"));
+    assert.ok(flat(section(judging, "A stuck log")).includes("never one that said READY"));
+    for (const text of [judging, readme, record]) assert.doesNotMatch(flat(text), /send(ing)? it back in Logbook/i);
+    assert.ok(flat(readme).includes("whoever pressed Go gets no notice of these posts yet"));
+    assert.ok(flat(section(record, "What ends each wait")).includes("Nothing is done because of a reply."));
   });
   test("the record's name, how it signs, and each kind of decision", () => {
     assert.ok([record, readme].every((t) => t.includes(`\`${STATE_SPEC}\``)) && record.includes(`signed "${SIGNED}"`));

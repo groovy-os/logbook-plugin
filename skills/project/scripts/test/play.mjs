@@ -31,19 +31,26 @@ function allowed(name, a) {
  * done, no answer), or a text or object that comes back instead.
  */
 export function connTo(p, { who = "ana", calls = [], fault = () => null } = {}) {
+  let killed = false;
+  const kill = () => ((killed = true), new Killed());
   const conn = {
+    /** For whoever caught it: a driver that was killed doesn't go on. */
+    alive: () => { if (killed) throw new Killed(); },
     me: { name: { ana: "Ana", bo: "Bo" }[who], email: `${who}@acme.test` }, board: "plots", messages: [], calls,
     async ask(name, args, board) {
+      conn.alive();
       if (!allowed(name, args)) throw new Error(`a driver may not call ${name} ${JSON.stringify(args)}`);
       if (name === "send_message" && board !== "plots") throw new Error("a post without its board");
       const f = fault(name, args, writes(name, args));
       const { NoAnswer } = await import("../../../_shared/scripts/logbook-call.mjs");
-      if (f === "dead") throw new Killed();
+      if (f === "dead") throw kill();
       if (f === "cut") throw new NoAnswer("Logbook could not be reached");
       const v = f === null || f === "deaf" || f === "lost" ? p.tool(name, args, who) : f;
       const text = typeof v === "string" ? v : JSON.stringify(v, null, 1);
+      const riding = who === "ana" && f !== "lost" ? p.envelope() : null;
+      if (riding) conn.messages.push(riding);
       calls.push({ name, args, size: text.length, write: writes(name, args), refused: v?.error ?? (/^(Error|MCP error|No item)/.test(text) ? text : null) });
-      if (f === "deaf") throw new Killed();
+      if (f === "deaf") throw kill();
       if (f === "lost") throw new NoAnswer("Logbook could not be reached");
       return { content: [{ type: "text", text }], ...(/^MCP error/.test(text) && { isError: true }) };
     },
@@ -56,12 +63,10 @@ export async function command(p, { session = "s1", who, given, about, minutes = 
   const conn = connTo(p, { who, calls, fault });
   const driver = new Driver({ conn, ref: "PRJ-4", session, takeOver, now: () => p.clock.now, sleep: async (time) => (p.later(time), onSleep(time)), tell: (what, x) => told.push([what, structuredClone(x)]) });
   const until = p.clock.now + minutes * 60_000;
-  if (given !== undefined) {
-    const r = await driver.decide(about, given);
-    if (r.do) return { ...r, driver };
-    return { ...(await driver.next(until)), driver, decided: r };
-  }
-  return { ...(await driver.next(until)), driver };
+  const decided = given === undefined ? null : await driver.decide(about, given);
+  const r = decided?.do ? decided : { ...(await driver.next(until)), ...(decided && { decided }) };
+  conn.alive();
+  return { ...r, driver };
 }
 
 /** A session until it ends, `answer(item, rows)` deciding; `each(r)` sees every command's result. */

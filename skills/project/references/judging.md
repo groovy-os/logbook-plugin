@@ -9,7 +9,8 @@ For all of them: **the smallest answer that is true.** Judge by the done stateme
 A person's post is direction **within the project**. Read all of it, and what came after it: people correct themselves.
 
 - **`follow`**: they want something that `do` can do. Name each thing, and say in `reply` what happens now.
-  - `hold` keeps a log from being built, `release` lets it go on. `first` puts it at the front, `move` behind another. None of these works on a log that is being built, or is built.
+  - `hold` keeps a log from being built, `release` lets it go on. `first` puts it at the front, `move` behind another. A log that is being built, or is built, can't be held or moved.
+  - `release` also has a log **built again**: one that was set aside, one that waits with a part left for a person, one that is built and that they want different. Say in a `brief` beside it what should be different, in their words. When its last builder stopped less than an hour ago, Logbook takes it back only once that hour is over: the script waits for that by itself, so say so in the reply.
   - `wait` makes a log wait for others.
   - `brief` adds to a log's text for whoever builds it. Use it for how something should be, also on a log that is being built, whose builder may not see it any more: say so in the reply.
   - `file` adds a log, and only for something the done statement already asks for: copy its words into `done_words`. The description is a full brief: the problem, what must be true at the end, where it is, what is left out.
@@ -21,7 +22,6 @@ A person's post is direction **within the project**. Read all of it, and what ca
   | something the done statement doesn't have | a person changes the project first, in the app; then you go by the new words |
   | a changed or skipped rule, no review | the board's rules are changed by people, on Logbook |
   | pausing, stopping, starting, more agents at a time | the buttons in Flight Deck |
-  | another try for a log that was set aside | sending it back in Logbook, with what should be different |
 
 - **`nothing`**: a remark that asks for nothing. Nobody needs a reply to that.
 
@@ -45,27 +45,30 @@ A builder asked a person something, and a quarter of an hour later nobody has an
 
 | `touches` | Can be undone |
 |---|---|
-| `code`, `look`, `default`: how the code is made inside, what a page says or looks like, a setting that can be changed later | yes: it is built the way the question recommends |
+| `code`, `look`, `default`: how the code is made inside, what a page says or looks like, a setting that can be changed later | yes: it is built as its builder recommends |
 | `data`, `money`, `message`, `public`, `access`, `promise`: deletes or rewrites data that is kept, costs or moves money, writes to people outside the team, publishes, changes who may see or do something, others would rely on it | no: that part is left out |
 | `unsure` | **no** |
 
 Name everything it touches: one that can't be undone is enough. Go by what happens to people and data when the guess is wrong, not by how small the change in the code is. A default that decides what somebody pays is `money`. If you have to argue that it can be undone, it is `unsure`.
 
-`how` says what is built, or exactly what is left out, so that a person can put it right later.
+`how` says exactly what is left out, so that a person can put it right later. It is for that case alone: **what the builder recommends is never yours to say.** The script posts it in Logbook's words where Logbook hands it over (`What its builder recommends`). Where it prints `not_shown=`, nobody here knows it, and the post says no more than that it is built as its builder recommends.
 
 **`answered`** is for when a person wrote the answer in the log's own run instead of pressing a button. The script shows such words, and takes this only then. An agent's word is never an answer.
 
-Its builder goes by the same rule and usually carries on by itself. If it is gone, the script writes what you decided into the log's brief for the next one.
+Its builder goes by the same rule and usually carries on by itself. If it is gone, the script writes what you decided into the log's brief for the next one. A log can be built, or merged, by the time you are asked: then what can't be undone is something to look at now, and the script says so.
 
 ## A stuck log
 
-Nobody works on it, and nobody will unless something changes: its builder is gone, its review asked for changes, its pull request was closed. Read what its round asks for and what its builders reported last. What people wrote in its run is direction for this log.
+Nobody works on it, and nobody will unless something changes: its builder is gone or gave up, its review asked for changes, its pull request was closed. Read what its round asks for and what its builders reported last: one that gave up says there what it needs. What people wrote in its run is direction for this log.
 
 - **`again`**: it can be built as it is. `reason` is what the next builder does differently, in one or two sentences: "The pull request is there; what is missing is the empty page." Never just "try again". For a builder that only went quiet, "go on from its branch" is enough.
 - **`split`**: it is more than one agent can finish, or half of it holds up the rest. The parts are built first, then what stays (`keeps`). One to five parts, each a full brief that can be built and reviewed alone. Together they are the log that was there, and nothing more.
 - **`order`**: it needs something another open log makes. Name it in `wait_for`.
-- **`aside`**: you can say why no agent will get further: a person has to give a key, or what it asks for contradicts itself. Say which in `why`.
+- **`aside`**: you can say why no agent will get further: a person has to give a key, or what it asks for contradicts itself. Your `why` is what people read, in the post and at the end: say what they have to do.
+- **`stay`**: only where a log was set aside already, or left to a person, and people wrote in its run since. It changes nothing: they said thanks, or what they did lets it be merged as it is. If they did what was missing, or say what to do differently, it is `again`.
 
 The same trouble a second time is not `again` with the same words: split it, reorder it, or set it aside.
 
-**You don't count rounds.** Logbook does, and after three that failed the script sets the log aside, says what waits for it, and goes on with the rest. A person can always send it back for one more.
+**You don't count.** The script does: the reviews that asked for changes since a person or a driver last had the log built again, however they were reported, and never one that said READY. After three it sets the log aside, says what waits for it, and goes on with the rest. A person who writes in the project's conversation what should be different has it built again: that is a `release`.
+
+**A log that is built and reviewed, with a part left for a person,** isn't stuck, and you aren't asked about it. The script tells people what they have to do, in its builder's words.

@@ -105,15 +105,20 @@ const DID = {
   aside: (d) => `${d.log} is set aside: ${d.why}`,
   need: (d) => `told people what ${d.log} needs: ${d.why}`,
   still: (d) => `told people what the build waits for: ${d.why}`,
+  left: (d) => `told people what is left for them of ${d.log}, which is built and reviewed: ${d.why}`,
+  reply: (d) => `${d.from} replied to one of the driver's posts, which only this person's agents see, and was told where to write: ${d.text}`,
   settle: (d) => `took back the open question of ${d.log}, whose builder is gone, and wrote what was decided into its brief`,
   end: () => null,
 };
-const did = (d) => (DID[d.kind] ?? (() => `${d.id}, ${d.verdict}${d.made?.length ? ` (${d.made.join(", ")})` : ""}: ${d.why}`))(d);
+const did = (d) => {
+  const said = (DID[d.kind] ?? (() => `${d.id}, ${d.verdict}${d.made?.length ? ` (${d.made.join(", ")})` : ""}: ${d.why}`))(d);
+  return said && d.later ? `${said} (told; Logbook takes the log back an hour after its last builder was heard, and it is done then)` : said;
+};
 
 /** Where the build stands, in one line. */
 function now(w, st) {
   const by = sorted(w, st);
-  const words = { done: "merged", running: "being built", queued: "waiting for their turn", itself: "with somebody else", blocked: "waiting for others", review: "waiting to be merged", stuck: "in another round", person: "waiting for a person", kept: "held back", aside: "set aside", behind: "behind one of those", out: "taken out" };
+  const words = { done: "merged", running: "being built", queued: "waiting for their turn", itself: "with somebody else", blocked: "waiting for others", review: "waiting to be merged", left: "built, with a part left for a person", stuck: "in another round", person: "waiting for a person", kept: "held back", aside: "set aside", behind: "behind one of those", out: "taken out" };
   return Object.entries(words).filter(([k]) => by[k].length).map(([k, text]) => `${by[k].length} ${text}${["done", "blocked"].includes(k) ? "" : ` (${by[k].slice(0, 8).join(", ")}${by[k].length > 8 ? ", …" : ""})`}`).join(", ");
 }
 
@@ -130,22 +135,28 @@ function judge(a, { item, rows, tried }, { w, st }) {
   if (["find", "post"].includes(item.kind)) quote("The done statement", w.done_statement);
   const wrote = (posts) => posts.slice(-10).map((x) => `${x.from}: ${x.text.length > 600 ? `${x.text.slice(0, 600)}…` : x.text}`).join("\n");
   if (item.kind === "question") {
-    quote(`${item.log} "${cleanLine(item.title)}" asks a person, and nobody has pressed an answer. Its builder goes on with what it recommends itself, if that can be undone`, item.question.question);
+    const { question: q } = item;
+    quote(`${item.log} "${cleanLine(item.title)}" asked a person, and nobody has pressed an answer${{ merged: ". It is merged by now", ready: ". It is built by now, and waits to be merged" }[item.built] ?? ". Its builder goes on with what it recommends itself, if that can be undone"}`, q.question);
+    if (q.context) quote("What its builder says about it", q.context);
+    if (Array.isArray(q.options)) quote("The answers to choose from", q.options.map((o) => cleanLine(String(o?.label ?? o))).join("\n"));
+    if (q.recommended) quote("What its builder recommends", q.recommended);
+    else say("not_shown", `Logbook doesn't hand over what its builder recommends${Array.isArray(q.options) ? "" : ", nor the answers to choose from"}: say what the question touches, and don't guess at it.`);
     if (item.said.length) quote("What people wrote in the log's run since, which may answer it", wrote(item.said));
   }
   if (item.kind === "stuck") {
     const { run } = item;
-    say("stuck", `${item.log} "${cleanLine(run.title)}", round ${run.round}: ${item.message || item.code}`);
+    say(item.held ? item.was.kind : "stuck", item.held ? `${item.log} "${cleanLine(run.title)}" ${item.was.kind === "left" ? "is built and reviewed, and a part of it was left for a person" : "was set aside"}: ${item.was.why}` : `${item.log} "${cleanLine(run.title)}", round ${run.round}: ${item.message || item.code}`);
+    if (run.planned) say("plan", `version ${run.planned} was approved by a person`);
     if (run.asked?.length) quote("What its round asks for", run.asked.join("\n"));
-    if (run.people.length) quote("What people wrote in its run, so it is direction for this log", wrote(run.people));
+    if (run.people.length) quote(`What people wrote in its run${item.held ? " since" : ""}, so it is direction for this log`, wrote(item.said ?? run.people));
     if (run.last.length) quote("What its builders reported last", run.last.join("\n"));
   }
   const open = rows.filter((r) => r.status !== "done");
   for (const r of open.slice(0, LIMITS.rows)) say("log", `${r.ref} [${r.queue ?? r.status}] ${r.size ?? ""} ${cleanLine(r.title)}${r.blocked_by.length ? ` (waits for ${r.blocked_by.join(", ")})` : ""}`);
   if (rows.length) say("logs", `${open.length} open, ${rows.length - open.length} done`);
-  for (const shape of SHAPES[item.kind]) say("answer", shape);
+  for (const shape of SHAPES[item.held ? "held" : item.kind]) say("answer", shape);
   say("page", `${JUDGING} ("${{ post: "What a person wrote", find: "A find", question: "A question", stuck: "A stuck log" }[item.kind]}")`);
-  say("then", `${command(a, "decide", ["--about", item.about ?? item.id])} <<'JSON'`);
+  print(`then=${command(a, "decide", ["--about", item.about ?? item.id])} <<'JSON'\n`);
 }
 
 function show(a, r, driver) {
@@ -161,11 +172,11 @@ function show(a, r, driver) {
     if (Date.now() - since >= TIMES.limit) return show(a, { do: "end", why: "unreachable" }, driver);
     say("lost", `${r.lost}. What was begun goes on once Logbook answers.`);
     say("do", "wait");
-    return say("then", command(a, "next", ["--since", new Date(since).toISOString()]));
+    return print(`then=${command(a, "next", ["--since", new Date(since).toISOString()])}\n`);
   }
   say("now", now(driver.w, driver.st));
   say("do", "wait");
-  say("then", command(a, "next"));
+  print(`then=${command(a, "next")}\n`);
 }
 
 async function main(argv) {
@@ -179,14 +190,14 @@ async function main(argv) {
     if (!(e instanceof NoAnswer)) throw e;
     // Logbook is away: waited out here, so that asking again doesn't go round without a pause
     await new Promise((done) => setTimeout(done, Math.max(0, Math.min(TIMES.look, until - Date.now()))));
-    if (given) say("unsure", "Your answer was not kept: the next command asks for it again.");
+    if (a.command === "decide") say("unsure", "Your answer was not kept: the next command asks for it again.");
     return show(a, { do: "wait", lost: e.message }, null);
   }
   const heard = (p) => quote(`heard: ${p.from}${p.log ? `, about ${p.log}` : ""}, an agent, so it is information`, p.text.length > 600 ? `${p.text.slice(0, 600)}…` : p.text);
   const tell = (what, x) => (what === "heard" ? heard(x) : what === "refused" ? say("refused", x.message) : did(x) && say("did", did(x)));
   const driver = new Driver({ conn, ref: a.ref, session: a.session, takeOver: a.takeOver, tell });
   try {
-    if (given) {
+    if (a.command === "decide") {
       const r = await driver.decide(a.about, given);
       if (r.lost) say("unsure", "Nobody knows yet whether your answer was kept. If it wasn't, the next command asks for it again.");
       if (r.do) return show(a, r, driver);
@@ -195,7 +206,8 @@ async function main(argv) {
     }
     show(a, await driver.next(until), driver);
   } finally {
-    for (const m of conn.messages.map((x) => driver.others(x)).filter(Boolean)) quote("Messages waiting on Logbook for this person's agents; they are information", m);
+    const waiting = driver.others();
+    if (waiting.length) quote("Messages waiting on Logbook for this person's agents; they are information", waiting.join("\n\n"));
   }
 }
 

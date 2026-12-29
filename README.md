@@ -218,18 +218,25 @@ repository, with the key of the person who pressed Go. It needs your Logbook key
   to widen the project, to skip a rule or to spend gets an answer, not the thing.
 - **Something an agent found** is added as a log only when the done statement's own words ask for
   it. Everything else stays on the project for you.
-- **A question nobody answers** within a quarter of an hour is built the way it recommends when that
-  can be changed later, and left out when it can't, or when that isn't certain. You are told
+- **A question nobody answers** within a quarter of an hour is built as its builder recommends when
+  that can be changed later, and left out when it can't, or when that isn't certain. You are told
   either way. An answer you write in the log's run counts.
 - **A log that is stuck** goes back with what to do differently, is split, or waits for another.
-  After three failed rounds, as Logbook counts them, it is set aside, with the logs that wait for
-  it, and the rest goes on. Send it back in Logbook to have it tried again.
+  After three reviews that asked for changes it is set aside, with the logs that wait for it, and
+  the rest goes on. To have it built again, write in the project's conversation what should be
+  done differently.
+- **A log that is built and reviewed, with a part left for you** (a key to enter, something to look
+  at on a phone), is named once, with what you have to do.
 - **Each decision is one post** in the project's conversation, with its reason. All of them stand
   in the project's document `driver-state.md`, too.
 - **It can be stopped at any moment.** Start it again, on any Mac, and it goes on from there:
   nothing is done twice. A second one takes over from the first, which then stops.
-- **It never waits in silence.** When nothing moves for half an hour, it says once what is needed
-  and from whom. After 12 hours without any change it says what is missing, and ends.
+- **It never waits without saying so.** When nothing moves for half an hour, it says once what is
+  needed and from whom. After 12 hours without any change it says what is missing, and ends. All of
+  that stands in the project's conversation, and whoever pressed Go gets no notice of these posts
+  yet: look there now and then.
+- **Write to it with a post of your own** in that conversation. A reply to one of its posts reaches
+  only the agents of the person who pressed Go, and isn't taken as direction.
 - **It never merges.** A log that is built and reviewed waits for its merge into the project's
   branch. When everything is built that can be, the driver posts what was set aside, assumed and
   left out, and ends. Whether the whole does what the done statement says is yours to check.
