@@ -6,11 +6,11 @@ import assert from "node:assert/strict";
 import { COMMON, HISTORY, LIMITS, READER_CHARS, TIERS, checkReport, fileKind, layOut, looksSecret, notesOf, placeOf, readResearch, sampleOf, specText, summaryOf } from "../research-rules.mjs";
 import { NOTES_MAX } from "../draft-rules.mjs";
 
-const own = (files) => ({ repo: "acme/plots", commit: "c".repeat(40), files: new Map(files.map((f) => [f, { oid: f.padEnd(40, "0") }])), modules: [], dirty: new Set(), loose: [] });
+const own = (files) => ({ repo: "acme/plots", commit: "c".repeat(40), files: new Map(files.map((f) => [f, { oid: f.padEnd(40, "0") }])), modules: [], dirty: new Set(), loose: [], search: () => [] });
 const lay = (n) => {
   const ids = Array.from({ length: n }, (_, i) => `p${i + 1}`);
   const repo = own(ids.map((id) => `${id}/a.ts`));
-  return layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: ids.map((id) => ({ id, title: id, repo: null, paths: [`${id}/`] })) }, { map: null, source: () => repo, hits: new Map() });
+  return layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: ids.map((id) => ({ id, title: id, repo: null, paths: [`${id}/`] })) }, { map: null, source: () => repo});
 };
 
 describe("the reading limit", () => {
@@ -35,7 +35,7 @@ test("what stands next to the picked parts gets at most four readers: the areas 
   const areas = ["a", "b", "c", "d", "e", "f"];
   const map = new Map([{ id: "hub", title: "Hub", paths: ["hub.ts"] }, ...areas.flatMap((x, i) => Array.from({ length: 6 - i }, (_, n) => ({ id: `${x}${n}`, title: `${x}${n}`, feature: x, paths: [`${x}/${n}.ts`], uses: [{ to: "hub", how: "calls" }] })))].map((n) => [n.id, n]));
   const repo = own([...map.values()].flatMap((n) => n.paths));
-  const near = (some) => layOut({ words: ["plot"], titles: ["garden"], nodes: ["hub"], parts: [] }, { map: new Map([...map].filter(([id]) => id === "hub" || some.includes(id[0]))), source: () => repo, hits: new Map() }).parts.filter((p) => p.kind === "near");
+  const near = (some) => layOut({ words: ["plot"], titles: ["garden"], nodes: ["hub"], parts: [] }, { map: new Map([...map].filter(([id]) => id === "hub" || some.includes(id[0]))), source: () => repo}).parts.filter((p) => p.kind === "near");
   assert.deepEqual(near(areas).map((p) => [p.id, p.files]), [["near-a", 6], ["near-b", 5], ["near-c", 4], ["near-others", 6]]);
   assert.deepEqual(near(["a", "b", "c", "d"]).map((p) => p.id), ["near-a", "near-b", "near-c", "near-d"]);
   assert.deepEqual(near(["f"])[0].edges, ["f0 calls hub"]);
@@ -44,8 +44,8 @@ test("what stands next to the picked parts gets at most four readers: the areas 
 test("a word that is everywhere points at no file outside the parts", () => {
   const repo = own(Array.from({ length: COMMON + 1 }, (_, i) => `x/${i}.ts`));
   const all = [...repo.files.keys()];
-  const plan = (n) => layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, { map: null, source: () => repo, hits: new Map([["plot", all.slice(0, n)]]) });
-  assert.deepEqual([plan(COMMON).outside.hit, plan(COMMON + 1).outside.hit], [[["x", COMMON]], []]);
+  const plan = (n) => layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, { map: null, source: () => ({ ...repo, search: () => all.slice(0, n) }) });
+  assert.deepEqual([plan(COMMON).outside[0].hit, plan(COMMON + 1).outside[0].hit], [[["x", COMMON]], []]);
 });
 
 test("what looks like a secret, in the forms people have, and what doesn't", () => {
@@ -84,7 +84,7 @@ test("a place is a file and a line, or a few", () => {
   assert.deepEqual(placeOf("a:1:2"), { path: "a:1", from: 2, to: 2 });
   for (const x of ["lib/a.ts", "lib/a.ts:0", "lib/a.ts#L3", ":3", "", null]) assert.equal(placeOf(x), null, String(x));
   const lines = Array.from({ length: 90 }, (_, i) => `line number ${i + 1}`);
-  const look = { lines: () => lines, oid: () => "0".repeat(40), search: () => [] };
+  const look = { lines: () => lines, files: { get: () => ({ oid: "0".repeat(40) }) }, search: () => [] };
   const at = (at) => checkReport({ read: ["a.ts"], facts: [{ text: "x", at, says: "line number 7" }] }, { id: "a", kind: "paths" }, look, 5);
   assert.match(at("a.ts:1-80").errors[0], /80 lines are no place/);
   assert.deepEqual(at("a.ts:5-9").report.facts[0].at, "a.ts:5-9");
@@ -95,8 +95,8 @@ const source = () => own(["lib/a.ts"]);
 /** A state with one part of `n` statements. */
 const state = (n, over = {}) => {
   const facts = Array.from({ length: n }, (_, i) => ({ id: `${(i * 7919 + 13).toString(16).padStart(8, "0")}`, text: `Statement ${i + 1} ${"about the plots ".repeat(12)}`, at: `lib/a.ts:${i + 1}`, ...(i === n - 1 && { must: true }) }));
-  const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1, closed: [], modules: [], dirty: [], loose: [], lost: [] };
-  return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, outside: { hit: [], other: [] }, summary: "Short.", ...over };
+  const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1, closed: [], modules: [], dirty: [], loose: [] };
+  return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [], part: { paths: ["lib/"], files: 1, closed: [], modules: [] } } }, started: {}, checked: {}, skipped: {}, lost: [], outside: [{ repo: null, gap: "", hit: [], other: [] }], summary: "Short.", ...over };
 };
 
 test("the sample: one in eight, at least one and at most three, the same whatever the order they came in", () => {
@@ -120,7 +120,7 @@ test("the summary people get fits, however many parts there are and however long
   const s = state(1);
   const files = Array.from({ length: 12_000 }, (_, i) => `lib/${i}.ts`);
   s.reports.a.read = files.slice(0, 11_000).map((path) => ({ path, spans: [[1, 2]] }));
-  s.parts.push(...Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, paths: ["lib/"], digest: "e", gap: "over the limit", lost: [] })));
+  s.parts.push(...Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, paths: ["lib/"], digest: "e", gap: "over the limit" })));
   const told = summaryOf(s, () => own(files), "x".repeat(LIMITS.summary));
   assert.match(told, /x Of the 12,000 files this could touch, 11,000 were opened \(11,000 only in part\), and 1 of 41 parts were looked into\. Not looked into: "A very long name of a part of…" and 39 more\.$/);
   assert.ok(told.length <= 500, String(told.length));

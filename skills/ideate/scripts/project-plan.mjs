@@ -43,7 +43,7 @@
 // only ever sent to the server it was started on. Rules live in project-rules.mjs
 // and draft-rules.mjs; what is news, and its words, in project-news.mjs.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NoAnswer, Refused, Stop, call, connect, readLogs, readPosts, readProject, readSpec, sameServer } from "../../_shared/scripts/logbook-call.mjs";
 import { CannotRun, STDIN_WAIT, home, repoFullName, repoName, stdinText, writeAtomic } from "./draft-io.mjs";
@@ -52,7 +52,7 @@ import {
   PROJECT_SPEC, RESEARCH_SPEC, SESSION_SPEC, STEP, answeredSince, briefsOf, buildPlan, checkPlan, checklist, cleanLine, contentDigest, digest, draftFromPlan, holdsPlan,
   isSaved, merge, nameOf, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText, withLines,
 } from "./project-rules.mjs";
-import { SITTING, looksSecret, peopleRead, readResearch } from "./research-rules.mjs";
+import { looksSecret, peopleRead, readResearch } from "./research-rules.mjs";
 import { advice, bearing, factsOf, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
 
 const USAGE = `usage:
@@ -166,12 +166,29 @@ function writeDraft(path, d) {
 
 const EMPTY = { briefs: {}, spec: null, research: null };
 
+const PARTS = ["draft.json", "briefs", PROJECT_SPEC, RESEARCH_SPEC, "research"];
+/**
+ * The one rule before anything a person or a reader made here is replaced or removed:
+ * all of it is copied, once for each command and before the command puts anything in
+ * its place, into a folder no other copy can land in.
+ */
+function setAside(s) {
+  if (s.aside) return;
+  const from = folder(s.path);
+  s.aside = mkdtempSync(join(from, `before-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}-`));
+  for (const f of PARTS) if (existsSync(join(from, f))) cpSync(join(from, f), join(s.aside, f), { recursive: true });
+  say("set_aside", s.aside);
+}
+/** Whether all that `was` says is in `now` too, whatever else is. */
+const within = (was, now) => was == null || was === "" || (typeof was !== "object" ? was === now : Array.isArray(was) ? was.every((x) => [now].flat().some((y) => within(x, y))) : Object.entries(was).every(([k, x]) => within(x, now?.[k])));
+/** A draft without what the script keeps in it for itself. */
+const made = ({ version, mode, slug, status, updated_at, map, filed, project, readiness, ...d }) => ({ ...d, readiness: (readiness ?? []).filter((r) => r.state !== "open").map(({ id, evidence }) => ({ id, evidence })) });
+
 /**
  * What Logbook holds takes the place of this Mac's draft and briefs. No draft is
- * replaced any other way, so whatever would be lost is always set aside first,
- * and said. `kept`: this is the session as it was last saved there, and what this
- * Mac had may be one of its earlier saves. `landed`: its spec is there as well, so
- * the next save has nothing left to send.
+ * replaced any other way. `kept`: this is the session as it was last saved there, and
+ * what this Mac had may be one of its earlier saves. `landed`: its spec is there as
+ * well, so the next save has nothing left to send.
  */
 function replace(s, next, files, { kept = false, landed = true } = {}) {
   if (files !== s.files) files = { ...files, briefs: Object.fromEntries(Object.entries(files.briefs).map(([key, text]) => [key, `${text.trimEnd()}\n`])) };
@@ -179,11 +196,7 @@ function replace(s, next, files, { kept = false, landed = true } = {}) {
   const [wrong] = checkDraft(JSON.stringify(next)).errors;
   if (wrong) throw new CannotRun(`what ${s.ref} holds on Logbook can't be worked on from this Mac (${wrong.key}: ${wrong.message}). Nothing on this Mac was changed`);
   const all = { ...files, spec: files.spec ?? s.files.spec, research: s.files.research }; // a spec only this Mac has stays, and the research
-  const holds = (d, f) => contentDigest({ ...d, status: "", filed: null, readiness: [], project: null }, f);
-  const lost = s.d
-    ? holds(s.d, s.files) !== holds(next, all) && !(kept && isSaved(s.d, s.files))
-    : (s.said ?? []).some((x) => !next.said?.includes(x));
-  if (lost) setAside(s.path);
+  if (!(within(made(s.d ?? { ...s.local, title: next.title }), made(next)) && within(s.files, all)) && !(kept && s.d && isSaved(s.d, s.files))) setAside(s);
   if (files !== s.files) {
     rmSync(join(folder(s.path), "briefs"), { recursive: true, force: true });
     for (const [key, text] of Object.entries(files.briefs)) writeAtomic(join(folder(s.path), "briefs", `${key}.md`), text);
@@ -191,14 +204,6 @@ function replace(s, next, files, { kept = false, landed = true } = {}) {
   }
   Object.assign(s, { d: next, files: all });
   writeDraft(s.path, next);
-}
-
-const PARTS = ["draft.json", "briefs", PROJECT_SPEC, RESEARCH_SPEC, "research"];
-function setAside(path) {
-  const to = join(folder(path), `before-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}`);
-  mkdirSync(to, { recursive: true });
-  for (const f of PARTS) if (existsSync(join(folder(path), f))) cpSync(join(folder(path), f), join(to, f), { recursive: true });
-  say("set_aside", to);
 }
 
 /** What a spec on the project is called, and which version this session knows of it. */
@@ -221,19 +226,13 @@ async function bringResearch(conn, s, project) {
   const begun = existsSync(join(folder(s.path), "research")); // read here, also when no text was made of it yet
   if (s.files.research !== null || begun) {
     if (!readResearch(text)) return say("note", `${who(saved_by)} rewrote ${RESEARCH_SPEC} on the project, ${when(saved_at)}, and a session can't go on from that text. This Mac's stays as it is; save with --over puts it there again`);
-    setAside(s.path);
+    setAside(s);
     say("note", `the research is now the one ${who(saved_by)} saved, ${when(saved_at)}`);
   }
   rmSync(join(folder(s.path), "research"), { recursive: true, force: true });
   writeAtomic(join(folder(s.path), RESEARCH_SPEC), text);
   s.files = { ...s.files, research: text };
   landed(s, RESEARCH_SPEC, version, text);
-}
-
-/** Readers of the code who handed in nothing were counted against their part in the session before; this one may send its own. */
-function newSitting(path) {
-  const dir = join(folder(path), "research");
-  if (existsSync(dir)) writeAtomic(join(dir, SITTING), `${JSON.stringify({ since: new Date().toISOString() })}\n`);
 }
 
 /** The session --draft names, opened by `open` before: { path, ref, d, files }. */
@@ -469,7 +468,7 @@ async function open(args) {
     if (local?.project && (local.project.ref !== ref || local.project.board !== conn.board)) throw new CannotRun(`${path} plans ${local.project.ref} on ${local.project.board}; give ${ref} a draft of its own`);
     args.planned = Boolean(local?.project);
     if (local && !local.project && local.status !== "understanding") throw new CannotRun(`${path} holds another session (${local.title || local.slug}); give ${ref} a draft of its own`);
-    const s = { path, ref, d: local?.project ? local : null, files: local ? readFiles(path) : EMPTY, said: local?.said };
+    const s = { path, ref, d: local?.project ? local : null, files: local ? readFiles(path) : EMPTY, local };
     const now = await meet(conn, s, { anew: true });
     const { project, plan, stored } = now;
 
@@ -496,7 +495,6 @@ async function open(args) {
 
     say("session", await begin());
     if (plan.state !== "accepted") await bringResearch(conn, s, project);
-    newSitting(s.path);
     say("next", s.d.status);
     const logs = told(["first", "filed", "joined", "gone", "back"], (e) => (e.logs ?? [e]).map((l) => l.ref));
     const joined = now.logs.filter((l) => !l.key && !l.state);

@@ -35,9 +35,9 @@ import { CannotRun, home, repoFullName, stdinText, writeAtomic } from "./draft-i
 import { MODE_PROJECT, givenDraft } from "./draft-rules.mjs";
 import { RESEARCH_SPEC, digest } from "./project-rules.mjs";
 import {
-  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, SITTING, SOURCES, TIERS, TRIES, agoOf, askOf, belongs, boardWords, checkReport, cost, count, fileKind, historyFiles,
-  inFolders, layOut, lookUpAll, looksSecret, notCovered, notesOf, oidAt, outFor, ownFiles, placeOf, ration, reach, readList, readResearch, reportOf, saidIn, sampleOf, saysOf,
-  secretsIn, shownLines, specText, standing, startsOf, summaryOf, tellReach, unread, withheld, withoutKeys,
+  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, TIERS, agoOf, asRead, awayFrom, belongs, boardWords, checkReport, count, fileKind, historyFiles, inFolders, keptAs, layOut, lookUpAll,
+  looksSecret, notCovered, notesOf, oidAt, outFor, ownFiles, placeOf, ration, reach, readList, readResearch, reportOf, saidIn, sampleOf, saysOf, searchedIn, secretsIn, short, shownLines,
+  sourcesOf, specText, standing, summaryOf, tellReach, unread, withheld, withoutKeys,
 } from "./research-rules.mjs";
 
 const USAGE = `usage:
@@ -72,7 +72,8 @@ const tryGit = (dir, args) => {
     return null;
   }
 };
-const EMPTY = { files: new Map(), modules: [], dirty: new Set(), loose: [] };
+/** A repository, as layOut takes it, with nothing in it. */
+const EMPTY = { files: new Map(), modules: [], dirty: new Set(), loose: [], lines: () => null, named: () => [], search: () => [], holds: () => true };
 
 /**
  * What git knows of a listed path that has no file at the commit: what its files are
@@ -105,7 +106,7 @@ function went(dir, commit, files, path) {
   return [moved.length && `now ${moved.length > 3 ? inFolders(moved) : moved.join(", ")}`, out && (all.length === 1 ? "taken out" : `${count(out, "file")} taken out`)].filter(Boolean).join(", and ");
 }
 
-/** A repository at one commit: { dir, repo, commit, files, modules, dirty, loose, inPlace, went, lacks }. */
+/** A repository at one commit. */
 function at(dir, repo, commit) {
   const files = new Map();
   const modules = [];
@@ -116,8 +117,11 @@ function at(dir, repo, commit) {
   }
   const inPlace = tryGit(dir, ["rev-parse", "HEAD"]) === commit;
   const changed = inPlace ? git(dir, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).split("\0").filter(Boolean).map((x) => [x.slice(0, 2), x.slice(3)]) : [];
-  const lacks = (sha) => tryGit(dir, ["cat-file", "-e", `${sha}^{commit}`]) === null;
-  return { dir, repo, commit, files, modules, inPlace, went: (path) => went(dir, commit, files, path), lacks, dirty: new Set(changed.filter(([s]) => s !== "??").map(([, f]) => f)), loose: changed.filter(([s]) => s === "??").map(([, f]) => f) };
+  const holds = (sha) => !sha || tryGit(dir, ["merge-base", "--is-ancestor", sha, commit]) !== null;
+  const found = new Map(); // a word is searched for once
+  const search = (word) => (found.has(word) || found.set(word, filesWith(dir, commit, word)), found.get(word));
+  const named = (name) => [...files.keys()].filter((f) => f.endsWith(`/${name}`));
+  return { dir, repo, commit, files, modules, inPlace, lines: (path) => linesOf(dir, files, path), named, search, holds, went: (path) => went(dir, commit, files, path), dirty: new Set(changed.filter(([s]) => s !== "??").map(([, f]) => f)), loose: changed.filter(([s]) => s === "??").map(([, f]) => f) };
 }
 
 /** Another repository, where it lies on this Mac: at the main branch as it was last fetched. */
@@ -158,20 +162,19 @@ function openRepos(d, given, fixed = null) {
 }
 
 const blobs = new Map();
-/** A file's lines at the repository's commit; null when it isn't there or isn't for reading. */
-function linesOf(repo, path) {
-  const oid = repo.files.get(path)?.oid;
+/** A file's lines; null when it isn't there or isn't for reading. */
+function linesOf(dir, files, path) {
+  const oid = files.get(path)?.oid;
   if (!oid || fileKind(path) !== "read") return null;
   if (!blobs.has(oid)) {
-    const raw = git(repo.dir, ["cat-file", "blob", oid], "buffer");
+    const raw = git(dir, ["cat-file", "blob", oid], "buffer");
     blobs.set(oid, raw.subarray(0, 8000).includes(0) ? null : withoutKeys(raw.toString("utf8").replace(/\n$/, "").split("\n")));
   }
   return blobs.get(oid);
 }
 
 /** The files that hold a word, whatever its capitals. */
-function search({ dir, commit }, word) {
-  if (!commit) return [];
+function filesWith(dir, commit, word) {
   try {
     return git(dir, ["grep", "-l", "-i", "-I", "-F", "-z", "--full-name", "-e", word, commit, "--", ":/"]).split("\0").filter(Boolean).map((x) => x.slice(commit.length + 1)).filter((f) => fileKind(f) === "read");
   } catch (e) {
@@ -180,23 +183,12 @@ function search({ dir, commit }, word) {
   }
 }
 
-/** What a report is checked against, of one repository at its commit. A word is searched for once. */
-function lookIn(repo) {
-  const found = new Map();
-  return {
-    lines: (path) => linesOf(repo, path),
-    oid: (path) => repo.files.get(path).oid,
-    named: (name) => [...repo.files.keys()].filter((f) => f.endsWith(`/${name}`)),
-    search: (word) => (found.has(word) || found.set(word, search(repo, word)), found.get(word)),
-  };
-}
-
 /** The map at the commit, as Map(id -> node), or why there is none to use. */
 function readMap(own) {
   const all = [...own.files.keys()].filter((f) => /^\.logbook\/map\/nodes\/[^/]+\.json$/.test(f));
   if (!all.length) return { map: null, gap: own.loose.some((f) => ".logbook/map/".startsWith(f) || f.startsWith(".logbook/map")) ? "The map is not committed yet, so it was not used" : null };
   try {
-    return { map: new Map(all.map((f) => JSON.parse(linesOf(own, f).join("\n"))).map((n) => [n.id, n])), gap: null };
+    return { map: new Map(all.map((f) => JSON.parse(own.lines(f).join("\n"))).map((n) => [n.id, n])), gap: null };
   } catch {
     return { map: null, gap: "The map at this commit can't be read (a file in .logbook/map/nodes is not JSON), so it was not used" };
   }
@@ -228,17 +220,13 @@ function opened(args) {
 function load(s) {
   const file = (name) => join(s.dir, name);
   const kept = read(file("plan.json"));
-  const sitting = existsSync(file(SITTING)) ? parsed(file(SITTING), read(file(SITTING))).since : null;
-  if (!kept) {
-    const spec = readResearch(read(join(s.folder, RESEARCH_SPEC)));
-    return spec && { ...spec, sitting };
-  }
+  if (!kept) return readResearch(read(join(s.folder, RESEARCH_SPEC)));
   const parts = (end) => Object.fromEntries((existsSync(s.dir) ? readdirSync(s.dir) : []).filter((f) => f.endsWith(end) && !f.startsWith(".")).map((f) => [f.slice(0, -end.length), parsed(file(f), read(file(f)))]));
-  return { ...parsed(file("plan.json"), kept), sitting, reports: parts(".report.json"), started: parts(".started.json") };
+  return { ...parsed(file("plan.json"), kept), reports: parts(".report.json"), started: parts(".started.json") };
 }
 // One file for each part, so readers who hand in at the same moment never meet.
 const keep = (s, name, v) => writeAtomic(join(s.dir, name), `${JSON.stringify(v, null, 2)}\n`);
-const keepPlan = (s, { reports, started, sitting, ...plan }) => keep(s, "plan.json", plan);
+const keepPlan = (s, { reports, started, ...plan }) => keep(s, "plan.json", plan);
 
 function known(s) {
   const state = load(s);
@@ -246,30 +234,24 @@ function known(s) {
   return state;
 }
 
-/**
- * Lay the parts out at the commit that is checked out now, and keep it. What was
- * read of a part still holds when its files are the same and all its statements,
- * looked up again at this commit, still stand.
- */
+/** Lay the parts out at the commit that is checked out now, see what of the kept reports still holds there, and keep both. */
 function lay(s, given, before) {
   const { top, own, source } = openRepos(s.d, given);
   const { map, gap } = readMap(own);
   const lacking = given.nodes.filter((id) => !map?.has(id));
-  if (lacking.length) throw new Problems([`the map at this commit ${map ? `has no ${lacking.join(", ")}` : `is gone, and the list names ${lacking.join(", ")} of it`}: give the list again (research.mjs list)`]);
-  const hits = new Map(given.words.map((w) => [w, search(own, w)]));
-  const was = (before?.parts ?? []).filter((p) => reportOf(before, p));
+  if (lacking.length) throw new Problems([`the map at this commit ${map ? `has no ${lacking.join(", ")}` : `is gone, and the list names ${lacking.join(", ")} of it`}: ${before && !own.holds(before.commit) ? `the list was made at ${short(before.commit)}, and this checkout doesn't hold that commit: ${bringIt(null)}. Is it gone for good? Then ` : ""}give the list again (research.mjs list)`]);
   const repos = String(s.d.project?.facts?.repos ?? "").split(", ").filter(Boolean);
   const main = ["origin/HEAD", "origin/main", "origin/master"].map((x) => tryGit(top, ["rev-parse", "--verify", "--quiet", `${x}^{commit}`])).find(Boolean);
   const behind = own.commit && main ? Number(tryGit(top, ["rev-list", "--count", `${own.commit}..${main}`]) ?? 0) : 0;
-  const plan = { given, repo: own.repo, commit: own.commit, mapNodes: map?.size ?? 0, mapGap: gap, behind, ...layOut(given, { map, source, hits, repos, was }), checked: before?.checked ?? {} };
-  const state = { ...plan, sitting: before?.sitting ?? null, reports: before?.reports ?? {}, started: before?.started ?? {} };
+  const was = String(before?.given.nodes) === String(given.nodes) ? before.parts.filter((p) => p.kind === "near" && !own.holds(before.reports[p.id]?.commit)) : [];
+  const state = { given, repo: own.repo, commit: own.commit, mapNodes: map?.size ?? 0, mapGap: gap, behind, ...layOut(given, { map, source, repos, was }), checked: before?.checked ?? {}, reports: before?.reports ?? {}, started: before?.started ?? {} };
   // From the spec, on a Mac that had none of it.
   for (const [id, v] of Object.entries(state.reports)) if (!existsSync(join(s.dir, `${id}.report.json`))) keep(s, `${id}.report.json`, v);
   // The kept reports stay as they were handed in: on another branch they may all stand again.
-  const looks = new Map();
-  Object.assign(state, lookUpAll(state, (repo) => looks.get(repo) ?? looks.set(repo, lookIn(source(repo))).get(repo)));
-  // A reason for leaving a part out goes along until someone reads it after all.
-  state.skipped = Object.fromEntries(Object.entries(before?.skipped ?? {}).filter(([id]) => state.parts.some((p) => p.id === id && !reportOf(state, p))));
+  Object.assign(state, lookUpAll(state, source));
+  state.lost = state.lost.filter((x) => !keptAs(state, { id: x.of }));
+  // A reason for leaving a part out goes along until someone reads it after all, also while the list is without it.
+  state.skipped = Object.fromEntries(Object.entries(before?.skipped ?? {}).filter(([id]) => !state.parts.some((p) => p.id === id && reportOf(state, p))));
   keepPlan(s, state);
   return { state, source };
 }
@@ -277,59 +259,55 @@ function lay(s, given, before) {
 // ---------------------------------------------------------------------------
 // The commands
 
+const bringIt = (repo, dir) => (repo ? `bring ${repo} up to date (git -C "${dir}" fetch)` : "fetch, and switch to a branch that holds it");
 /** What comes next, once every part has a report or a reason. */
 function nextStep(s, state, source) {
-  const left = unread(state);
-  const names = (all) => all.map((p) => p.id).join(", ");
-  const out = left.filter((p) => outFor(state, p));
-  const none = left.filter((p) => !outFor(state, p));
-  if (left.length) return [none.length && `a reader for each of: ${names(none)}`, out.length && `the answer of the reader that was sent for ${out.map((p) => `${p.id} (${agoOf(outFor(state, p), now())} ago)`).join(", ")}, and one more where it ended without a report`].filter(Boolean).join("; and ");
+  const out = state.parts.filter((p) => outFor(state, p) && standing(state, p) !== "left");
+  const none = unread(state).filter((p) => !out.includes(p));
+  if (none.length || out.length) return [none.length && `a reader for each of: ${none.map((p) => p.id).join(", ")}`, out.length && `the answer of the reader that was sent for ${out.map((p) => `${p.id} (${agoOf(outFor(state, p), now())} ago)`).join(", ")}, and one more where it ended without a report`].filter(Boolean).join("; and ");
   if (sampleOf(state, source).some((x) => !x.done)) return "sample";
   const text = read(join(s.folder, RESEARCH_SPEC));
-  const late = state.parts.filter((p) => standing(state, p) === "failed");
-  if (!saidIn(text, state)) return `write${late.length ? `, once the last reader of ${names(late)} has ended` : ""}`;
+  if (!saidIn(text, state)) return "write";
   // Only what Logbook has answered for is there: a save that was cut off isn't.
-  if (s.d.project.landed?.[RESEARCH_SPEC] !== digest(text)) return `${RESEARCH_SPEC} says all of this, and isn't on the project yet: ${saving(s)}`;
-  return `nothing here: ${RESEARCH_SPEC} says all of this already, and it is on the project`;
+  const { ref, landed, specs, shown } = s.d.project;
+  if ((shown?.research ?? 0) > (specs?.[RESEARCH_SPEC] ?? 0)) return `project-plan.mjs open ${ref}: someone saved another research there since this Mac's`;
+  if (landed?.[RESEARCH_SPEC] !== digest(text)) return `${RESEARCH_SPEC} says all of this, and isn't on the project yet: ${saving(s)}`;
+  return `nothing here: ${RESEARCH_SPEC} says all of this already, and it was on the project when this Mac last asked`;
 }
 const saving = (s) => {
   const notes = join(s.dir, "notes.json");
-  return `project-plan.mjs save --draft "${s.path}" < ${existsSync(notes) ? `"${notes}"` : "/dev/null"}`;
+  return `node "${join(dirname(SELF), "project-plan.mjs")}" save --draft "${s.path}" < ${existsSync(notes) ? `"${notes}"` : "/dev/null"}`;
 };
 
 function sayStatus(s, { state, source }) {
-  const tier = TIERS.find((t) => t.name === state.tier);
   say("commit", state.commit ?? "none: this repository has no commits yet");
-  say("size", `${state.tier}: ${count(state.found, "part")} of the code found; at most ${tier.readers} readers and one for ${HISTORY}, ${state.each} files each, ${tier.total} in all, and ${count(READER_CHARS, "character")} each`);
   if (state.behind) say("note", `this checkout lacks ${count(state.behind, "commit")} of the main branch as last fetched: tell the person, and read there if they agree`);
   if (state.mapGap) say("note", state.mapGap);
+  for (const why of new Set(state.parts.map((p) => awayFrom(state, p)).filter(Boolean))) {
+    const those = state.parts.filter((p) => awayFrom(state, p) === why);
+    const at = source(those[0].repo);
+    say("note", `${those.map((p) => p.id).join(", ")}: read at ${[...new Set(those.map((p) => short(state.reports[p.id].commit)))].join(", ")}, and ${why}${at.gap ? "" : `. Before you send a reader: ${bringIt(those[0].repo, at.dir)}, and run status again. Is that commit gone for good, rebased or deleted after its merge? Then send a reader for each (research.mjs brief <part>): it reads the part as it is here`}`);
+  }
   const all = reach(state, source);
-  const files = (p) => `${count(p.files, "file")}${reportOf(state, p) ? `, ${all.by.get(p.id) || "none"} opened` : ""}`;
-  const tellParts = (p) => `${p.id} (${p.title}): ${p.gap ? "" : `${files(p)}; `}${saysOf(state, p, now())}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`;
-  for (const p of state.parts) say("part", tellParts(p));
-  for (const p of state.parts) for (const [path, why] of p.lost) say("nothing_at", `${path}, listed for ${p.id}: ${why}`);
-  const hits = state.outside.hit;
-  for (const [at, n] of hits.slice(0, 15)) say("hit_outside", `${at}: ${count(n, "file")} with the goal's words, and in no part`);
-  if (hits.length > 15) say("hit_outside", `and ${count(hits.length - 15, "folder")} more with fewer files each`);
+  const files = (p) => `${count(asRead(state, p).files, "file")}${reportOf(state, p) ? `, ${all.by.get(p.id) || "none"} opened` : ""}; `;
+  for (const p of state.parts) say("part", `${p.id} (${p.title}): ${standing(state, p) ? files(p) : ""}${saysOf(state, p, now())}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`);
+  for (const x of state.lost) say("nothing_at", `${x.path}, which the ${x.by} names for ${x.of}: ${x.why}`);
+  for (const { repo, hit } of state.outside) {
+    const inIt = repo ? `${repo}: ` : "";
+    for (const [at, n] of hit.slice(0, 15)) say("hit_outside", `${inIt}${at}: ${count(n, "file")} with the goal's words, and in no part`);
+    if (hit.length > 15) say("hit_outside", `${inIt}and ${count(hit.length - 15, "folder")} more with fewer files each`);
+  }
   for (const [w, n] of state.words) {
-    if (n === 0) say("note", `"${w}" is in no file: the code may call it something else`);
+    if (n === 0) say("note", `"${w}" is in no file of ${searchedIn(state)}: the code may call it something else`);
     if (n > COMMON) say("note", `"${w}" is in ${n} files, too many to point at anything: take a narrower word`);
   }
-  const history = state.parts.find((p) => p.kind === HISTORY);
-  if (isOld(reportOf(state, history))) say("note", `the board, the files' history and the harness were read on ${reportOf(state, history).on.slice(0, 10)}. Is that too long ago for this goal? A reader sent for ${HISTORY} (research.mjs brief ${HISTORY}) reads them again`);
-  const failed = state.parts.filter((p) => standing(state, p) === "failed").map((p) => p.id);
-  if (failed.length) say("again", `to send readers for ${failed.join(", ")} once more, give the list again, as it was or changed: ${JSON.stringify(state.given)}`);
-  sayRead(state, all);
+  const old = state.parts.filter((p) => isOld(state, p) && !keptAs(state, p));
+  if (old.length) say("note", `what Logbook and the harness hold was read on ${reportOf(state, old[0]).on.slice(0, 10)}. Is that too long ago for this goal? A reader sent again (research.mjs brief ${old.map((p) => p.id).join(", ")}) reads it as it is now`);
+  say("opened", tellReach(all));
   say("next", nextStep(s, state, source));
 }
-/** Read on another day than today: the board has moved on since, and no script can see how far. */
-const isOld = (r) => Boolean(r?.on) && r.on.slice(0, 10) !== now().slice(0, 10);
-/** What was opened, and how much of the reading limit that took. */
-function sayRead(state, all) {
-  const { readers, files, chars } = cost(state);
-  say("opened", tellReach(all));
-  say("used", `${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`);
-}
+/** Its board, history and harness were read on another day than today: they have moved on since, and no script can see how far. */
+const isOld = (state, p) => p.kind === HISTORY && Boolean(reportOf(state, p)?.on) && reportOf(state, p).on.slice(0, 10) !== now().slice(0, 10);
 
 async function listParts(args) {
   const s = opened(args);
@@ -337,18 +315,17 @@ async function listParts(args) {
   const { own } = openRepos(s.d, { parts: [] });
   const { given, errors } = readList(v, readMap(own).map);
   if (errors.length) throw new Problems([...errors, "Nothing was kept"]);
-  const before = load(s);
-  const sitting = now();
-  const laid = lay(s, given, before && { ...before, sitting });
-  keep(s, SITTING, { since: sitting }); // readers are counted anew
-  sayStatus(s, { ...laid, state: { ...laid.state, sitting } });
+  const laid = lay(s, given, load(s));
+  const { tier: name, found, each } = laid.state;
+  const tier = TIERS.find((t) => t.name === name);
+  say("size", `${name}: ${count(found, "part")} of the code found; at most ${tier.readers} readers and one for the history of each repository, ${each} files each, ${tier.total} in all, and ${count(READER_CHARS, "character")} each`);
+  sayStatus(s, laid);
   return 0;
 }
 
 function status(args) {
-  const s = opened(args);
-  const before = known(s);
-  sayStatus(s, lay(s, before.given, before));
+  const { s, ...laid } = current(args);
+  sayStatus(s, laid);
   return 0;
 }
 
@@ -359,7 +336,7 @@ function partOf(args) {
   const [id] = args.rest;
   const part = state.parts.find((p) => p.id === id);
   if (!part) throw new Problems([`there is no part "${id ?? ""}": they are ${state.parts.map((p) => p.id).join(", ")}`]);
-  if (part.gap || part.away) throw new Problems([`${part.id} gets no reader: ${part.gap || `${part.away}. What was read of it stays`}`]);
+  if (part.gap) throw new Problems([`${part.id} gets no reader: ${part.gap}${reportOf(state, part) ? ". What was read of it stays" : ""}`]);
   const { source } = openRepos(s.d, state.given, state.commit);
   const repo = source(part.repo);
   if (repo.commit !== part.commit) throw new Problems([`${part.repo} has moved on since the list was made: run research.mjs status first`]);
@@ -368,11 +345,8 @@ function partOf(args) {
 
 function brief(args) {
   const { s, state, part, repo } = partOf(args);
-  const had = reportOf(state, part);
-  if (had && !(part.kind === HISTORY && isOld(had))) throw new Problems([`${part.id} was read already, and all of it still stands`]);
-  const n = startsOf(state, part) + 1;
-  if (n > TRIES) throw new Problems([`${TRIES} readers were sent for ${part.id}, and neither handed in a report. Go on without it: it will be named as not read. Or give the list again, which status prints, and send more`]);
-  keep(s, `${part.id}.started.json`, { digest: part.digest, sitting: state.sitting, n, reader: randomUUID().slice(0, 8), on: now() });
+  if (reportOf(state, part) && !isOld(state, part) && !keptAs(state, part)) throw new Problems([`${part.id} was read already, and all of it still stands`]);
+  keep(s, `${part.id}.started.json`, { digest: part.digest, reader: randomUUID().slice(0, 8), on: now() });
   process.stdout.write(briefText(s, state, part, repo));
   return 0;
 }
@@ -388,12 +362,6 @@ const askedBy = (s, state, part) => {
 };
 
 const printed = (text) => new Promise((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve())));
-/** What a reader should know before it goes on at a line that no answer holds whole. */
-const tooLong = (lines, next) => {
-  const [n] = next.split("@");
-  return lines[n - 1].length > SHOW_CHARS ? `. Line ${n} alone has ${count(lines[n - 1].length, "character")}: if a machine wrote it, go on after it` : "";
-};
-
 /** Files for a part's reader, as they are at the commit. This is what holds it to its limit: nobody keeps count of that by heart. */
 async function show(args) {
   const { s, state, part, repo } = partOf(args);
@@ -403,8 +371,8 @@ async function show(args) {
   let code = 0;
   const no = (what) => ((code = 1), say("problem", what));
   for (const place of places) {
-    const p = askOf(place);
-    const lines = linesOf(repo, p.path);
+    const p = placeOf(place) ?? { path: place.replace(/^\.\//, ""), from: 1, to: Infinity };
+    const lines = repo.lines(p.path);
     if (!lines) {
       no(`${p.path}: ${!repo.files.has(p.path) ? "no file of that name is there at this commit; write its path from the repository's top folder" : fileKind(p.path) === "closed" ? "it stays closed, it holds secrets" : "nothing a person wrote is in it"}`);
       continue;
@@ -413,19 +381,15 @@ async function show(args) {
       no(`${p.path} has ${count(lines.length, "line")}`);
       continue;
     }
-    if (p.start > withheld(lines[p.from - 1]).length && p.start > 1) {
-      no(`line ${p.from} of ${p.path} has ${count(withheld(lines[p.from - 1]).length, "character")}`);
-      continue;
-    }
     const end = Math.min(p.to, lines.length);
-    const { text, to, chars, piece, next } = shownLines(lines, p.from, end, room, p.start);
+    const { text, to, chars, next, cut } = shownLines(lines, p.from, end, room);
     if (!text) {
       no(`${place}: ask for it in a call of its own, this answer is full`);
       continue;
     }
     const id = randomUUID();
     const note = (v) => appendFileSync(askedFile(s, state, part), `${JSON.stringify(v)}\n`);
-    note({ id, path: p.path, from: p.from, to, chars, ...(piece && { piece }) }); // before it is printed, so that asks at the same moment can't both be the last one that fits
+    note({ id, path: p.path, from: p.from, to, chars, cut }); // before it is printed, so that asks at the same moment can't both be the last one that fits
     const all = ration(askedBy(s, state, part), state.each);
     const mine = all.find((a) => a.id === id);
     if (mine.refused) {
@@ -433,8 +397,8 @@ async function show(args) {
       continue;
     }
     room -= chars;
-    const more = next && `Not all of it. Go on with ${p.path}:${next}${Number(next.split("@")[0]) < end ? `-${end}` : ""}${tooLong(lines, next)}\n`;
-    await printed(`${p.path}:${p.from}-${to} of ${lines.length}\n${text}${more}\n`);
+    const rest = cut ? `Line ${to} is cut: ${count(cut[1], "character")} of its ${count(cut[2], "character")}. No call shows more; search it for what you need.\n` : "";
+    await printed(`${p.path}:${p.from}-${to} of ${lines.length}\n${text}${rest}${next ? `Not all of it. Go on with ${p.path}:${next}${next < end ? `-${end}` : ""}\n` : ""}\n`);
     note({ shown: id }); // only what came out was opened
     say("left", `${count(state.each - all.at(-1).files, "file")} and ${count(all.at(-1).chars_left, "character")}`);
   }
@@ -450,7 +414,7 @@ function briefText(s, state, part, repo) {
   const files = ownFiles(state.parts, part, repo);
   const self = (cmd) => `node "${SELF}" ${cmd} ${part.id} --draft "${s.path}"`;
   const example = part.kind === HISTORY
-    ? { facts: [{ text: "Paying online was tried in LOG-12 and taken out: people paid twice", at: "LOG-12" }, { text: "Every change of a table comes with its own migration", at: "CLAUDE.md:14", says: "one migration per change", must: true }, { text: "Prices are shown with tax", at: "harness #4", must: true }], open: [], not_opened: [], sources: Object.fromEntries(SOURCES.map((x) => [x, "read"])) }
+    ? { facts: [{ text: "Paying online was tried in LOG-12 and taken out: people paid twice", at: "LOG-12" }, { text: "Every change of a table comes with its own migration", at: "CLAUDE.md:14", says: "one migration per change", must: true }, ...(part.repo ? [] : [{ text: "Prices are shown with tax", at: "harness #4", must: true }])], open: [], not_opened: [], sources: Object.fromEntries(sourcesOf(part).map((x) => [x, "read"])) }
     : { facts: [{ text: "A payment is recorded before the plot is held, so two people can pay for one plot", at: "src/pay.mjs:31", says: "await record(payment)" }, { text: "Other apps read this reply, so its fields stay", at: "src/big.mjs:212", says: "return reply({ plot, paid })", must: true }, { text: "Nothing gives money back", at: "src/pay.mjs:40", says: "export { pay }", absent: ["refund"] }], open: [{ text: "Who gets the plot when two pay at once?", read: "how a payment is recorded (src/pay.mjs:31) and its tests", why: "it takes whoever comes last, and nothing says that is meant" }], not_opened: [{ what: "src/old/", why: "not called from anywhere I read" }] };
   const board = d.project.board;
   return `You read one part of a code base for someone who plans a project from it. Agents then build
@@ -513,7 +477,7 @@ REPORT
   shows it; "says" is a piece of that very line, copied. A script looks both up${part.kind === HISTORY ? ". For a log or a\n  harness rule, \"at\" is its number alone" : ""}.
 - A comment shows what someone wrote, not that it is so. Before you say "only", "every" or
   "never", search for the others; found none that way, say that the comment says it.
-- "absent": for "there is no …". The words you searched for; the script searches all files too.
+- "absent": for "there is no …". The words you searched for; the script searches this repository too.
 - open: at most ${LIMITS.open}. not_opened: what you left closed or couldn't read, and why. Nothing found is
   worth saying too.
 It names what is wrong with a report. Put it right or leave that statement out, and run it
@@ -532,30 +496,37 @@ const spread = (v) => `{\n${Object.entries(v).map(([k, x]) => ` ${JSON.stringify
 
 /** The board's search for one word. What was done long ago is archived, and without its flag it isn't found: most of what was turned down is there. */
 const boardSearch = (board, search) => JSON.stringify({ board, search, include_done: true, include_archived: true, limit: 100 });
-const historyAsks = (part, state, repo, board) => `FIND OUT, for this goal
-1. board: what was built, tried, turned down or is planned near it, on Logbook's board
+const historyAsks = (part, state, repo, board) => {
+  const asks = {
+    board: `what was built, tried, turned down or is planned near it, on Logbook's board
    \`${board}\` (pass \`board\` on every call). Search it like this, once for each word:
      list_backlog ${boardSearch(board, "<word>")}
    The words: ${boardWords(state).join(", ")}.
    Its note says so when more match: go on with \`offset\`, or say what you left.
    Then pull_item, without \`claim\`, for the few that matter: their resolution and notes say
-   why things are as they are. What was turned down, and why, matters most.
-2. file-history: history_for_files, with the same \`board\`, for these: ${historyFiles(state, repo).asked.join(", ") || "the files you find"}.
-   If this Logbook doesn't take \`board\` there, skip it and say so.
-3. harness: LOGBOOK_HARNESS_DEBUG=1 LOGBOOK_BOARD=${board} node "${resolve(dirname(SELF), "../../harness/scripts/harness-load.mjs")}" plan
+   why things are as they are. What was turned down, and why, matters most.`,
+    "file-history": `history_for_files, with \`board\` "${board}", for these: ${historyFiles(state, part, repo).asked.join(", ") || "the files you find"}.
+   If this Logbook doesn't take \`board\` there, skip it and say so.${part.repo ? `
+   A log may be about a file of that name in another repository: see what it says first.` : ""}`,
+    harness: `LOGBOOK_HARNESS_DEBUG=1 LOGBOOK_BOARD=${board} node "${resolve(dirname(SELF), "../../harness/scripts/harness-load.mjs")}" plan
    prints the team's rules for planning, each with its number. No rules? Then a line says why:
    "no harness to print": the board has none for planning. Anything else (no-key, no-server,
-   no-board, fetch, out of time): they could not be loaded, and "sources" says that.
-4. map: ${part.paths.some((p) => p.startsWith(".logbook/map/")) ? "the node files above: contracts, shared parts and risks that bear on the goal" : "there is none here; say so"}.
+   no-board, fetch, out of time): they could not be loaded, and "sources" says that.`,
+    map: `${part.paths.some((p) => p.startsWith(".logbook/map/")) ? "the node files above: contracts, shared parts and risks that bear on the goal" : "there is none here; say so"}.`,
+  };
+  return `FIND OUT, for this goal
+${sourcesOf(part).map((x, i) => `${i + 1}. ${x}: ${asks[x]}`).join("\n")}
 Also the rules for whoever builds here (${part.paths.filter((p) => !p.startsWith(".logbook/")).join(", ") || "no such file here"}): what every log must meet is "must": true.
-"sources" says for each of the four "read", or in a few words why not, also when it was only
+"sources" says for each of these "read", or in a few words why not, also when it was only
 part of it.`;
+};
 async function report(args) {
   const { s, state, part, repo } = partOf(args);
   if (state.started[part.id] && readerOf(state, part) === null) throw new Problems([`the files of ${part.id} changed while it was read, so this report is of what was there before. It was not taken: the director sends another reader`]);
-  const { errors, report: r } = checkReport(await stdinJson(), part, lookIn(repo), state.each, askedBy(s, state, part));
+  const { errors, report: r } = checkReport(await stdinJson(), part, repo, state.each, askedBy(s, state, part));
   if (errors.length) throw new Problems([...errors.slice(0, 15), ...(errors.length > 15 ? [`and ${errors.length - 15} more`] : []), "The report was not taken. Put this right, or leave out what you can't show, and hand it in again"]);
-  keep(s, `${part.id}.report.json`, { ...r, on: now(), reader: readerOf(state, part) });
+  const was = state.reports[part.id]?.commit;
+  keep(s, `${part.id}.report.json`, { ...r, on: now(), reader: readerOf(state, part), ...(!repo.holds(was) && { instead: was }) });
   say("handed_in", `${part.id}: ${count(r.facts.length, "fact")}, ${r.open.length} open, ${count(r.read.length, "file")} opened${r.corrected ? `; ${count(r.corrected, "line number")} put right` : ""}`);
   for (const x of r.over) say("over_limit", `${x}: this is said under Not covered`);
   return 0;
@@ -591,7 +562,7 @@ function saySample(s, state, source) {
       process.stdout.write(`  ${fact.at}: look it up yourself (${fact.at.startsWith("harness") ? "the harness's plan stage" : `pull_item, board ${s.d.project.board}, without claim`})\n`);
       continue;
     }
-    const lines = linesOf(source(part.repo), p.path) ?? [];
+    const lines = source(part.repo).lines(p.path) ?? [];
     process.stdout.write(`  ${part.repo ? `${part.repo} ` : ""}${fact.at}${fact.absent ? ` (no file has ${fact.absent.join(", ")})` : ""}\n`);
     for (let i = Math.max(1, p.from - 4); i <= Math.min(lines.length, p.to + 6); i++) {
       const isPlace = i >= p.from && i <= p.to;
@@ -627,7 +598,7 @@ async function write(args) {
   }
   const left = sampleOf(state, source).filter((x) => !x.done).length;
   const errors = [
-    ...unread(state).map((p) => `${p.id} has no report that holds: ${saysOf(state, p, now())} (research.mjs brief ${p.id}), or say why not: "skipped": {"${p.id}": "why"}`),
+    ...unread(state).map((p) => `${p.id} has no report that holds: ${saysOf(state, p, now())} (research.mjs brief ${p.id}). Two readers ended without one? Then say so: "skipped": {"${p.id}": "why"}`),
     ...(left ? [`${count(left, "statement")} of the sample ${left === 1 ? "is" : "are"} not judged yet: research.mjs sample`] : []),
     ...(!summary ? ['summary: in two or three plain sentences, for people: {"summary": "…"}'] : summary.length > LIMITS.summary ? [`summary: at most ${LIMITS.summary} characters, and this is ${summary.length}`] : []),
     ...(looksSecret(summary) ? ["summary holds what looks like a secret"] : []),
@@ -640,7 +611,7 @@ async function write(args) {
   keep(s, "notes.json", { reading: notesOf(state) });
   writeAtomic(join(s.folder, RESEARCH_SPEC), text); // last: once it is there, `status` takes the rest for written
   say("wrote", join(s.folder, RESEARCH_SPEC));
-  sayRead(state, reach(state, source));
+  say("opened", tellReach(reach(state, source)));
   for (const p of state.parts) for (const o of reportOf(state, p)?.open ?? []) say("open", `[${p.id}] ${o.text} Read: ${o.read}. Why the code can't settle it: ${o.why}`);
   for (const g of gaps) say("not_covered", g);
   say("next", `read it, then ${saving(s)}`);

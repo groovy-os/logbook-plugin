@@ -376,7 +376,7 @@ describe("the session on the project", () => {
     assert.match(text, /## Still open\n- One price, or by size\? Recommended: One price\./);
     const back = readSession(text);
     assert.deepEqual([back.by, back.briefs], ["me", files.briefs]);
-    assert.deepEqual(back.draft, { ...d, project: { ref: "PRJ-4", board: "plots", heard: 0, facts: {} } });
+    assert.deepEqual(withLines(back.draft), { ...d, project: { ref: "PRJ-4", board: "plots", heard: 0, facts: {} } });
   });
   test("a brief the plan on Logbook has is not kept twice; one it lacks, or has older, is", () => {
     const [d, files] = [projectDraft(), projectFiles()];

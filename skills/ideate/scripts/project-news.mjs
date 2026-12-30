@@ -320,7 +320,8 @@ export const passedOver = (was, is) => (is > (was ?? 0) + 1 ? is - 1 : null);
 export function newsOf(d, { project, logs, plan, session = null, spec = null, stored = null, facts = null, unread = null, talk = null }, { anew = false } = {}) {
   const before = d?.project?.shown ?? {};
   const events = [];
-  const shown = { ...before, facts: {} };
+  const research = list(project.specs).find((x) => x.name === RESEARCH_SPEC)?.version;
+  const shown = { ...before, facts: {}, ...(research && { research }) }; // no news, but research.mjs says when there is a newer one
   const tell = (kind, id, event, counts = true) => {
     if ((anew && counts) || before[kind] !== id) events.push({ ...event, kind });
     shown[kind] = id;

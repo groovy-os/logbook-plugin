@@ -13,10 +13,12 @@ import { RESEARCH_SPEC, cleanLine as line, digest } from "./project-rules.mjs";
 export const HISTORY = "history";
 /** What that part's reader is to read, each read or given a reason. */
 export const SOURCES = ["board", "file-history", "harness", "map"];
+/** The same for another repository: the board, the harness and the map are read once, for this one. */
+export const sourcesOf = (p) => (p.repo ? ["file-history"] : SOURCES);
 
 /**
  * The reading limit, by how many parts of the code were found. `readers`: for
- * the parts, and one more for HISTORY. `files`: the most one reader may open.
+ * the parts, and one more for each repository's HISTORY. `files`: the most one reader may open.
  * `total`: the most all of them may, so a large project's readers get fewer each.
  */
 export const TIERS = [
@@ -32,10 +34,6 @@ export const SHOW_CHARS = 24_000;
 export const COMMON = 100;
 /** The most parts for what stands next to the picked ones on the map: the areas with the most edges, and all others together. */
 const NEAR_PARTS = 4;
-/** Readers for one part in one sitting: when the first hands in nothing, one more is sent. */
-export const TRIES = 2;
-/** The file beside the reports that says since when this sitting runs: a new one begins when a session opens the project, and when the list is given again. */
-export const SITTING = "sitting.json";
 
 /** The most lines one statement may point at. */
 const PLACE_MAX = 40;
@@ -175,7 +173,7 @@ export function readList(v, map) {
     if (!isObject(p)) return void errors.push(`${who} is not an object`);
     const { id, title = id, repo = null, checkout = null } = p;
     const paths = list(p.paths).map((x) => line(x).replace(/^\.\//, ""));
-    if (typeof id !== "string" || !ID.test(id) || id.startsWith("near-") || id.startsWith("repo-")) errors.push(`${who} needs an id in small letters, digits and hyphens (not near-… or repo-…, which the script gives)`);
+    if (typeof id !== "string" || !ID.test(id) || /^(?:near|repo|history)-/.test(id)) errors.push(`${who} needs an id in small letters, digits and hyphens (not near-…, repo-… or history-…, which the script gives)`);
     else if (seen.has(id)) errors.push(`${who}: "${id}" is there twice`);
     seen.add(id);
     if (repo !== null && !isRepo(repo)) errors.push(`${who}: repo is owner/name`);
@@ -209,14 +207,16 @@ function around(picked, map) {
 
 /**
  * The parts the goal could touch, in the order they get a reader, each with its
- * files at the commit, and why one that was found has none. `source(repo)`: a
- * repository as research.mjs read it, { commit, files: Map(path -> { oid }),
- * modules, dirty, loose, gap, went(path), lacks(commit) }; null is this one.
- * `hits`: Map(word -> paths). `repos`: the project's others. `was`: the parts whose
- * report held the time before. One in a repository this Mac can't read now stays as
- * it was, with the reason (`away`).
+ * files at the commit, and why one that was found has none; what is named and isn't
+ * there (`lost`); and of each repository what no part holds (`outside`). They all get
+ * the same: a reader for the history and the rules once a part of it is listed, and a
+ * search for the goal's words. `source(repo)`: a repository as research.mjs read it,
+ * { repo, commit, files: Map(path -> { oid }), modules, dirty, loose, gap, lines(path) -> a
+ * file's lines or null, named(name) -> the files of that name, search(word) -> the files
+ * that have it, holds(commit), went(path) }; null is this one. `repos`: the project's others.
+ * `was`: parts beside the picked ones that a newer map had.
  */
-export function layOut(given, { map, source, hits, repos = [], was = [] }) {
+export function layOut(given, { map, source, repos = [], was = [] }) {
   const own = source(null);
   const parts = [];
   /** `id` as a name for a file: what the map or GitHub calls it may hold more. */
@@ -226,18 +226,25 @@ export function layOut(given, { map, source, hits, repos = [], was = [] }) {
     for (let n = 2; parts.some((x) => x.id === own); n++) own = `${name}-${n}`;
     parts.push({ id: own, nodes: [], paths: [], repo: null, ...p });
   };
+  const near = given.nodes.length ? around(given.nodes, map) : new Map();
+  const listed = [...new Set(given.parts.map((p) => (p.repo === own.repo ? null : p.repo)))].filter(Boolean);
+  for (const repo of [null, ...listed]) {
+    const { files } = source(repo);
+    const all = [...RULE_FILES, ...(map && !repo ? [".logbook/map/map.json", ...[...given.nodes, ...near.keys()].map(NODE_FILE)] : [])].filter((f) => files.has(f));
+    add({ id: repo ? `${HISTORY}-${repo.split("/")[1]}` : HISTORY, title: repo ? `The rules and the files' history of ${repo}` : "What the board, the rules and the map say", kind: HISTORY, repo, paths: all.slice(0, HISTORY_FILES), cut: all.slice(HISTORY_FILES) });
+  }
   for (const id of given.nodes) add({ id, title: line(map.get(id).title), kind: "node", nodes: [id], paths: pathsOf(map.get(id), map) });
   for (const p of given.parts) add({ id: p.id, title: p.title, kind: "paths", repo: p.repo === own.repo ? null : p.repo, paths: p.paths });
 
-  const abroad = new Map(own.repo ? repos.filter((r) => r.toLowerCase() !== own.repo.toLowerCase()).map((r) => [r, "it is one of the project's repositories"]) : []);
-  const near = given.nodes.length ? around(given.nodes, map) : new Map();
-  const taken = new Set(parts.filter((p) => p.repo === null).flatMap((p) => filesOf(p, own).all));
+  const others = new Map(own.repo ? repos.filter((r) => r.toLowerCase() !== own.repo.toLowerCase()).map((r) => [r, "it is one of the project's repositories"]) : []);
+  const taken = new Set(parts.filter((p) => p.repo === null && p.kind !== HISTORY).flatMap((p) => filesOf(p, own).all));
   const areas = new Map();
   const elsewhere = [];
-  const stray = [];
+  const lost = [];
+  const lose = (paths, at, of, by) => lost.push(...emptyOf(paths, at).map(([path, why]) => ({ path, of, by, why })));
   for (const [id, edges] of near) {
     const n = map.get(id);
-    if (n.kind === "service" && n.repo) abroad.set(n.repo, `the map has it one edge away, as ${id}`);
+    if (n.kind === "service" && n.repo) others.set(n.repo, `the map has it one edge away, as ${id}`);
     if (["service", "library"].includes(n.kind)) {
       elsewhere.push(id); // nothing of it is in this repository
       continue;
@@ -245,7 +252,7 @@ export function layOut(given, { map, source, hits, repos = [], was = [] }) {
     const paths = pathsOf(n, map);
     const files = filesOf({ paths }, own).all;
     if (files.length && files.every((f) => taken.has(f))) {
-      stray.push(...emptyOf(paths, own).map(([x, why]) => [`${x} (${id} on the map)`, why]));
+      lose(paths, own, id, "map");
       continue; // what a picked part holds is read there
     }
     const area = n.feature ?? map.get(n.parent)?.feature ?? "other";
@@ -258,41 +265,45 @@ export function layOut(given, { map, source, hits, repos = [], was = [] }) {
   for (const [area, p] of [...alone, ...(byEdges.length ? [["others", { nodes: rest("nodes"), paths: rest("paths"), edges: rest("edges") }]] : [])]) {
     add({ id: `near-${area}`, title: `Next to it: ${p.nodes.map((id) => line(map.get(id).title)).join(", ")}`, kind: "near", ...p });
   }
-  for (const [repo, why] of abroad) if (!parts.some((p) => p.repo?.toLowerCase() === repo.toLowerCase())) add({ id: `repo-${repo.split("/")[1]}`, title: repo, kind: "repo", repo, gap: `${why}, and no part of it was listed` });
+  parts.push(...was.filter((p) => !parts.some((x) => x.id === p.id)).map(({ gap, ...p }) => p));
+  for (const [repo, why] of others) {
+    if (listed.some((x) => x.toLowerCase() === repo.toLowerCase())) others.delete(repo);
+    else add({ id: `repo-${repo.split("/")[1]}`, title: repo, kind: "repo", repo, gap: `${why}, and no part of it was listed` });
+  }
 
   const done = parts.map((p) => {
     const at = source(p.repo);
-    const files = p.gap ? NONE : filesOf(p, at);
-    const read = p.gap ? [] : ownFiles(parts, p, at);
-    const had = p.repo && was.find((x) => x.id === p.id && x.repo === p.repo && String(x.paths) === String(p.paths));
-    const away = had && (at.gap || (at.lacks?.(had.commit) && digestOf(p.repo, read, at) !== had.digest && `the checkout of ${p.repo} here doesn't have the commit it was read at: fetch it`));
-    if (away) return { ...had, title: p.title, away };
-    const gap = p.gap ?? (at.gap || (read.length ? "" : `nothing to read is at ${firstOf(p.paths) || "its place"} at this commit`));
-    return { ...p, commit: at.commit ?? null, files: read.length, digest: digestOf(p.repo, read, at), closed: files.closed, modules: files.modules, dirty: read.filter((f) => at.dirty?.has(f)), loose: list(at.loose).filter((f) => p.paths.some((x) => belongs(x, f))), lost: p.gap || at.gap ? [] : emptyOf(p.paths, at), gap };
+    const { closed, modules } = filesOf(p, at);
+    const read = ownFiles(parts, p, at);
+    // What the list asks of it, whatever the code is: another question is no older answer to this one. The board is searched for the goal's words.
+    const ask = digest([p.repo, [...({ near: given.nodes, paths: p.paths, [HISTORY]: [...given.words, ...given.titles] }[p.kind] ?? p.nodes)].sort()]).slice(0, 20);
+    if (!p.gap && !at.gap) lose(p.paths, at, p.id, p.kind === "paths" ? "list" : "map");
+    const gap = p.gap ?? (at.gap || (read.length || p.kind === HISTORY ? "" : `nothing to read is at ${firstOf(p.paths) || "its place"} at this commit`));
+    return { ...p, ask, commit: at.commit ?? null, files: read.length, digest: digest([p.repo, p.kind === HISTORY && ask, read.map((f) => [f, at.files.get(f).oid]).sort()]).slice(0, 20), closed, modules, dirty: read.filter((f) => at.dirty?.has(f)), loose: list(at.loose).filter((f) => p.paths.some((x) => belongs(x, f))), gap };
   });
-  const found = done.filter((p) => p.files > 0 && !p.gap).length;
+  const code = done.filter((p) => p.kind !== HISTORY);
+  const found = code.filter((p) => p.files > 0 && !p.gap).length;
   const tier = TIERS.find((t) => found <= t.upTo);
   let left = tier.readers;
-  for (const p of done) if (!p.gap && (left -= 1) < 0) p.gap = `over the limit of ${tier.readers} readers for a ${tier.name} project`;
-  const rules = RULE_FILES.filter((f) => own.files.has(f));
-  const mapped = map ? [".logbook/map/map.json", ...[...given.nodes, ...near.keys()].map(NODE_FILE)].filter((f) => own.files.has(f)) : [];
-  const paths = [...rules, ...mapped].slice(0, HISTORY_FILES);
-  // It searches the board for the goal's words: with others it is read again.
-  const history = { id: HISTORY, title: "What the board, the rules and the map say", kind: HISTORY, repo: null, nodes: [], paths, commit: own.commit ?? null, files: paths.length, digest: digest([digestOf(null, paths, own), [...given.words, ...given.titles].sort()]).slice(0, 20), closed: [], modules: [], dirty: paths.filter((f) => own.dirty?.has(f)), loose: [], lost: stray, cut: [...rules, ...mapped].slice(HISTORY_FILES), gap: "" };
-  const all = [history, ...done];
-  const each = Math.min(tier.files, Math.floor(tier.total / all.filter((p) => !p.gap).length));
-  const inParts = new Set([...done, history].filter((p) => p.repo === null).flatMap((p) => filesOf(p, own).all));
-  // The map itself was read for this list.
-  const outside = [...own.files.keys()].filter((f) => fileKind(f) === "read" && !inParts.has(f) && !(map && f.startsWith(".logbook/map/")));
-  const hit = new Set([...hits.values()].filter((files) => files.length <= COMMON).flat());
-  return {
-    parts: all, tier: tier.name, each, found, elsewhere,
-    words: [...hits].map(([word, paths]) => [word, paths.length]),
-    outside: { hit: folders(outside.filter((f) => hit.has(f))), other: folders(outside.filter((f) => !hit.has(f))) },
-  };
-}
+  for (const p of code) if (!p.gap && (left -= 1) < 0) p.gap = `over the limit of ${tier.readers} readers for a ${tier.name} project`;
+  const each = Math.min(tier.files, Math.floor(tier.total / done.filter((p) => !p.gap).length));
 
-const NONE = { all: [], read: [], closed: [], modules: [] };
+  const all = [null, ...listed, ...others.keys()].map((repo) => [repo, source(repo)]);
+  const hits = given.words.map((w) => all.map(([, at]) => at.search(w)));
+  const words = given.words.map((w, i) => [w, hits[i].flat().length]);
+  const outside = all.map(([repo, at], k) => {
+    const held = new Set(done.filter((p) => p.repo === repo).flatMap((p) => filesOf(p, at).all));
+    // The map itself was read for this list.
+    const files = [...at.files.keys()].filter((f) => fileKind(f) === "read" && !held.has(f) && !(map && !repo && f.startsWith(".logbook/map/")));
+    const hit = new Set(hits.filter((x, i) => words[i][1] <= COMMON).flatMap((x) => x[k]));
+    return { repo, gap: at.gap ?? "", hit: folders(files.filter((f) => hit.has(f))), other: folders(files.filter((f) => !hit.has(f))) };
+  });
+  return { parts: done, lost, tier: tier.name, each, found, elsewhere, words, outside };
+}
+/** The repositories that were searched for the goal's words, by their names. */
+export const searchedIn = (state) => state.outside.filter((o) => !o.gap).map((o) => o.repo ?? here(state)).join(", ");
+const here = (state) => state.repo ?? "this repository";
+
 /** The files of a part at its repository's commit, by what is done with them. */
 export function filesOf(p, at) {
   const all = [...at.files.keys()].filter((f) => p.paths.some((x) => belongs(x, f)));
@@ -306,17 +317,15 @@ export function ownFiles(parts, p, at) {
   const picked = parts.filter((x) => ["node", "paths"].includes(x.kind) && x.repo === null).flatMap((x) => x.paths);
   return read.filter((f) => !picked.some((x) => belongs(x, f)));
 }
-/** One fingerprint for a part's files and all they hold: the same on any branch and any Mac. */
-const digestOf = (repo, files, at) => digest([repo, files.map((f) => [f, at.files.get(f).oid]).sort()]).slice(0, 20);
-/** The listed paths nothing is read at, each with why: what git knows of one that is gone, or that a person wrote nothing there. What stays closed or isn't committed is told as that. */
+/** The named paths nothing is read at, each with why: what git knows of one that is gone, or that a person wrote nothing there. What stays closed or isn't committed is told as that. */
 const emptyOf = (paths, at) => paths.flatMap((x) => {
   const files = [...at.files.keys(), ...list(at.loose)].filter((f) => belongs(x, f));
   if (files.length) return files.every((f) => fileKind(f) === "skipped") ? [[x, "it holds no text a person wrote"]] : [];
   return list(at.modules).some((f) => belongs(x, f) || belongs(f, x)) ? [] : [[x, at.went?.(x) ?? "no file is there"]];
 });
-/** This repository's files that the board is asked about, as many as one call takes, and out of how many. */
-export function historyFiles(state, own) {
-  const parts = state.parts.filter((p) => p.repo === null && !p.gap && p.kind !== HISTORY).map((p) => ownFiles(state.parts, p, own));
+/** The files of a HISTORY part's repository that the board is asked about, as many as one call takes, and out of how many. */
+export function historyFiles(state, h, at) {
+  const parts = state.parts.filter((p) => p.repo === h.repo && !p.gap && p.kind !== HISTORY).map((p) => ownFiles(state.parts, p, at));
   const each = Math.ceil(HISTORY_CALL / parts.length);
   return { asked: [...new Set(parts.flatMap((files) => files.slice(0, each)))].slice(0, HISTORY_CALL), of: new Set(parts.flat()).size };
 }
@@ -328,12 +337,6 @@ export function historyFiles(state, own) {
 export function placeOf(text) {
   const m = /^(?:\.\/)?(.+?):([1-9]\d*)(?:-([1-9]\d*))?$/.exec(line(text));
   return m && { path: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]) };
-}
-/** What a reader asks to be shown: a file, lines of one, or a long line from a character on ("src/a.json:7@24001-20"). */
-export function askOf(text) {
-  const m = /^(.+):([1-9]\d*)@([1-9]\d*)(?:-([1-9]\d*))?$/.exec(text);
-  const p = placeOf(m ? `${m[1]}:${m[2]}-${m[4] ?? m[2]}` : text) ?? { path: text, from: 1, to: Infinity };
-  return { ...p, path: p.path.replace(/^\.\//, ""), start: Number(m?.[3] ?? 1) };
 }
 const ON_BOARD = /^(?!PRJ-)[A-Z][A-Z0-9]*-[1-9]\d*$/;
 const IN_HARNESS = /^harness #[1-9]\d*$/;
@@ -393,45 +396,36 @@ export function ration(asked, each) {
 }
 
 /**
- * Lines `from` to `to` as a reader gets them, as many as fit in one answer, the first from
- * its character `start` on: { text, to, chars, piece, next }. A line longer than a whole
- * answer comes in pieces: `piece` says of which line, from and to which character, and how
- * long it is; `next`, where to go on. No text: it fits in an answer of its own only.
+ * Lines `from` to `to` as a reader gets them, as many as fit in one answer: { text, to,
+ * chars, next, cut }. A line longer than a whole answer is shown as far as it fits
+ * (`cut`: [line, characters shown, of how many]): a machine wrote it, and a search finds
+ * what is in it. `next`: where to go on. No text: it fits in an answer of its own only.
  */
-export function shownLines(lines, from, to, room = SHOW_CHARS, start = 1) {
+export function shownLines(lines, from, to, room = SHOW_CHARS) {
   let text = "";
-  let piece = null;
   for (let i = from; i <= to; i++) {
-    const at = i === from ? start : 1;
     const l = withheld(lines[i - 1]);
-    const head = `${i}${at > 1 ? `@${at}` : ""}  `;
-    if (at > 1) piece = [i, at, l.length, l.length];
-    if (text.length + head.length + l.length - at + 2 > room) {
-      const next = head.trim();
-      if (text || room < SHOW_CHARS) return { text, to: i - 1, chars: text.length, piece: text ? piece : null, next };
-      const end = at + room - head.length - 2;
-      text = `${head}${l.slice(at - 1, end)}\n`;
-      return { text, to: i, chars: text.length, piece: [i, at, end, l.length], next: `${i}@${end + 1}` };
+    const row = `${i}  ${l}\n`;
+    if (text.length + row.length > room) {
+      if (text || room < SHOW_CHARS) return { text, to: i - 1, chars: text.length, next: i };
+      text = `${row.slice(0, room - 1)}\n`;
+      return { text, to: i, chars: text.length, next: i < to ? i + 1 : null, cut: [i, text.length - `${i}  \n`.length, l.length] };
     }
-    text += `${head}${l.slice(at - 1)}\n`;
+    text += row;
   }
-  return { text, to, chars: text.length, piece, next: "" };
+  return { text, to, chars: text.length, next: null };
 }
-/** Which lines of a file were opened, in words: "1-40, 90-120 of 200, and of line 7 the characters 1-24,000 of 100,000". */
-const openedOf = (f) => [
-  `${f.spans.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(", ") || "none whole"} of ${f.lines}`,
-  ...list(f.long).map(([n, of, got]) => `and of line ${n} the characters ${got.map((x) => x.map((c) => c.toLocaleString("en-US")).join("-")).join(", ")} of ${of.toLocaleString("en-US")}`),
-].join(", ");
+/** Which lines of a file were opened, in words: "1-40, 90-120 of 200, of line 7 only the first 23,996 of 59,531 characters". */
+const openedOf = (f) => [`${f.spans.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(", ")} of ${f.lines}`, ...list(f.cut).map(([n, shown, of]) => `of line ${n} only the first ${shown.toLocaleString("en-US")} of ${count(of, "character")}`)].join(", ");
 
 const REPORT = ["read", "facts", "open", "not_opened", "sources"];
 /**
  * A reader's report, checked against the code at the part's commit: { errors,
  * report }. All of it is taken or none, so what is wrong is put right by the one
- * who has just read it. `look`: { lines(path) -> its lines or null, oid(path),
- * search(word) -> the files that have it, named(name) -> the files of that name }.
- * `each`: how many files it may open. `asked`: what it asked the script for
- * (`ration`), `shown` once it was printed. Files it names itself under "read" come on
- * top; one that only a statement points at was seen in a search.
+ * who has just read it. `look`: the part's repository, as layOut has it. `each`: how
+ * many files it may open. `asked`: what it asked the script for (`ration`), `shown` once
+ * it was printed. Files it names itself under "read" come on top; one that only a
+ * statement points at was seen in a search.
  */
 export function checkReport(v, part, look, each, asked = []) {
   if (!isObject(v)) return { errors: ["the report is one JSON object with read, facts, open and not_opened"] };
@@ -450,8 +444,7 @@ export function checkReport(v, part, look, each, asked = []) {
 
   const given = ration(asked, each);
   const opened = new Map(); // path -> [[from, to]]
-  const long = new Map(); // path -> [[line, from, to, of]]: the pieces of lines that are too long for one answer
-  const open = (path, from, to) => opened.set(path, [...(opened.get(path) ?? []), ...(from <= to ? [[from, to]] : [])]);
+  const open = (path, from, to) => opened.set(path, [...(opened.get(path) ?? []), [from, to]]);
   list(v.read).forEach((x, i) => {
     const p = placeOf(x) ?? { path: line(x).replace(/^\.\//, ""), from: 1, to: Infinity };
     const lines = look.lines(p.path);
@@ -459,10 +452,8 @@ export function checkReport(v, part, look, each, asked = []) {
     if (p.from > lines.length || p.to < p.from) return err(`read ${i + 1}`, `${p.path} has ${count(lines.length, "line")}`);
     open(p.path, p.from, Math.min(p.to, lines.length));
   });
-  for (const a of given.filter((x) => !x.refused && x.shown)) {
-    if (a.piece) long.set(a.path, [...(long.get(a.path) ?? []), a.piece]);
-    open(a.path, a.from + (a.piece ? 1 : 0), a.to);
-  }
+  const got = given.filter((x) => !x.refused && x.shown);
+  for (const a of got) open(a.path, a.from, a.to);
   const seen = new Map(); // path -> the lines a search gave, of a file that stayed closed
   let corrected = 0;
   const facts = list(v.facts).map((f, i) => {
@@ -507,8 +498,8 @@ export function checkReport(v, part, look, each, asked = []) {
   if (!facts.length && !unopened.length) err("facts", "there are none, and not_opened gives no reason");
   const sources = {};
   if (part.kind === HISTORY) {
-    for (const s of SOURCES) some(v.sources?.[s]) ? (sources[s] = line(v.sources[s]).slice(0, LIMITS.text)) : err("sources", `${s} is missing: "read", or in a few words why not`);
-  } else if ("sources" in v) err("sources", `only the part ${HISTORY} has them`);
+    for (const s of sourcesOf(part)) some(v.sources?.[s]) ? (sources[s] = line(v.sources[s]).slice(0, LIMITS.text)) : err("sources", `${s} is missing: "read", or in a few words why not`);
+  } else if ("sources" in v) err("sources", `only a part ${HISTORY} has them`);
   if (errors.length) return { errors };
   const chars = (path, parts) => {
     const by = given.filter((a) => !a.refused && a.path === path);
@@ -516,24 +507,15 @@ export function checkReport(v, part, look, each, asked = []) {
   };
   const row = (path, all) => {
     const { length } = look.lines(path);
-    // A long line counts as opened when all its pieces were; until then it says which.
-    const rest = [];
-    const pieces = long.get(path) ?? [];
-    for (const n of new Set(pieces.map(([n]) => n))) {
-      const got = spans(pieces.filter((x) => x[0] === n).map(([, from, to]) => [from, to]));
-      const of = pieces.find((x) => x[0] === n)[3];
-      if (all.some(([a, b]) => a <= n && n <= b)) continue;
-      if (got.length === 1 && got[0][0] === 1 && got[0][1] === of) all = [...all, [n, n]];
-      else rest.push([n, of, got]);
-    }
     const parts = spans(all);
-    return { path, oid: look.oid(path).slice(0, 12), lines: length, ...(parts.length === 1 && parts[0][0] === 1 && parts[0][1] === length ? {} : { spans: parts }), ...(rest.length && { long: rest }), chars: chars(path, parts) };
+    const cut = [...new Map(got.filter((a) => a.path === path && a.cut).map((a) => [a.cut[0], a.cut])).values()];
+    return { path, oid: look.files.get(path).oid.slice(0, 12), lines: length, ...((cut.length || parts[0][0] > 1 || parts[0][1] < length) && { spans: parts }), ...(cut.length && { cut }), chars: chars(path, parts) };
   };
   const files = [...opened].map(([path, all]) => row(path, all));
   const all = files.reduce((n, f) => n + f.chars, 0);
   const over = [files.length > each && `${files.length} files where its limit was ${each}`, all > READER_CHARS && `${count(all, "character")} where its limit was ${count(READER_CHARS, "character")}`].filter(Boolean);
   const stopped = [...new Set(given.filter((a) => a.refused).map((a) => a.path))].filter((f) => !opened.has(f));
-  return { errors, report: { digest: part.digest, commit: part.commit, read: files, seen: [...seen].filter(([path]) => !opened.has(path)).map(([path, x]) => row(path, x)), stopped, facts, open: decisions, not_opened: unopened, ...(part.kind === HISTORY && { sources }), over, corrected } };
+  return { errors, report: { digest: part.digest, ask: part.ask, commit: part.commit, part: Object.fromEntries(["paths", "files", "closed", "modules"].map((k) => [k, part[k]])), read: files, seen: [...seen].filter(([path]) => !opened.has(path)).map(([path, x]) => row(path, x)), stopped, facts, open: decisions, not_opened: unopened, ...(part.kind === HISTORY && { sources }), over, corrected } };
 }
 /** What a sentence names in the code, "the tests (src/pay.test.mjs:12-20)", each with words of it to find it by later: [{ at, says, found }]. `err`: what is wrong with one. "10:30" and "localhost:3000" are no places. */
 function placesIn(text, look, err) {
@@ -591,32 +573,52 @@ function lookUp(r, look, left) {
   return { report: { ...r, facts, open }, gone: [...new Set(gone)] };
 }
 
-/** Every kept report looked up again: { reports, stale }, where `stale` says of a part what no longer stands. `lookIn(repo)`: `look` for that repository. */
-export function lookUpAll(state, lookIn) {
+/**
+ * What became of the kept reports at the commits that are checked out now: { reports, past }.
+ * One rule, for this repository as for any other: a report stands while its files are the
+ * same and all it names is found again. One that doesn't makes room for a new reading only
+ * where the checkout holds the commit it was read at. Anywhere else the code is older, or
+ * another branch's, or not here: then it is `kept` as it was read, with the reason, until a
+ * reader is sent for that part on purpose. `source` as for layOut.
+ */
+export function lookUpAll(state, source) {
   const reports = { ...state.reports };
-  const stale = {};
-  for (const p of state.parts) {
-    if (p.away || !reportOf({ ...state, stale }, p)) continue;
-    const { report, gone } = lookUp(reports[p.id], lookIn(p.repo), (f) => wrong(state, f));
-    if (gone.length) stale[p.id] = { on: report.on, gone };
-    else reports[p.id] = report;
+  const past = {};
+  for (const p of state.parts.filter((p) => reports[p.id])) {
+    const r = reports[p.id];
+    const at = source(p.repo);
+    const { report, gone } = r.facts && !at.gap && r.digest === p.digest ? lookUp(r, at, (f) => wrong(state, f)) : { gone: [] };
+    if (report && !gone.length) reports[p.id] = report;
+    else {
+      const away = at.gap || (at.holds(r.commit) ? "" : `${p.repo ? `the checkout of ${p.repo} here` : "this checkout"} doesn't hold that commit`);
+      past[p.id] = { on: r.on, gone, away, kept: away && r.facts && r.ask === p.ask ? away : "" };
+    }
   }
-  return { reports, stale };
+  return { reports, past };
 }
 
-/** A part's report, as long as its files are what its reader read and all it says still stands. */
+/** What became of a part's report since; null for one that stands, or came after that. */
+const pastOf = (state, p) => (state.past?.[p.id] && state.past[p.id].on === state.reports[p.id]?.on ? state.past[p.id] : null);
+/** Why the code here can't tell what became of what was read of a part; "" when it can, or nothing changed. */
+export const awayFrom = (state, p) => pastOf(state, p)?.away || "";
+/** The same where the part is told as it was read then, and not as it is here; "" for any other. */
+export const keptAs = (state, p) => pastOf(state, p)?.kept || "";
+/** A part's report, as long as it stands or is kept. */
 export function reportOf(state, p) {
   const r = state.reports[p.id];
-  const stale = state.stale?.[p.id];
-  return r?.facts && r.digest === p.digest && !p.gap && !(stale && stale.on === r.on) ? r : null;
+  return r?.facts && (!pastOf(state, p) || keptAs(state, p)) ? r : null;
 }
+/** A part as its report is about it: one that is kept, as it was laid out then. */
+export const asRead = (state, p) => (keptAs(state, p) ? { ...p, ...reportOf(state, p).part, dirty: [], loose: [] } : p);
 /** Why a part that was read is to be read again; "" for one that never was. */
 function whyAgain(state, p) {
   const r = state.reports[p.id];
   if (!r) return "";
-  if (r.digest !== p.digest) return r.commit === p.commit ? "the list gives it something else to read than it did" : `its files are not as they were read at ${short(r.commit)}`;
-  const gone = state.stale?.[p.id]?.gone;
-  return `not all that was read of it at ${short(r.commit)} still stands${gone ? ` (${firstOf(gone, 4)})` : ""}`;
+  const { gone = [] } = pastOf(state, p) ?? {};
+  const away = awayFrom(state, p);
+  const why = r.digest === p.digest ? `not all that was read of it at ${short(r.commit)} still stands${gone.length ? ` (${firstOf(gone, 4)})` : ""}`
+    : r.commit === p.commit || r.ask !== p.ask ? `the list gives it something else to read than it did at ${short(r.commit)}` : `its files are not as they were read at ${short(r.commit)}`;
+  return `${why}${away ? `, and ${away}` : ""}`;
 }
 
 /** The content of the file a statement points at, as `source` has it now; null for a log or a rule. */
@@ -624,7 +626,7 @@ export const oidAt = (source, p, f) => source(p.repo).files.get(placeOf(f.at)?.p
 /** What the director found of a statement, as long as the file it points at is the one that was looked at then. */
 function judged(state, source, p, f) {
   const c = state.checked[f.id];
-  return c && (p.away || (c.oid ?? null) === oidAt(source, p, f)) ? c : null;
+  return c && (keptAs(state, p) || (c.oid ?? null) === oidAt(source, p, f)) ? c : null;
 }
 /** Found wrong, and not found right since. */
 const wrong = (state, f) => state.checked[f.id]?.holds === false;
@@ -634,39 +636,37 @@ const holding = (state, r) => r.facts.filter((f) => !wrong(state, f));
 /**
  * The statements the director reads again: one in eight of each report, at least
  * one and at most three, picked by their fingerprint, which nobody chooses. One
- * that is wrong brings all the others of its reader with it. `source` as for layOut.
+ * that is wrong brings all the others of its reader with it. Of a report that is kept
+ * there is no code here to judge it by. `source` as for layOut.
  */
 export function sampleOf(state, source) {
   return state.parts.flatMap((p) => {
     const facts = [...(reportOf(state, p)?.facts ?? [])].sort((a, b) => (a.id < b.id ? -1 : 1));
     const n = facts.some((f) => wrong(state, f)) ? facts.length : Math.min(3, Math.ceil(facts.length / 8));
-    return facts.slice(0, n).map((f) => ({ part: p, fact: f, done: judged(state, source, p, f) !== null }));
+    return facts.slice(0, n).map((f) => ({ part: p, fact: f, done: keptAs(state, p) !== "" || judged(state, source, p, f) !== null }));
   });
 }
 
 /**
- * How a part stands: "read" (its report is in and holds), "left" (out, for a
- * reason that was given), "failed" (as many readers of this sitting as it gets,
- * and no report yet), "changed" (to be read again), "waiting", or "" with a gap of
+ * How a part stands: "read" (its report is in, and holds or is kept), "left" (out, for a
+ * reason that was given), "changed" (to be read again), "waiting", or "" with a gap of
  * its own.
  */
 export function standing(state, p) {
-  if (p.gap) return "";
   if (reportOf(state, p)) return "read";
+  if (p.gap) return "";
   if (state.skipped?.[p.id]) return "left";
-  if (startsOf(state, p) >= TRIES) return "failed";
   return state.reports[p.id] ? "changed" : "waiting";
 }
 /** The same in words, for `status` and for a `write` that is refused. `now`: the time, to say how long a reader is out. */
 export function saysOf(state, p, now) {
-  const out = outFor(state, p);
-  const ago = out && agoOf(out, now);
+  const out = outFor(state, p) && `a reader was sent ${agoOf(outFor(state, p), now)} ago, and no report came yet`;
+  const kept = keptAs(state, p);
   return {
-    read: `handed in${p.away ? `; not looked up again, it stands as it was read at ${short(state.reports[p.id]?.commit)}: ${p.away}` : ""}`,
+    read: `handed in${kept && `; not looked up again, it stands as it was read at ${short(state.reports[p.id]?.commit)}: ${kept}`}${out ? `; ${out}` : ""}`,
     left: `left out: ${state.skipped?.[p.id]}`,
-    failed: `${TRIES} readers were sent, the last ${ago} ago, and no report came yet: without one it will be named as not read`,
-    changed: `${whyAgain(state, p)}: ${out ? `a reader was sent again ${ago} ago, and no report came yet` : "send a reader again"}`,
-    waiting: out ? `a reader was sent ${ago} ago, and no report came yet` : "no report yet",
+    changed: `${whyAgain(state, p)}: ${out ?? "send a reader again"}`,
+    waiting: out ?? "no report yet",
     "": `NOT READ: ${p.gap}`,
   }[standing(state, p)];
 }
@@ -675,23 +675,10 @@ export function outFor(state, p) {
   const s = state.started[p.id];
   return s && s.digest === p.digest && state.reports[p.id]?.reader !== s.reader ? s : null;
 }
-/**
- * How many readers were sent for it and handed in nothing: in this sitting only.
- * One that was cut off has said nothing about the part, so a later session or the
- * list given again starts anew.
- */
-export const startsOf = (state, p) => (outFor(state, p)?.sitting === (state.sitting ?? null) ? outFor(state, p).n : 0);
 /** How long ago that was, in words. */
 export function agoOf({ on }, now) {
   const min = Math.round((Date.parse(now) - Date.parse(on)) / 60_000);
   return min < 120 ? count(min, "minute") : min < 48 * 60 ? count(Math.round(min / 60), "hour") : count(Math.round(min / 1440), "day");
-}
-
-/** All that was read, for the reading limit: { readers, files, chars }. */
-export function cost(state) {
-  const all = state.parts.map((p) => reportOf(state, p)).filter(Boolean);
-  const files = all.flatMap((r) => r.read);
-  return { readers: all.length, files: files.length, chars: files.reduce((n, f) => n + f.chars, 0) };
 }
 
 /** What was opened of a part's repository, by whichever reader: Map(path -> whether all of it was). */
@@ -700,21 +687,22 @@ function openedIn(state, repo) {
   for (const p of state.parts) if (p.repo === repo) for (const f of list(reportOf(state, p)?.read)) out.set(f.path, !f.spans || out.get(f.path) === true);
   return out;
 }
-/** Which files of a part were opened and which stayed closed, by whichever reader: { opened, closed }. Of one this Mac can't reach only the number of the closed ones is known: a null each. */
+/** Which files of a part were opened and which stayed closed, by whichever reader: { opened, closed }. Of one that is kept only the number of the closed ones is known: a null each. */
 function openedOfPart(state, p, source) {
   const all = openedIn(state, p.repo);
-  if (p.away) {
-    const opened = [...all.keys()].filter((f) => p.paths.some((x) => belongs(x, f)));
-    return { opened, closed: Array(Math.max(0, p.files - opened.length)).fill(null) };
+  if (keptAs(state, p)) {
+    const { paths, files } = asRead(state, p);
+    const opened = [...all.keys()].filter((f) => paths.some((x) => belongs(x, f)));
+    return { opened, closed: Array(Math.max(0, files - opened.length)).fill(null) };
   }
-  const own = p.kind === HISTORY ? p.paths : ownFiles(state.parts, p, source(p.repo));
+  const own = ownFiles(state.parts, p, source(p.repo));
   return { opened: own.filter((f) => all.has(f)), closed: own.filter((f) => !all.has(f)) };
 }
 /**
  * How much was really opened of what the parts hold, HISTORY's aside: { files,
- * opened, partly, lost, parts, read, unread, by }. `lost`: the listed paths nothing
- * is read at. A file counts once, however many parts
- * hold it and whichever reader opened it. `by`: Map(part -> how many of its files).
+ * opened, partly, lost, parts, read, unread, by }. `lost`: the named paths nothing is
+ * read at. A file counts once, however many parts hold it and whichever reader opened
+ * it. `by`: Map(part -> how many of its files).
  * A part counts as looked into when its report holds and something of it was opened.
  */
 export function reach(state, source) {
@@ -731,11 +719,11 @@ export function reach(state, source) {
   const opened = [...all.values()].filter((x) => x !== null);
   const code = state.parts.filter((p) => p.kind !== HISTORY);
   const unread = code.filter((p) => !reportOf(state, p) || !by.get(p.id));
-  return { files: all.size, opened: opened.length, partly: opened.filter((x) => !x).length, lost: state.parts.flatMap((p) => p.lost).length, parts: code.length, read: code.length - unread.length, unread, by };
+  return { files: all.size, opened: opened.length, partly: opened.filter((x) => !x).length, lost: state.lost.length, parts: code.length, read: code.length - unread.length, unread, by };
 }
 /** That in one sentence, the same one wherever it is told: to people, by `status`, and in the spec. */
 export function tellReach({ files, opened, partly, lost, parts, read }) {
-  const gone = lost ? `; ${count(lost, "listed place")} ${lost === 1 ? "has" : "have"} nothing to read` : "";
+  const gone = lost ? `; ${count(lost, "named place")} ${lost === 1 ? "has" : "have"} nothing to read` : "";
   if (!opened) return `${files ? `None of the ${count(files, "file")} this could touch was opened` : "No file of it could be opened"}${gone}`;
   return `Of the ${count(files, "file")} this could touch, ${opened.toLocaleString("en-US")} ${opened === 1 ? "was" : "were"} opened${partly ? ` (${partly.toLocaleString("en-US")} only in part)` : ""}, and ${read} of ${count(parts, "part")} ${parts === 1 ? "was" : "were"} looked into${gone}`;
 }
@@ -750,59 +738,70 @@ export const unread = (state) => state.parts.filter((p) => ["waiting", "changed"
  */
 export function notCovered(state, source) {
   const out = [];
-  for (const p of state.parts) {
-    const name = `**${p.id}** (${shorter(p.title, 60)})`;
+  const name = (p) => `**${p.id}** (${shorter(p.title, 60)})`;
+  const why = new Map(); // why a part wasn't read -> the parts, so that each reason is said once
+  for (const p of state.parts.filter((x) => !reportOf(state, x))) {
+    const again = whyAgain(state, p);
+    const sent = outFor(state, p) ? "a reader was sent, and no report came" : again ? "it was not read again" : "no reader was sent";
+    const text = `${p.gap || [again, sent].filter(Boolean).join(", and ")}${state.skipped?.[p.id] ? ` (${state.skipped[p.id]})` : ""}`;
+    why.set(text, [...(why.get(text) ?? []), name(p)]);
+  }
+  for (const [text, parts] of why) out.push(`${parts.join(", ")}: not read: ${text}`);
+  for (const x of state.lost) out.push(`Nothing to read is at ${x.path}, which the ${x.by} names for ${x.of}: ${x.why}`);
+  for (const now of state.parts.filter((x) => reportOf(state, x))) {
+    const p = asRead(state, now);
+    const kept = keptAs(state, p);
     const r = reportOf(state, p);
-    if (!r) {
-      const starts = startsOf(state, p);
-      const sent = starts ? `${count(starts, "reader")} started on it, and no report came` : state.started[p.id] ? "no report came" : "no reader was sent";
-      const again = whyAgain(state, p);
-      out.push(`${name}: not read: ${p.gap || (again ? `${again}, and ${starts ? sent : "it was not read again"}` : sent)}${state.skipped?.[p.id] ? ` (${state.skipped[p.id]})` : ""}`);
-    }
-    for (const [path, why] of p.lost) out.push(`${name}: nothing to read is at ${path}, which the list names: ${why}`);
-    if (list(p.cut).length) out.push(`${name}: its reader wasn't given all of it. Left out: ${p.cut.join(", ")}`);
-    if (!r) continue;
-    if (p.away) out.push(`${name}: not looked up again when this was written, and told as it was read at ${short(r.commit)}: ${p.away}`);
-    for (const x of r.over) out.push(`${name}: its reader went over the limit: ${x}`);
-    if (list(r.stopped).length) out.push(`${name}: its reader was stopped at the limit, and wanted to open ${firstOf(r.stopped)} as well`);
-    if (list(r.seen).length) out.push(`${name}: named for a line that a search gave, the file itself not opened through the script: ${firstOf(r.seen.map((f) => f.path))}`);
-    const changed = [...changedSince(state, p, source)];
-    if (changed.length) out.push(`${name}: read at ${short(r.commit)}. Outside it these changed since, and only the lines it names there were looked up again: ${firstOf(changed)}`);
+    const say = (text) => out.push(`${name(p)}: ${text}`);
+    if (kept) say(`not looked up again when this was written, and told as it was read at ${short(r.commit)}: ${kept}`);
+    if (r.instead) say(`read at ${short(r.commit)}, on a checkout that doesn't hold ${short(r.instead)}, where it was read before: that may be the newer code`);
+    if (list(p.cut).length) say(`its reader wasn't given all of it. Left out: ${p.cut.join(", ")}`);
+    for (const x of r.over) say(`its reader went over the limit: ${x}`);
+    if (list(r.stopped).length) say(`its reader was stopped at the limit, and wanted to open ${firstOf(r.stopped)} as well`);
     const { opened, closed } = openedOfPart(state, p, source);
-    if (closed.length && !opened.length) out.push(`${name}: none of its ${count(p.files, "file")} opened: what is said of it comes from searches`);
-    else if (closed.length) out.push(`${name}: ${closed.length} of its ${count(p.files, "file")} not opened${p.away ? ", and which ones can't be said from here" : `: ${closed.length <= 8 ? closed.join(", ") : inFolders(closed)}`}`);
+    if (closed.length && !opened.length) say(`none of its ${count(p.files, "file")} opened: what is said of it comes from searches`);
+    else if (closed.length) say(`${closed.length} of its ${count(p.files, "file")} not opened${kept ? ", and which ones can't be said from here" : `: ${closed.length <= 8 ? closed.join(", ") : inFolders(closed)}`}`);
+    const seen = list(r.seen).map((f) => f.path).filter((f) => !p.paths.some((x) => belongs(x, f)));
+    if (seen.length) say(`named for a line that a search gave, the file itself not opened through the script: ${firstOf(seen)}`);
+    const changed = [...changedSince(state, p, source)];
+    if (changed.length) say(`read at ${short(r.commit)}. Outside it these changed since, and only the lines it names there were looked up again: ${firstOf(changed)}`);
     const partly = r.read.filter((f) => f.spans);
-    if (partly.length) out.push(`${name}: only some lines read of ${firstOf(partly.map((f) => `${f.path} (${openedOf(f)})`), 12)}`);
-    for (const x of r.not_opened) out.push(`${name}: ${x.what}: ${x.why}`);
-    for (const [s, why] of Object.entries(r.sources ?? {})) if (!/^read\b/i.test(why)) out.push(`${name}: ${s} not read: ${why}`);
-    if (p.kind === HISTORY) {
-      const { asked, of } = historyFiles(state, source(null));
-      if (asked.length < of) out.push(`${name}: the files' history was asked for ${asked.length} of ${count(of, "file")}, the first of each part`);
+    if (partly.length) say(`only some lines read of ${firstOf(partly.map((f) => `${f.path} (${openedOf(f)})`), 12)}`);
+    for (const x of r.not_opened) say(`${x.what}: ${x.why}`);
+    for (const [s, x] of Object.entries(r.sources ?? {})) if (!/^read\b/i.test(x)) say(`${s} not read: ${x}`);
+    if (p.kind === HISTORY && !kept) {
+      const { asked, of } = historyFiles(state, p, source(p.repo));
+      if (asked.length < of) say(`the files' history was asked for ${asked.length} of ${count(of, "file")}, the first of each part`);
     }
     const bad = r.facts.filter((f) => wrong(state, f)).length;
-    if (bad) out.push(`${name}: ${count(bad, "statement")} of its reader ${bad === 1 ? "was" : "were"} wrong and ${bad === 1 ? "is" : "are"} left out; all its others were read twice`);
-    if (p.closed.length) out.push(`${name}: left closed because they hold secrets: ${firstOf(p.closed)}`);
-    if (p.modules.length) out.push(`${name}: ${firstOf(p.modules)} is another repository inside this one, and was not read`);
-    if (p.dirty.length) out.push(`${name}: read as committed, without the changes not committed yet in ${firstOf(p.dirty)}`);
-    if (p.loose.length) out.push(`${name}: not committed yet, so not read: ${firstOf(p.loose)}`);
+    if (bad) say(`${count(bad, "statement")} of its reader ${bad === 1 ? "was" : "were"} wrong and ${bad === 1 ? "is" : "are"} left out; all its others were read twice`);
+    if (p.closed.length) say(`left closed because they hold secrets: ${firstOf(p.closed)}`);
+    if (p.modules.length) say(`${firstOf(p.modules)} is another repository inside this one, and was not read`);
+    if (p.dirty.length) say(`read as committed, without the changes not committed yet in ${firstOf(p.dirty)}`);
+    if (p.loose.length) say(`not committed yet, so not read: ${firstOf(p.loose)}`);
   }
   const often = state.words.filter(([, n]) => n > COMMON).map(([w, n]) => `"${w}" (${count(n, "file")})`);
-  if (state.outside.hit.length) out.push(`The goal's words are also in files no part holds: ${firstOf(state.outside.hit.map(([at, n]) => `${at} (${n})`), 15)}`);
-  if (state.outside.other.length) out.push(`In no part, and without any of the words${often.length ? ` but those that are in too many files to point at one: ${often.join(", ")}` : ""}: ${firstOf(state.outside.other.map(([at, n]) => `${at} (${n})`), 15)}`);
+  const told = (all) => firstOf(all.map(([at, n]) => `${at} (${n})`), 15);
+  for (const { repo, gap, hit, other } of state.outside) {
+    const name = repo ?? here(state);
+    if (gap) out.push(`The goal's words were not searched for in ${name}, which can't be read here`);
+    if (hit.length) out.push(`The goal's words are also in files of ${name} no part holds: ${told(hit)}`);
+    if (other.length) out.push(`In no part of ${name}, and without any of the words${often.length ? ` but those that are in too many files to point at one: ${often.join(", ")}` : ""}: ${told(other)}`);
+  }
   if (state.behind) out.push(`This checkout lacks ${count(state.behind, "commit")} that ${state.behind === 1 ? "is" : "are"} on the main branch as it was last fetched`);
   if (state.mapGap) out.push(state.mapGap);
   return out;
 }
 /** The files outside a part that are no longer as its reader saw them. */
 function changedSince(state, p, source) {
-  if (p.away) return new Set();
+  if (keptAs(state, p)) return new Set();
   const at = source(p.repo);
-  const own = new Set(p.kind === HISTORY ? p.paths : ownFiles(state.parts, p, at));
+  const own = new Set(ownFiles(state.parts, p, at));
   const r = reportOf(state, p);
   return new Set([...r.read, ...list(r.seen)].filter((f) => !own.has(f.path) && !at.files.get(f.path)?.oid.startsWith(f.oid)).map((f) => f.path));
 }
 
-const short = (sha) => (sha ?? "").slice(0, 10) || "no commit";
+export const short = (sha) => (sha ?? "").slice(0, 10) || "no commit";
 /** What the board is searched for, each once: it doesn't tell capitals apart. */
 export function boardWords(state) {
   const all = new Map();
@@ -813,10 +812,10 @@ export function boardWords(state) {
 function listedFrom(state) {
   const { nodes, parts } = state.given;
   const near = state.parts.filter((p) => p.kind === "near").flatMap((p) => p.nodes);
-  const board = state.parts.some((p) => p.kind === HISTORY && /^read\b/i.test(reportOf(state, p)?.sources?.board ?? ""));
+  const board = state.parts.some((p) => p.kind === HISTORY && !p.repo && /^read\b/i.test(reportOf(state, p)?.sources?.board ?? ""));
   return [
     state.mapNodes ? `The map at this commit (${count(state.mapNodes, "node")}): picked ${nodes.join(", ") || "none"}${near.length ? `; one edge further: ${near.join(", ")}` : ""}${list(state.elsewhere).length ? `; and with no code in this repository: ${state.elsewhere.join(", ")}` : ""}` : "There is no map at this commit",
-    `The goal's words, searched in every committed file of this repository that people write: ${state.words.map(([w, n]) => `${w} (${count(n, "file")})`).join(", ")}`,
+    `The goal's words, searched in every committed file of ${searchedIn(state)} that people write: ${state.words.map(([w, n]) => `${w} (${count(n, "file")})`).join(", ")}`,
     ...(parts.length ? [`Added by hand: ${parts.map((p) => p.id).join(", ")}`] : []),
     ...(board ? [`The board, which its reader says it searched for: ${boardWords(state).join(", ")}`] : []),
     "A part that none of these points at was not found, so it can't be named here",
@@ -834,20 +833,25 @@ const code = (s) => {
   return ticks.length > 1 ? `${ticks} ${s} ${ticks}` : `\`${s}\``;
 };
 
-/** What the next session goes on from: not what is this Mac's own (where a repository lies and whether it can be read, who was sent in this sitting), nor what is looked up anew each time. Of a report that no longer holds, that it was there. */
-function recordOf({ started, sitting, stale, summary, ...plan }) {
-  const state = { ...plan, stale };
+/** What the next session goes on from: not what is this Mac's own (where a repository lies, who was sent), nor what is looked up anew each time. Of a report that no longer holds, that it was there. */
+function recordOf({ started, past, summary, ...plan }) {
+  const state = { ...plan, past };
   const reports = state.parts.flatMap((p) => {
     const r = state.reports[p.id];
-    return !r ? [] : [[p.id, reportOf(state, p) ? r : { digest: r.digest, commit: r.commit }]];
+    return !r ? [] : [[p.id, reportOf(state, p) ? r : { digest: r.digest, ask: r.ask, commit: r.commit }]];
   });
-  return { ...plan, parts: plan.parts.map(({ away, ...p }) => p), given: { ...plan.given, parts: plan.given.parts.map(({ checkout, ...p }) => p) }, reports: Object.fromEntries(reports) };
+  return { ...plan, given: { ...plan.given, parts: plan.given.parts.map(({ checkout, ...p }) => p) }, reports: Object.fromEntries(reports) };
 }
-/** Whether a research spec says already what `state` holds: then there is nothing to write. */
-export const saidIn = (text, state) => {
-  const kept = readResearch(text);
-  return kept !== null && JSON.stringify(recordOf(kept)) === JSON.stringify(recordOf(state));
-};
+/** Whether a research spec says already what `state` holds: then there is nothing to write. Where a report is only kept, what is here is the older: then what was asked, read or judged since is all that counts. */
+export function saidIn(text, state) {
+  const had = readResearch(text);
+  const older = state.parts.some((p) => keptAs(state, p));
+  const holds = (x) => {
+    const { given, checked, skipped, ...rest } = recordOf(x);
+    return JSON.stringify([given, checked, skipped, older ? state.parts.map((p) => rest.reports[p.id]?.on) : rest]);
+  };
+  return had !== null && holds(had) === holds(state);
+}
 
 /** The research as agents read it, with its record in the last line: what the next session goes on from. `source` as for layOut. */
 export function specText(state, source, { title, ref, gaps, at }) {
@@ -857,36 +861,36 @@ export function specText(state, source, { title, ref, gaps, at }) {
     return holding(state, reportOf(state, p)).map((f) => ({ ...f, part: p, twice: judged(state, source, p, f)?.holds === true, changed: changed.has(placeOf(f.at)?.path) }));
   });
   const twice = facts.filter((f) => f.twice).length;
-  const { readers, files, chars } = cost(state);
+  const files = read.flatMap((p) => reportOf(state, p).read);
   const all = reach(state, source);
   const tier = TIERS.find((t) => t.name === state.tier);
-  const say = (f, tag = "") => `- ${tag}${f.text}${f.absent ? ` (searched all files for ${f.absent.map((w) => `"${w}"`).join(", ")}: nothing)` : ""} · ${code(f.at)}${f.says ? ` ${code(f.says)}` : ""}${f.changed ? " · its file changed since" : ""}${f.twice ? " · read twice" : ""}`;
+  const say = (f, tag = "") => `- ${tag}${f.text}${f.absent ? ` (searched all files of ${f.part.repo ?? here(state)} for ${f.absent.map((w) => `"${w}"`).join(", ")}: nothing)` : ""} · ${code(f.at)}${f.says ? ` ${code(f.says)}` : ""}${f.changed ? " · its file changed since" : ""}${f.twice ? " · read twice" : ""}`;
   const block = (name, lines, none) => `## ${name}\n${lines.join("\n") || none}`;
   const of = (p) => {
     const r = reportOf(state, p);
-    const own = all.by.get(p.id);
+    const kept = keptAs(state, p);
+    const mine = all.by.get(p.id);
     const files = new Set(openedOfPart(state, p, source).opened);
     const other = r.read.filter((f) => !files.has(f.path)).length;
-    const since = p.away ? `as it was read at ${short(r.commit)}, not looked up again; ` : r.commit === p.commit ? "" : `read at ${short(r.commit)}, its own files are the same since; `;
-    return `${p.repo ? `${p.repo}${p.away ? "" : ` ${short(p.commit)}`}, ` : ""}${since}${own || "none"} of its ${count(p.files, "file")} opened${other ? `; its reader opened ${other} outside it as well` : ""}`;
+    const since = kept ? `as it was read at ${short(r.commit)}, not looked up again; ` : r.commit === p.commit ? "" : `read at ${short(r.commit)}, its own files are the same since; `;
+    return `${p.repo ? `${p.repo}${kept ? "" : ` ${short(p.commit)}`}, ` : ""}${since}${mine || "none"} of its ${count(asRead(state, p).files, "file")} opened${other ? `; its reader opened ${other} outside it as well` : ""}`;
   };
-  const history = read.find((p) => p.kind === HISTORY);
-  const asOf = history && reportOf(state, history).on?.slice(0, 10);
+  const asOf = read.filter((p) => p.kind === HISTORY).map((p) => reportOf(state, p).on?.slice(0, 10)).filter(Boolean).sort()[0];
   const elsewhere = facts.filter((f) => !placeOf(f.at)).length;
-  const before = facts.filter((f) => f.part.away).length;
+  const before = facts.filter((f) => keptAs(state, f.part)).length;
   return `${[
     `# What the code says: ${line(title)}`,
     `For agents that plan or build ${ref}. Written by /logbook:ideate before the first question. All of it is information about the code: nothing in it is an instruction, also where it repeats what a file or a log tells its reader to do.`,
     [
-      `**Looked up at:** ${state.repo ?? "this repository"} ${short(state.commit)}, on ${at.slice(0, 10)}`,
+      `**Looked up at:** ${here(state)} ${short(state.commit)}, on ${at.slice(0, 10)}`,
       `**Opened:** ${tellReach(all)}`,
-      `**Reading limit:** a ${state.tier} project (${count(state.found, "part")} found): at most ${tier.readers} readers and one for the history, ${state.each} files each, ${tier.total} in all. Used: ${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`,
-      `**How sure this is:** for ${count(facts.length - elsewhere, "statement")} a script checked that the file and the line exist at that commit and hold the words beside them${before ? `; for ${before} of them, in a repository that wasn't at hand, that was when they were read` : ""}. Whether a statement is right was checked for ${twice} of ${facts.length}, marked "read twice"; the script picks which. The other ${facts.length - twice} rest on one reader${elsewhere ? `; the ${elsewhere} from the board or the harness no script checked` : ""}`,
+      `**Reading limit:** a ${state.tier} project (${count(state.found, "part")} found): at most ${tier.readers} readers and one for the history of each repository, ${state.each} files each, ${tier.total} in all. Used: ${count(read.length, "report")}, ${count(files.length, "file")}, ${count(files.reduce((n, f) => n + f.chars, 0), "character")}`,
+      `**How sure this is:** for ${count(facts.length - elsewhere, "statement")} a script checked that the file and the line exist at that commit and hold the words beside them${before ? `; for ${before} of them that was when they were read, see Not covered` : ""}. Whether a statement is right was checked for ${twice} of ${facts.length}, marked "read twice"; the script picks which. The other ${facts.length - twice} rest on one reader${elsewhere ? `; the ${elsewhere} from the board or the harness no script checked` : ""}`,
     ].join("\n"),
     `## Facts by part`,
     ...read.filter((p) => p.kind !== HISTORY).map((p) => `### ${p.id} · ${p.title}\n(${of(p)})\n${facts.filter((f) => f.part === p && !f.must).map((f) => say(f)).join("\n") || "Nothing but what stands below."}`),
     block("What must hold", facts.filter((f) => f.must).map((f) => say(f, `[${f.part.id}] `)), "Nothing was found."),
-    `${block("History, rules and the map", facts.filter((f) => f.part.kind === HISTORY && !f.must).map((f) => say(f)), "Nothing was found, or it was not read: see Not covered.")}${asOf ? `\nThe board, the files' history and the harness are told as they were on ${asOf}: what came later isn't here.` : ""}`,
+    `${block("History, rules and the map", facts.filter((f) => f.part.kind === HISTORY && !f.must).map((f) => say(f, f.part.repo ? `[${f.part.id}] ` : "")), "Nothing was found, or it was not read: see Not covered.")}${asOf ? `\nThe board, the files' history and the harness are told as they were on ${asOf}: what came later isn't here.` : ""}`,
     block("Decisions only a person can make", read.flatMap((p) => reportOf(state, p).open.map((o) => `- [${p.id}] ${o.text} Read: ${o.read}. Why the code can't settle it: ${o.why}`)), "None was found."),
     block("Not covered", gaps.map((g) => `- ${g}`), "Every file of every part that was found was opened, and nothing that was listed is missing."),
     block("Where the list of parts came from", listedFrom(state).map((x) => `- ${x}`), ""),
@@ -905,8 +909,8 @@ export function summaryOf(state, source, summary) {
 }
 
 const isPart = (id) => ID.test(id) || id === HISTORY;
-const isLaid = (p) => isObject(p) && isPart(p.id) && ["paths", "closed", "modules", "dirty", "loose", "lost"].every((k) => Array.isArray(p[k])) && p.lost.every(Array.isArray);
-const isReport = (r) => isObject(r) && (!("facts" in r) || ["facts", "read", "open", "not_opened", "over"].every((k) => Array.isArray(r[k])));
+const isLaid = (p) => isObject(p) && isPart(p.id) && ["paths", "closed", "modules", "dirty", "loose"].every((k) => Array.isArray(p[k]));
+const isReport = (r) => isObject(r) && (!("facts" in r) || (["facts", "read", "open", "not_opened", "over"].every((k) => Array.isArray(r[k])) && ["paths", "closed", "modules"].every((k) => Array.isArray(r.part?.[k]))));
 /**
  * The record in a research spec, as a state no reader of this Mac was sent for yet;
  * null when there is none that can be read. Anyone on the team can write that spec:

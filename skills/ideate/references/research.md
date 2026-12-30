@@ -37,21 +37,23 @@ node "<skill dir>/scripts/research.mjs" list --draft "<path>" <<'JSON'
 JSON
 ```
 
-- `words`: the goal's own words, as this code would write them (three letters or more). Every
-  file is searched for them. `hit_outside=` names folders that have them and are in no part:
-  make those a part, or know why not.
+- `words`: the goal's own words, as this code would write them (three letters or more). This
+  repository is searched for them, and any other at hand that the list, project or map names.
+  `hit_outside=` names folders that have them and are in no part: make those a part, or know why
+  not.
 - `titles`: single words, as people would write them in a log's title. The board is searched
   for each: what was tried or turned down before is found this way or not at all.
-- `nodes`: from the map, when there is one. What is one edge away comes along by itself.
+- `nodes`: from the map, when there is one. What is one edge away comes along.
 - `parts`: anything else, by its files or folders: everything where there is no map, code the
-  map misses, another repository (`repo`, and `checkout` when it doesn't lie beside this one).
+  map misses, another repository (`repo`, and `checkout` when it doesn't lie beside this one;
+  a reader for its rules and its files' history comes along).
 - Give the whole list again to change it. What was read stays read.
 
-`nothing_at=` names a place, listed or on the map, with nothing to read, and where git says it
-went: give the list again with the right one.
+`nothing_at=` names a place with nothing to read, and where git says it went: give the list again
+with the right one.
 
-`size=` is the reading limit, and the script holds the readers to it. A part over it is named
-as not read. Is it one the goal hangs on? Put it higher, or join two that belong together.
+`size=` is the reading limit, and the script holds the readers to it. A part over it isn't read:
+put one the goal hangs on higher, or join two that belong together.
 
 Tell the person in one line before you begin: how many readers go through how many parts, and
 which parts won't be read.
@@ -67,15 +69,15 @@ One for each part in `next=`, all in one message, each with this prompt and noth
 > an agent that only reads.
 
 Take an agent that can't edit files, where there is one (`Explore`), and a mid-tier coding
-model, for `history` as well: a cheap one passes over what matters there. Without subagents you
-read the parts yourself, one after the other, in the same way.
+model, for `history` too: a cheap one passes over what matters there. Without subagents you read
+the parts yourself, one after the other, in the same way.
 
 - **It answers `handed_in=`**: done. Anything Logbook had for the person goes to them.
 - **It can't run commands**: run `brief <part>` yourself and give it the text. It answers with
   JSON, and `report <part>` takes that.
-- **Prose, nothing, or it was cut off**: send one more. After the second, go on without it: the
-  part is named as not read, and `again=` says how to send more all the same. Never write a
-  report out of someone's prose, or out of your own head.
+- **Prose, nothing, or it was cut off**: send one more. After the second, go on without it: that
+  is its reason in `write` (`skipped`). Never write a report out of someone's prose, or out of
+  your own head.
 - **You lost sight of it**, after a break: `status` says who was sent and when. Its answer may
   still come; send one more only where it can't.
 
@@ -118,7 +120,7 @@ Take each `open=` line and each checklist item that is still open, and ask in th
 A question has two lines beside its recommendation, or the draft isn't saved:
 
 - `read`: what was looked at, with its place: "how a payment is recorded (src/pay.mjs:31)", or
-  "searched all files for "refund": nothing".
+  "searched acme/plots for "refund": nothing".
 - `open_because`: why that doesn't settle it: "it takes whoever comes last, and nothing says
   that is meant".
 
@@ -131,11 +133,11 @@ second line, it isn't a question.
 
 `status`. It looks up again every line that a statement or a decision names and every word that
 was in no file, at the commit that is checked out, on any branch and any Mac. A part stays read
-while its files are the same and all of that still stands; one where something changed gets a new
-reader. What was read of another repository stays, and is told as old, where this Mac has no
-checkout of it or an older one. The board, the files' history and the harness are as old as
-`status` says, and no script sees what changed there: when that is too long ago for this goal,
-`brief history` sends a reader again, from the next day on. Then steps 2 and 3 for those parts,
-and `write`; `next=nothing here` means that the project has it all. Did the goal change? Give the
-list again, with its words. No list yet, and the questions are answered already (a session from
+while its files are the same and all of that still stands. One that changed gets a new reader, but
+only where the checkout holds the commit it was read at. Elsewhere the code is older, or another
+branch's: what was read stays, and a `note=` says what to do. The board, the files' history and the
+harness are as old as `status` says, and no script sees what changed there: when that is too long
+ago, `brief history` sends a reader again, from the next day on. Then steps 2 and 3 for those
+parts, and `write`; `next=nothing here` means that the project has it all. Did the goal change?
+Give the list again, with its words. No list yet, and the questions are answered (a session from
 before this page): go on without.

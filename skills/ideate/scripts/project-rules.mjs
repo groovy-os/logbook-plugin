@@ -404,13 +404,22 @@ function planOf(d, files = {}) {
 
 // A question's two lines, what was read and why the code can't settle it, are part of its reason on Logbook, where the team answers it.
 const NOT_SAID = "Not written down";
-const TWO_LINES = /^([^]*?)\n\nRead: ([^\n]+)\n\nWhy the code can't settle it: ([^\n]+)$/;
+const TWO_LINES = /^([^]+?)\n\nRead: ([^\n]+)\n\nWhy the code can't settle it: ([^\n]+)$/;
 const fullReason = (q) =>
   [cleanBody(q.reason), ...[["Read", q.read], ["Why the code can't settle it", q.open_because]].flatMap(([label, x]) => (some(x) && x !== NOT_SAID ? [`${label}: ${cleanLine(x)}`] : []))].join("\n\n");
 const eachQuestion = (d, fn) => (Array.isArray(d?.questions) ? { ...d, questions: d.questions.map((q) => (isObject(q) ? fn(q) : q)) } : d);
-/** A project's draft whose questions have both lines, also those from before there were any, and those of a plan another agent wrote. */
-export const withLines = (d) => (isObject(d?.project) ? eachQuestion(d, (q) => ({ ...q, read: q.read ?? NOT_SAID, open_because: q.open_because ?? NOT_SAID })) : d);
-/** The same as it was before that. */
+/** A project's draft whose questions have both lines, taken out of their reasons where they stand there; also those from before there were any, and those of a plan another agent wrote. */
+export const withLines = (d) => (isObject(d?.project) ? eachQuestion(d, (q) => {
+  const [, reason = q.reason, read = q.read ?? NOT_SAID, open_because = q.open_because ?? NOT_SAID] = TWO_LINES.exec(q.reason) ?? [];
+  return { ...q, reason, read, open_because };
+}) : d);
+/** The same with them in the reasons, as the plan has them: the plugin before 0.25.5 knows no other place, and would take the plan for someone else's. */
+const inReasons = (d) => eachQuestion(d, (q) => {
+  const { read, open_because, ...rest } = q;
+  const reason = fullReason(q);
+  return TWO_LINES.test(reason) ? { ...rest, reason } : q;
+});
+/** The same as it was before there were any. */
 const asWritten = (d) => eachQuestion(d, (q) => Object.fromEntries(Object.entries(q).filter(([k, x]) => !(["read", "open_because"].includes(k) && x === NOT_SAID))));
 
 /** Whether a draft plan would say anything yet. */
@@ -698,7 +707,7 @@ export function sessionText(d, files, { by, facts = {}, stored = null }) {
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));
   const briefs = Object.fromEntries(Object.entries(files.briefs ?? {}).filter(([key]) => !kept.has(key) || kept.get(key) !== built.get(key)));
-  const line = `${MARK}${JSON.stringify({ by, draft: { ...d, project }, briefs, spec: { version: specs?.[PROJECT_SPEC] ?? 0, text: files.spec ?? null }, plan: { version: version ?? null, written_at: written_at ?? null } }).slice(1)}`
+  const line = `${MARK}${JSON.stringify({ by, draft: inReasons({ ...d, project }), briefs, spec: { version: specs?.[PROJECT_SPEC] ?? 0, text: files.spec ?? null }, plan: { version: version ?? null, written_at: written_at ?? null } }).slice(1)}`
     .replace(HALF, "\ufffd")
     .replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const block = (title, lines, none) => `## ${title}\n${lines.length ? lines.map((x) => `- ${x}`).join("\n") : none}`;
@@ -796,10 +805,7 @@ export function draftFromPlan(d, plan) {
       nodes: nodes.map((n) => ({ ...n, kind: n.kind || "module", band: n.band || "unplaced", parent: n.parent ?? null, summary: [...(n.summary || n.title)].slice(0, SUMMARY_MAX).join("") })),
       edges: edges.map((e) => ({ ...e, how: HOWS.includes(e.how) ? e.how : "calls" })),
     },
-    questions: list(plan.questions).map((q) => {
-      const [, reason = q.reason, read = NOT_SAID, open_because = NOT_SAID] = TWO_LINES.exec(q.reason) ?? [];
-      return { key: q.key, round: 1, readiness: null, text: q.text, options: q.options, recommended: q.recommendation || "None given", reason: reason || "None given", read, open_because, answer: null };
-    }),
+    questions: list(plan.questions).map((q) => ({ key: q.key, round: 1, readiness: null, text: q.text, options: q.options, recommended: q.recommendation || "None given", reason: q.reason || "None given", answer: null })),
     readiness: rulesRead(d.readiness, logs),
     assumptions: list(plan.assumptions).map((text) => ({ readiness: null, text, ...inThese(text) })),
     risks: list(plan.risks).map((r) => ({ ...pick(r, ["repo", "node", "risk"]), level: r.level ?? "watch", note: r.note })),
@@ -821,5 +827,5 @@ export function draftFromPlan(d, plan) {
   };
   const { as_read, ...project } = d.project;
   const kept = unlike(planOf({ ...next, project }, { briefs: briefsOf({ ...next, project }, plan) }), plan);
-  return { ...next, project: { ...project, ...(kept.length && { as_read: kept }) } };
+  return withLines({ ...next, project: { ...project, ...(kept.length && { as_read: kept }) } });
 }
