@@ -35,8 +35,9 @@ import { CannotRun, home, repoFullName, stdinText, writeAtomic } from "./draft-i
 import { MODE_PROJECT, givenDraft } from "./draft-rules.mjs";
 import { RESEARCH_SPEC } from "./project-rules.mjs";
 import {
-  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, SOURCES, TIERS, TRIES, checkReport, cost, count, fileKind, layOut, looksSecret, notCovered, notesOf,
-  ownFiles, placeOf, ration, readList, readResearch, reportOf, sampleOf, secretsIn, shownLines, specText, standing, startsOf, summaryOf, unread, withheld,
+  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, SITTING, SOURCES, TIERS, TRIES, boardWords, checkReport, cost, count, fileKind, layOut, lookUpAll,
+  looksSecret, notCovered, notesOf, oidAt, ownFiles, placeOf, ration, reach, readList, readResearch, reportOf, saidIn, sampleOf, saysOf, secretsIn,
+  shownLines, specText, standing, startsOf, summaryOf, tellReach, unread, withheld,
 } from "./research-rules.mjs";
 
 const USAGE = `usage:
@@ -147,6 +148,16 @@ function search({ dir, commit }, word) {
   }
 }
 
+/** What a report is checked against, of one repository at its commit. A word is searched for once. */
+function lookIn(repo) {
+  const found = new Map();
+  return {
+    lines: (path) => linesOf(repo, path),
+    oid: (path) => repo.files.get(path).oid,
+    search: (word) => (found.has(word) || found.set(word, search(repo, word)), found.get(word)),
+  };
+}
+
 /** The map at the commit, as Map(id -> node), or why there is none to use. */
 function readMap(own) {
   const all = [...own.files.keys()].filter((f) => /^\.logbook\/map\/nodes\/[^/]+\.json$/.test(f));
@@ -162,6 +173,14 @@ function readMap(own) {
 // What is kept beside the draft
 
 const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : null);
+const parsed = (file, text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new CannotRun(`${file} is damaged, it holds no JSON any more. Delete that file and run status: what it held is asked for again`);
+  }
+};
+const now = () => new Date().toISOString();
 
 function opened(args) {
   if (!args.draft) throw new CannotRun(`--draft <path> is needed: the one project-plan.mjs open printed\n${USAGE}`);
@@ -174,14 +193,19 @@ function opened(args) {
 
 /** The research as it stands: this Mac's, else what the spec holds; null when there is none. */
 function load(s) {
-  const kept = read(join(s.dir, "plan.json"));
-  if (!kept) return readResearch(read(join(s.folder, RESEARCH_SPEC)));
-  const parts = (end) => Object.fromEntries((existsSync(s.dir) ? readdirSync(s.dir) : []).filter((f) => f.endsWith(end) && !f.startsWith(".")).map((f) => [f.slice(0, -end.length), JSON.parse(read(join(s.dir, f)))]));
-  return { ...JSON.parse(kept), reports: parts(".report.json"), started: parts(".started.json") };
+  const file = (name) => join(s.dir, name);
+  const kept = read(file("plan.json"));
+  const sitting = existsSync(file(SITTING)) ? parsed(file(SITTING), read(file(SITTING))).since : null;
+  if (!kept) {
+    const spec = readResearch(read(join(s.folder, RESEARCH_SPEC)));
+    return spec && { ...spec, sitting };
+  }
+  const parts = (end) => Object.fromEntries((existsSync(s.dir) ? readdirSync(s.dir) : []).filter((f) => f.endsWith(end) && !f.startsWith(".")).map((f) => [f.slice(0, -end.length), parsed(file(f), read(file(f)))]));
+  return { ...parsed(file("plan.json"), kept), sitting, reports: parts(".report.json"), started: parts(".started.json") };
 }
 // One file for each part, so readers who hand in at the same moment never meet.
 const keep = (s, name, v) => writeAtomic(join(s.dir, name), `${JSON.stringify(v, null, 2)}\n`);
-const keepPlan = (s, { reports, started, ...plan }) => keep(s, "plan.json", plan);
+const keepPlan = (s, { reports, started, sitting, ...plan }) => keep(s, "plan.json", plan);
 
 function known(s) {
   const state = load(s);
@@ -189,7 +213,11 @@ function known(s) {
   return state;
 }
 
-/** Lay the parts out at the commit that is checked out now, keep it, and what was read of parts that are the same still holds. */
+/**
+ * Lay the parts out at the commit that is checked out now, and keep it. What was
+ * read of a part still holds when its files are the same and all its statements,
+ * looked up again at this commit, still stand.
+ */
 function lay(s, given, before) {
   const { top, own, source } = openRepos(s.d, given);
   const { map, gap } = readMap(own);
@@ -200,36 +228,59 @@ function lay(s, given, before) {
   const repos = String(s.d.project?.facts?.repos ?? "").split(", ").filter(Boolean);
   const main = ["origin/HEAD", "origin/main", "origin/master"].map((x) => tryGit(top, ["rev-parse", "--verify", "--quiet", `${x}^{commit}`])).find(Boolean);
   const behind = own.commit && main ? Number(tryGit(top, ["rev-list", "--count", `${own.commit}..${main}`]) ?? 0) : 0;
-  const plan = { given, repo: own.repo, commit: own.commit, mapNodes: map?.size ?? 0, mapGap: gap, behind, ...layOut(given, { map, source, hits, repos, was }), checked: before?.checked ?? {}, skipped: {} };
-  const state = { ...plan, reports: before?.reports ?? {}, started: before?.started ?? {} };
+  const plan = { given, repo: own.repo, commit: own.commit, mapNodes: map?.size ?? 0, mapGap: gap, behind, ...layOut(given, { map, source, hits, repos, was }), checked: before?.checked ?? {} };
+  const state = { ...plan, sitting: before?.sitting ?? null, reports: before?.reports ?? {}, started: before?.started ?? {} };
   // From the spec, on a Mac that had none of it.
-  for (const end of ["report", "started"]) for (const [id, v] of Object.entries(state[end === "report" ? "reports" : end])) if (!existsSync(join(s.dir, `${id}.${end}.json`))) keep(s, `${id}.${end}.json`, v);
-  keepPlan(s, plan);
+  for (const [id, v] of Object.entries(state.reports)) if (!existsSync(join(s.dir, `${id}.report.json`))) keep(s, `${id}.report.json`, v);
+  // The kept reports stay as they were handed in: on another branch they may all stand again.
+  const looks = new Map();
+  Object.assign(state, lookUpAll(state, (repo) => looks.get(repo) ?? looks.set(repo, lookIn(source(repo))).get(repo)));
+  // A reason for leaving a part out goes along until someone reads it after all.
+  state.skipped = Object.fromEntries(Object.entries(before?.skipped ?? {}).filter(([id]) => state.parts.some((p) => p.id === id && !reportOf(state, p))));
+  keepPlan(s, state);
   return { state, source };
 }
 
 // ---------------------------------------------------------------------------
 // The commands
 
-const HOW = { read: "handed in", waiting: "no report yet", changed: "its files changed since it was read: send a reader again", failed: `${TRIES} readers handed in nothing: it is named under Not covered` };
+/** What comes next, once every part has a report or a reason. */
+function nextStep(s, state, source) {
+  const left = unread(state);
+  if (left.length) return `a reader for each of: ${left.map((p) => p.id).join(", ")}`;
+  if (sampleOf(state, source).some((x) => !x.done)) return "sample";
+  return saidIn(read(join(s.folder, RESEARCH_SPEC)), state) ? `nothing here: ${RESEARCH_SPEC} says all of this already` : "write";
+}
 
-function sayStatus(s, state) {
+function sayStatus(s, { state, source }) {
   const tier = TIERS.find((t) => t.name === state.tier);
   say("commit", state.commit ?? "none: this repository has no commits yet");
   say("size", `${state.tier}: ${count(state.found, "part")} of the code found; at most ${tier.readers} readers and one for ${HISTORY}, ${state.each} files each, ${tier.total} in all, and ${count(READER_CHARS, "character")} each`);
   if (state.behind) say("note", `this checkout lacks ${count(state.behind, "commit")} of the main branch as last fetched: tell the person, and read there if they agree`);
   if (state.mapGap) say("note", state.mapGap);
-  const tellParts = (p) => `${p.id} (${p.title}): ${p.gap ? `NOT READ: ${p.gap}` : `${count(p.files, "file")}; ${HOW[standing(state, p)]}`}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`;
+  const all = reach(state, source);
+  const files = (p) => `${count(p.files, "file")}${reportOf(state, p) ? `, ${all.by.get(p.id) || "none"} opened` : ""}`;
+  const tellParts = (p) => `${p.id} (${p.title}): ${p.gap ? "" : `${files(p)}; `}${saysOf(state, p)}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`;
   for (const p of state.parts) say("part", tellParts(p));
   for (const [at, n] of state.outside.hit.slice(0, 15)) say("hit_outside", `${at}: ${count(n, "file")} with the goal's words, and in no part`);
   for (const [w, n] of state.words) {
     if (n === 0) say("note", `"${w}" is in no file: the code may call it something else`);
     if (n > COMMON) say("note", `"${w}" is in ${n} files, too many to point at anything: take a narrower word`);
   }
-  const left = unread(state);
+  const history = state.parts.find((p) => p.kind === HISTORY);
+  if (isOld(reportOf(state, history))) say("note", `the board, the files' history and the harness were read on ${reportOf(state, history).on.slice(0, 10)}. Is that too long ago for this goal? A reader sent for ${HISTORY} (research.mjs brief ${HISTORY}) reads them again`);
+  const failed = state.parts.filter((p) => standing(state, p) === "failed").map((p) => p.id);
+  if (failed.length) say("again", `to send readers for ${failed.join(", ")} once more, give the list again, as it was or changed: ${JSON.stringify(state.given)}`);
+  sayRead(state, all);
+  say("next", nextStep(s, state, source));
+}
+/** Read on another day than today: the board has moved on since, and no script can see how far. */
+const isOld = (r) => Boolean(r?.on) && r.on.slice(0, 10) !== now().slice(0, 10);
+/** What was opened, and how much of the reading limit that took. */
+function sayRead(state, all) {
   const { readers, files, chars } = cost(state);
-  say("read", `${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`);
-  say("next", left.length ? `a reader for each of: ${left.map((p) => p.id).join(", ")}` : sampleOf(state).some((x) => !x.done) ? "sample" : "write");
+  say("opened", tellReach(all));
+  say("used", `${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`);
 }
 
 async function listParts(args) {
@@ -238,14 +289,18 @@ async function listParts(args) {
   const { own } = openRepos(s.d, { parts: [] });
   const { given, errors } = readList(v, readMap(own).map);
   if (errors.length) throw new Problems([...errors, "Nothing was kept"]);
-  sayStatus(s, lay(s, given, load(s)).state);
+  const before = load(s);
+  const sitting = now();
+  const laid = lay(s, given, before && { ...before, sitting });
+  keep(s, SITTING, { since: sitting }); // readers are counted anew
+  sayStatus(s, { ...laid, state: { ...laid.state, sitting } });
   return 0;
 }
 
 function status(args) {
   const s = opened(args);
   const before = known(s);
-  sayStatus(s, lay(s, before.given, before).state);
+  sayStatus(s, lay(s, before.given, before));
   return 0;
 }
 
@@ -265,17 +320,20 @@ function partOf(args) {
 
 function brief(args) {
   const { s, state, part, repo } = partOf(args);
-  if (reportOf(state, part)) throw new Problems([`${part.id} was read already, and its files are the same`]);
+  const had = reportOf(state, part);
+  if (had && !(part.kind === HISTORY && isOld(had))) throw new Problems([`${part.id} was read already, and all of it still stands`]);
   const n = startsOf(state, part) + 1;
-  if (n > TRIES) throw new Problems([`${TRIES} readers were sent for ${part.id}, and neither handed in a report. It is named under Not covered; go on without it`]);
-  keep(s, `${part.id}.started.json`, { digest: part.digest, n });
+  if (n > TRIES) throw new Problems([`${TRIES} readers were sent for ${part.id}, and neither handed in a report. Go on without it: it will be named as not read. Or give the list again, which status prints, and send more`]);
+  keep(s, `${part.id}.started.json`, { digest: part.digest, sitting: state.sitting, n, reader: randomUUID().slice(0, 8) });
   process.stdout.write(briefText(s, state, part, repo));
   return 0;
 }
 
-/** What the part's reader opened so far through `show`, in the order it asked. A second reader begins anew. */
-const askedFile = (s, state, part) => join(s.dir, `${part.id}.asked.${part.digest}.${startsOf(state, part)}.jsonl`);
-const askedBy = (s, state, part) => (read(askedFile(s, state, part)) ?? "").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+/** The reader who is at a part as it is now; null when none was sent. */
+const readerOf = (state, part) => (state.started[part.id]?.digest === part.digest ? state.started[part.id].reader : null);
+/** What the part's reader opened so far through `show`, in the order it asked. Every reader begins anew. */
+const askedFile = (s, state, part) => join(s.dir, `${part.id}.asked.${readerOf(state, part) ?? part.digest}.jsonl`);
+const askedBy = (s, state, part) => (read(askedFile(s, state, part)) ?? "").split("\n").filter(Boolean).map((l) => parsed(askedFile(s, state, part), l));
 
 /** Files for a part's reader, as they are at the commit. This is what holds it to its limit: nobody keeps count of that by heart. */
 function show(args) {
@@ -389,31 +447,39 @@ REPORT
 - open: at most ${LIMITS.open}. not_opened: what you left closed or couldn't read, and why. Nothing found is
   worth saying too.
 It names what is wrong with a report. Put it right or leave that statement out, and run it
-again. Running out of room? Hand in what you have. Then answer with the line it printed, and
-nothing else.
+again. Running out of room? Hand in what you have.
 You can't run commands at all? Then read with what you have, within the same limit, and answer
 with the JSON itself and one key more, "read": ["src/pay.mjs", "src/big.mjs:200-380"].
+
+YOUR ANSWER is the line that command printed, or that JSON, and nothing else.${part.kind === HISTORY ? ` But did a reply
+of Logbook begin with messages for the person? Then copy them under it, word for word: nobody
+else has seen them.` : ""}
 `;
 }
 
 /** JSON with one statement on each line. */
 const spread = (v) => `{\n${Object.entries(v).map(([k, x]) => ` ${JSON.stringify(k)}: ${Array.isArray(x) && x.some((y) => typeof y === "object") ? `[\n  ${x.map((y) => JSON.stringify(y)).join(",\n  ")}\n ]` : JSON.stringify(x)}`).join(",\n")}\n}`;
 
+/** The board's search for one word. What was done long ago is archived, and without its flag it isn't found: most of what was turned down is there. */
+const boardSearch = (board, search) => JSON.stringify({ board, search, include_done: true, include_archived: true, limit: 100 });
 const historyAsks = (part, state, repo, board) => `FIND OUT, for this goal
 1. board: what was built, tried, turned down or is planned near it, on Logbook's board
-   \`${board}\` (pass \`board\` on every call). list_backlog with \`search\` and include_done: true,
-   once for each of: ${[...state.given.titles, ...state.words.map(([w]) => w)].join(", ")}.
+   \`${board}\` (pass \`board\` on every call). Search it like this, once for each word:
+     list_backlog ${boardSearch(board, "<word>")}
+   The words: ${boardWords(state).join(", ")}.
+   Its note says so when more match: go on with \`offset\`, or say what you left.
    Then pull_item, without \`claim\`, for the few that matter: their resolution and notes say
    why things are as they are. What was turned down, and why, matters most.
 2. file-history: history_for_files, with the same \`board\`, for these: ${firstPaths(state, repo)}.
    If this Logbook doesn't take \`board\` there, skip it and say so.
-3. harness: LOGBOOK_BOARD=${board} node "${resolve(dirname(SELF), "../../harness/scripts/harness-load.mjs")}" plan
-   prints the team's rules for planning, each with its number. Nothing printed: it has none.
+3. harness: LOGBOOK_HARNESS_DEBUG=1 LOGBOOK_BOARD=${board} node "${resolve(dirname(SELF), "../../harness/scripts/harness-load.mjs")}" plan
+   prints the team's rules for planning, each with its number. No rules? Then a line says why:
+   "no harness to print": the board has none for planning. Anything else (no-key, no-server,
+   no-board, fetch, out of time): they could not be loaded, and "sources" says that.
 4. map: ${part.paths.some((p) => p.startsWith(".logbook/map/")) ? "the node files above: contracts, shared parts and risks that bear on the goal" : "there is none here; say so"}.
 Also the rules for whoever builds here (${part.paths.filter((p) => !p.startsWith(".logbook/")).join(", ") || "no such file here"}): what every log must meet is "must": true.
 "sources" says for each of the four "read", or in a few words why not, also when it was only
-part of it.
-If a reply begins with messages for the person, copy them into your answer at the end.`;
+part of it.`;
 /** The first files of each part of this repository, as many in all as one call takes. */
 function firstPaths(state, repo) {
   const parts = state.parts.filter((p) => p.repo === null && !p.gap && p.id !== HISTORY).map((p) => ownFiles(state.parts, p, repo));
@@ -422,12 +488,11 @@ function firstPaths(state, repo) {
 
 async function report(args) {
   const { s, state, part, repo } = partOf(args);
-  if (state.started[part.id] && !startsOf(state, part)) throw new Problems([`the files of ${part.id} changed while it was read, so this report is of what was there before. It was not taken: the director sends another reader`]);
-  const look = { lines: (path) => linesOf(repo, path), oid: (path) => repo.files.get(path).oid, search: (word) => search(repo, word) };
-  const { errors, report: r } = checkReport(await stdinJson(), part, look, state.each, askedBy(s, state, part));
+  if (state.started[part.id] && readerOf(state, part) === null) throw new Problems([`the files of ${part.id} changed while it was read, so this report is of what was there before. It was not taken: the director sends another reader`]);
+  const { errors, report: r } = checkReport(await stdinJson(), part, lookIn(repo), state.each, askedBy(s, state, part));
   if (errors.length) throw new Problems([...errors.slice(0, 15), ...(errors.length > 15 ? [`and ${errors.length - 15} more`] : []), "The report was not taken. Put this right, or leave out what you can't show, and hand it in again"]);
-  keep(s, `${part.id}.report.json`, r);
-  say("handed_in", `${part.id}: ${count(r.facts.length, "fact")}, ${r.open.length} open, ${count(r.read.length, "file")} read${r.corrected ? `; ${count(r.corrected, "line number")} put right` : ""}`);
+  keep(s, `${part.id}.report.json`, { ...r, on: now(), reader: readerOf(state, part) });
+  say("handed_in", `${part.id}: ${count(r.facts.length, "fact")}, ${r.open.length} open, ${count(r.read.length, "file")} opened${r.corrected ? `; ${count(r.corrected, "line number")} put right` : ""}`);
   for (const x of r.over) say("over_limit", `${x}: this is said under Not covered`);
   return 0;
 }
@@ -453,7 +518,7 @@ function around(l, says) {
 
 /** Each statement with the lines around its place, for the director to judge. A secret near it is withheld. */
 function saySample(s, state, source) {
-  const all = sampleOf(state);
+  const all = sampleOf(state, source);
   const left = all.filter((x) => !x.done);
   for (const { part, fact } of left) {
     process.stdout.write(`\n${fact.id}  [${part.id}] ${fact.text}\n`);
@@ -472,7 +537,7 @@ function saySample(s, state, source) {
   if (left.length) process.stdout.write("\n");
   say("to_judge", `${left.length} of ${all.length}`);
   if (left.length) say("note", 'does the code there show what the statement says? Open more of it where these lines don\'t tell. A comment shows what someone wrote, not that it is so. Then: research.mjs verdict, {"<id>": "holds" or "wrong: why"}');
-  else say("next", unread(state).length ? "status" : "write");
+  else say("next", unread(state).length ? "status" : nextStep(s, state, source));
   return 0;
 }
 
@@ -480,10 +545,10 @@ async function verdict(args) {
   const { s, state, source } = current(args);
   const v = await stdinJson();
   // The sample is what has to be judged; a statement met elsewhere can be judged too.
-  const ids = new Set(state.parts.flatMap((p) => (reportOf(state, p)?.facts ?? []).map((f) => f.id)));
+  const ids = new Map(state.parts.flatMap((p) => (reportOf(state, p)?.facts ?? []).map((f) => [f.id, oidAt(source, p, f)])));
   const errors = [...Object.entries(v).flatMap(([id, x]) => (!ids.has(id) ? [`${id} is no statement of these reports`] : x === "holds" || /^wrong:\s*\S/.test(x) ? [] : [`${id}: "holds", or "wrong: " and why`])), ...secretsIn(v).map((at) => `${at} holds what looks like a secret`)];
   if (errors.length) throw new Problems([...errors, "Nothing was kept"]);
-  for (const [id, x] of Object.entries(v)) state.checked[id] = x === "holds" ? { holds: true } : { holds: false, why: x.replace(/^wrong:\s*/, "").slice(0, LIMITS.text) };
+  for (const [id, x] of Object.entries(v)) state.checked[id] = { ...(x === "holds" ? { holds: true } : { holds: false, why: x.replace(/^wrong:\s*/, "").slice(0, LIMITS.text) }), oid: ids.get(id) };
   keepPlan(s, state);
   return saySample(s, state, source);
 }
@@ -492,23 +557,26 @@ async function write(args) {
   const { s, state, source } = current(args);
   const v = await stdinJson();
   const summary = String(v.summary ?? "").trim();
-  for (const [id, why] of Object.entries(v.skipped ?? {})) if (String(why).trim()) state.skipped[id] = withheld(String(why).replace(/\s+/g, " ").trim().slice(0, LIMITS.text));
-  const left = sampleOf(state).filter((x) => !x.done).length;
+  for (const [id, why] of Object.entries(v.skipped ?? {})) {
+    if (String(why).trim()) state.skipped[id] = withheld(String(why).replace(/\s+/g, " ").trim().slice(0, LIMITS.text));
+    else delete state.skipped[id];
+  }
+  const left = sampleOf(state, source).filter((x) => !x.done).length;
   const errors = [
-    ...unread(state).map((p) => `${p.id} has no report: ${HOW[standing(state, p)]}. Send a reader (research.mjs brief ${p.id}), or say why not: "skipped": {"${p.id}": "why"}`),
+    ...unread(state).map((p) => `${p.id} has no report that holds: ${saysOf(state, p)} (research.mjs brief ${p.id}), or say why not: "skipped": {"${p.id}": "why"}`),
     ...(left ? [`${count(left, "statement")} of the sample ${left === 1 ? "is" : "are"} not judged yet: research.mjs sample`] : []),
     ...(!summary ? ['summary: in two or three plain sentences, for people: {"summary": "…"}'] : summary.length > LIMITS.summary ? [`summary: at most ${LIMITS.summary} characters, and this is ${summary.length}`] : []),
     ...(looksSecret(summary) ? ["summary holds what looks like a secret"] : []),
   ];
   if (errors.length) throw new Problems([...errors, "Nothing was written"]);
   const gaps = notCovered(state, source);
-  const text = specText({ ...state, summary: summaryOf(state, summary) }, { title: s.d.title, ref: s.d.project.ref, gaps, at: new Date().toISOString() });
+  const text = specText({ ...state, summary: summaryOf(state, source, summary) }, source, { title: s.d.title, ref: s.d.project.ref, gaps, at: now() });
   if (Buffer.byteLength(text) > SPEC_MAX) throw new Problems([`the research is ${count(Buffer.byteLength(text), "byte")}, and Logbook takes at most ${count(SPEC_MAX, "byte")}`]);
   writeAtomic(join(s.folder, RESEARCH_SPEC), text);
+  keepPlan(s, state); // with the reasons that came along
   keep(s, "notes.json", { reading: notesOf(state) });
-  const { readers, files, chars } = cost(state);
   say("wrote", join(s.folder, RESEARCH_SPEC));
-  say("read", `${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`);
+  sayRead(state, reach(state, source));
   for (const p of state.parts) for (const o of reportOf(state, p)?.open ?? []) say("open", `[${p.id}] ${o.text} Read: ${o.read}. Why the code can't settle it: ${o.why}`);
   for (const g of gaps) say("not_covered", g);
   say("next", `read it, then project-plan.mjs save --draft "${s.path}" < "${join(s.dir, "notes.json")}"`);

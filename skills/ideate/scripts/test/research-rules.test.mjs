@@ -56,7 +56,7 @@ test("what looks like a secret, in the forms people have, and what doesn't", () 
     j("-----BEGIN ", "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END ", "PRIVATE KEY-----"),
     j("postgres://plots:", "hunter22@db.acme.test/plots"), j("redis://:", "p4ssw0rd@cache:6379"), j("https://ana:", "tok3nvalue@git.acme.test/x"),
     j("Authorization: Bearer ", "abcDEF1234567890ghijkl"), j("whsec_", "5f2d8c1b9a7e4d3c2b1a0f9e"), j("lgbk_", "x7Kp2QmZ9rT4vW8yB3nC6dF1"), j("SG.", "aB3dE5fG7hI9jK1lM3nO5p.", "qR7sT9uV1wX3yZ5aB7cD9eF1gH3iJ5kL7mN9oP1qR3s"),
-    j("PAYMENTS_SECRET=", "s3cr3tvalue"), j('password: "', 'Winter2026!"'), j("db_password = ", "tr0ub4dor&3"), j("DATABASE_PASSWORD=", "correcthorse"), j("api_key: ", "8f14e45fceea167a5a36dedd4bea2543"),
+    j("PAYMENTS_SECRET=", "s3cr3tvalue"), j('password: "', 'Winter2026!"'), j("db_password = ", "tr0ub4dor&3"), j("DATABASE_PASSWORD=", "correcthorse"), j("SMTP_PASS=", "correcthorse"), j("DB_PASS=", "hunter2"), j('pass: "', 'hunter22x"'), j("pass = '", "Winter2026!'"), j('smtpPass: "', 'hunter22x"'), j("SMTP_PASS: ", "hunter22"), j('"db_pass": "', 'hunter22x"'), j("api_key: ", "8f14e45fceea167a5a36dedd4bea2543"),
     j("AccountKey=", "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1"), j("hooks.slack.com/services/", "T00000000/B00000000/XXXXXXXXXXXXXXXX"), j("Zx9", "Kq2LmN8vB4tR7wY1pS6dF3gH5jC0aE"),
     j("GATE_ID = ", '"7Tq2', 'LmN8vB4tR7wYz3Hd"'), j("7Tq2", "LmN8vB4tR7wY"),
   ]) {
@@ -67,6 +67,7 @@ test("what looks like a secret, in the forms people have, and what doesn't", () 
     "const token = req.headers.authorization", "password: hashOf(input.password)", "PAYMENTS_SECRET is read in lib/pay.ts", "process.env.STRIPE_SECRET_KEY", "api_key: string", "tokens: 100000",
     'DATABASE_URL="postgres://$USER:$PASSWORD@localhost/plots"', "https://acme.test:8080/a@b", "8e7d6dfd8fb1dbeb663f96fad6cfdefc08b28050", "3f2a9c1e-7b4d-4e8f-a1b2-c3d4e5f60718", "a".repeat(60), "lib/plots/ThisIsAVeryLongFileNameForAComponentOfThePage2026Page.tsx",
     "skills-that-are-written-with-hyphens-and-20-numbers", "the bearer of the plot", "SECRET_ASSIGNMENT = /x/g", "token: null, passwordResetAt: null",
+    "BYPASS_CACHE=enabled1", "COMPASS_MODE=north2026", "PASSES=4183of4183", "the tests pass: 4183 of 4183", "last pass: 2026-12-29T10:00", "first pass: lib/plots2.ts", 'pass: "skipped it"', "smtpPass: string", "SMTP_PASS=$SECRET_PASS1", "const pass = check(plot1)", "compass: north2026x",
     "renderPlots2026Table", "useOAuth2ForGarden1", "sha256OfEveryPlot",
   ]) assert.ok(!looksSecret(s), s);
 });
@@ -89,19 +90,21 @@ test("a place is a file and a line, or a few", () => {
   assert.deepEqual(at("a.ts:5-9").report.facts[0].at, "a.ts:5-9");
 });
 
+/** The repository of that state, for what is counted in it. */
+const source = () => own(["lib/a.ts"]);
 /** A state with one part of `n` statements. */
 const state = (n, over = {}) => {
   const facts = Array.from({ length: n }, (_, i) => ({ id: `${(i * 7919 + 13).toString(16).padStart(8, "0")}`, text: `Statement ${i + 1} ${"about the plots ".repeat(12)}`, at: `lib/a.ts:${i + 1}`, ...(i === n - 1 && { must: true }) }));
-  const part = { id: "a", title: "Plots", kind: "paths", repo: null, digest: "d", gap: "", files: 1 };
+  const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1 };
   return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, outside: { hit: [], other: [] }, summary: "Short.", ...over };
 };
 
 test("the sample: one in eight, at least one and at most three, the same whatever the order they came in", () => {
-  for (const [n, picked] of [[1, 1], [8, 1], [9, 2], [17, 3], [30, 3]]) assert.equal(sampleOf(state(n)).length, picked, String(n));
+  for (const [n, picked] of [[1, 1], [8, 1], [9, 2], [17, 3], [30, 3]]) assert.equal(sampleOf(state(n), source).length, picked, String(n));
   const s = state(20);
-  const ids = sampleOf(s).map((x) => x.fact.id);
+  const ids = sampleOf(s, source).map((x) => x.fact.id);
   s.reports.a.facts.reverse();
-  assert.deepEqual(sampleOf(s).map((x) => x.fact.id), ids);
+  assert.deepEqual(sampleOf(s, source).map((x) => x.fact.id), ids);
 });
 
 test("a note holds as many whole statements as fit, what must hold first, and says where the others are", () => {
@@ -115,15 +118,19 @@ test("a note holds as many whole statements as fit, what must hold first, and sa
 
 test("the summary people get fits, however many parts there are and however long their names", () => {
   const s = state(1);
-  s.parts = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, digest: "e", gap: "over the limit" }));
-  assert.ok(summaryOf(s, "x".repeat(LIMITS.summary)).length <= 500);
+  const files = Array.from({ length: 12_000 }, (_, i) => `lib/${i}.ts`);
+  s.reports.a.read = files.slice(0, 11_000).map((path) => ({ path, spans: [[1, 2]] }));
+  s.parts.push(...Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, paths: ["lib/"], digest: "e", gap: "over the limit" })));
+  const told = summaryOf(s, () => own(files), "x".repeat(LIMITS.summary));
+  assert.match(told, /x Of the 12,000 files this could touch, 11,000 were opened \(11,000 only in part\), and 1 of 41 parts were looked into\. Not looked into: A very long name of a par, A very long name of a par and 38 more\.$/);
+  assert.ok(told.length <= 500, String(told.length));
 });
 
 test("the record: whatever a statement holds, it comes back as it was, and anything else is no record", () => {
   const s = state(1);
   s.reports.a.facts[0].text = 'It says "a\\nb" `x` \u2028 {"codebase_research":1, and ## Not covered';
   s.given.parts = [{ id: "a", title: "Plots", repo: null, checkout: "/Users/ana/plots", paths: ["lib/"] }];
-  const text = specText(s, { title: "Rent", ref: "PRJ-4", gaps: [], at: "2026-12-29T00:00:00Z" });
+  const text = specText(s, source, { title: "Rent", ref: "PRJ-4", gaps: [], at: "2026-12-29T00:00:00Z" });
   assert.deepEqual(readResearch(text).reports.a, s.reports.a);
   assert.ok(!text.includes("/Users/ana"));
   for (const x of [null, "", "# x", '{"codebase_research":1,', '{"codebase_research":1,"parts":[]}', text.replace('"given":', '"taken":')]) assert.equal(readResearch(x), null);

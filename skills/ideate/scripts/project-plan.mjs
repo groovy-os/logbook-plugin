@@ -52,7 +52,7 @@ import {
   PROJECT_SPEC, RESEARCH_SPEC, SESSION_SPEC, STEP, answeredSince, briefsOf, buildPlan, checkPlan, checklist, cleanLine, contentDigest, digest, draftFromPlan, holdsPlan,
   isSaved, merge, nameOf, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText, withLines,
 } from "./project-rules.mjs";
-import { looksSecret, peopleRead, readResearch } from "./research-rules.mjs";
+import { SITTING, looksSecret, peopleRead, readResearch } from "./research-rules.mjs";
 import { advice, bearing, factsOf, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
 
 const USAGE = `usage:
@@ -224,6 +224,12 @@ async function bringResearch(conn, s, project) {
   writeAtomic(join(folder(s.path), RESEARCH_SPEC), text);
   s.files = { ...s.files, research: text };
   knows(s, RESEARCH_SPEC, version, text);
+}
+
+/** Readers of the code who handed in nothing were counted against their part in the session before; this one may send its own. */
+function newSitting(path) {
+  const dir = join(folder(path), "research");
+  if (existsSync(dir)) writeAtomic(join(dir, SITTING), `${JSON.stringify({ since: new Date().toISOString() })}\n`);
 }
 
 /** The session --draft names, opened by `open` before: { path, ref, d, files }. */
@@ -486,6 +492,7 @@ async function open(args) {
 
     say("session", await begin());
     if (plan.state !== "accepted") await bringResearch(conn, s, project);
+    newSitting(s.path);
     say("next", s.d.status);
     const logs = told(["first", "filed", "joined", "gone", "back"], (e) => (e.logs ?? [e]).map((l) => l.ref));
     const joined = now.logs.filter((l) => !l.key && !l.state);

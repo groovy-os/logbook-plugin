@@ -4,11 +4,12 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fakeLogbook } from "./fake-logbook.mjs";
 import { projectDraft } from "./fixtures.mjs";
-import { DONE, mac, planned, whole } from "./mac.mjs";
+import { DONE, SKILL, mac, planned, whole } from "./mac.mjs";
 import { RESEARCH_SPEC } from "../project-rules.mjs";
 
 const RECORD = { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, parts: [], reports: {}, started: {}, checked: {} };
@@ -93,6 +94,26 @@ describe("the research on the project", () => {
     assert.match(r.out, /note=the research is now the one Ana saved/);
     assert.deepEqual([here(first), existsSync(at(first, "research")), existsSync(join(r.is("set_aside"), "research/plan.json"))], [text("Read again."), false, true]);
     assert.deepEqual([(await first.run("save", [], {})).is("research"), there(book).length], [undefined, 2]);
+  });
+
+  test("readers who were cut off count for one sitting: opening the project again, here or on another Mac, sends new ones", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    const git = (...a) => execFileSync("git", ["-c", "user.name=Ana", "-c", "user.email=ana@acme.test", "-c", "commit.gpgsign=false", ...a], { cwd: m.repo, stdio: "ignore" });
+    (mkdirSync(join(m.repo, "lib"), { recursive: true }), writeFileSync(join(m.repo, "lib/pay.ts"), "export const pay = 1;\n"), git("add", "-A"), git("commit", "-q", "-m", "x"));
+    const run = (cmd, input = "", ...rest) => m.node(join(SKILL, "scripts", "research.mjs"), [cmd, ...rest, "--draft", m.path], input);
+    fine(await run("list", { words: ["pay"], titles: ["garden", "tenant", "rent", "refund"], parts: [{ id: "paying", paths: ["lib/pay.ts"] }] }));
+    fine(await run("brief", "", "history"));
+    for (const again of [false, true]) {
+      (fine(await run("brief", "", "paying")), fine(await run("brief", "", "paying")));
+      assert.match((await run("brief", "", "paying")).out, /problem=2 readers were sent for paying/);
+      // A reader who is still at it keeps what it opened, and hands in as if nothing had been.
+      if (again) fine(await run("show", "", "paying", "lib/pay.ts"));
+      fine(await m.open());
+      assert.equal(fine(await run("status")).is("next"), "a reader for each of: history, paying");
+    }
+    assert.match(fine(await run("report", { facts: [{ text: "Paying is one", at: "lib/pay.ts:1", says: "pay = 1" }], open: [], not_opened: [] }, "paying")).is("handed_in"), /1 fact, 0 open, 1 file opened/);
+    assert.equal(fine(await run("status")).is("next"), "a reader for each of: history");
   });
 
   test("someone else's is never written over unasked, and --over keeps theirs under it", async (t) => {

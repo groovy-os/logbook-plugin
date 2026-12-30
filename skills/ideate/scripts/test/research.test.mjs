@@ -2,17 +2,18 @@
 // invented garden society's repository with real commits. The rows are those a
 // person meets: with a map, without one, with an old one; other repositories
 // here, missing or unreadable; readers who hand in nothing, prose, a statement
-// without a line or an order found in the code; and going on after files changed.
+// without a line or an order found in the code; and going on after files changed,
+// on a branch that is behind, on another Mac, or weeks later.
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { projectDraft } from "./fixtures.mjs";
 import { SKILL, mac } from "./mac.mjs";
 import { RESEARCH_SPEC } from "../project-rules.mjs";
-import { readResearch } from "../research-rules.mjs";
+import { HISTORY, readResearch } from "../research-rules.mjs";
 
 const RESEARCH = join(SKILL, "scripts", "research.mjs");
 const numbered = (n, at = {}) => Array.from({ length: n }, (_, i) => at[i + 1] ?? `// line ${i + 1}`).join("\n") + "\n";
@@ -84,14 +85,14 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const r = await researched(w);
     const text = w.spec();
     assert.match(text, /^# What the code says: Rent a plot online\n\nFor agents that plan or build PRJ-4\./);
-    assert.match(section(text, "Facts by part"), /### renting · Renting a plot\n\(1 file opened\)\n- A plot is given to whoever comes last · `lib\/plots\.ts:13` `set\(\{ person \}\)` · read twice/);
+    assert.match(section(text, "Facts by part"), /### renting · Renting a plot\n\(1 of its 1 file opened\)\n- A plot is given to whoever comes last · `lib\/plots\.ts:13` `set\(\{ person \}\)` · read twice/);
     assert.match(section(text, "What must hold"), /- \[history\] A table changes by its own migration · `CLAUDE\.md:2`[^]*- \[renting\] Renting asks nobody/);
     assert.match(section(text, "History, rules and the map"), /Paying online was tried and taken out · `LOG-12`/);
     assert.match(section(text, "Decisions only a person can make"), /\[renting\] Who gets the plot when two ask at once\? Read: rent \(lib\/plots\.ts:12\)\. Why the code can't settle it: it writes without looking/);
     const left = section(text, "Not covered");
     for (const x of [/\*\*history\*\*[^\n]*: harness not read: the board has none/, /map not read: there is none/, /The goal's words are also in files no part holds: [^\n]*lib \(1\)/, /In no part, and without any of the words: lib \(1\)/]) assert.match(left, x);
     assert.match(section(text, "Where the list of parts came from"), /There is no map at this commit[^]*plot \(5 files\)[^]*Added by hand: renting, paying[^]*The board, searched for: garden, tenant, pay, refund, plot\n[^]*was not found, so it can't be named here/);
-    assert.match(section(text, "In short, for people"), /^Renting works, and nothing keeps two people from one plot\. Read: 2 of 2 parts found\.$/m);
+    assert.match(section(text, "In short, for people"), /^Renting works, and nothing keeps two people from one plot\. Of the 2 files this could touch, 2 were opened, and 2 of 2 parts were looked into\.$/m);
     assert.deepEqual([r.all("open").length, r.all("not_covered").length], [1, left.trim().split("\n").length]);
     assert.ok(!text.includes(w.m.HOME), "nothing of this Mac's folders goes to the team");
     const notes = JSON.parse(readFileSync(w.at("research/notes.json"), "utf8"));
@@ -105,10 +106,27 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const { out } = fine(await w.brief("renting"));
     for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `show renting --draft "${w.m.path}" <file> <file>:200-380`, `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
     const history = fine(await w.brief("history")).out;
-    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "once for each of: garden, tenant, pay, refund, plot.", "lib/plots.ts, lib/pay.ts", "there is none here", "A comment shows what someone wrote, not that it is so."]) assert.ok(history.includes(x), x);
+    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "The words: garden, tenant, pay, refund, plot.", "lib/plots.ts, lib/pay.ts", "there is none here", "A comment shows what someone wrote, not that it is so."]) assert.ok(history.includes(x), x);
+    // Logs that were done a while ago are archived: without both flags the board leaves them out.
+    const call = JSON.parse(/^ +list_backlog (\{.*\})$/m.exec(history)[1]);
+    assert.deepEqual(call, { board: "plots", search: "<word>", include_done: true, include_archived: true, limit: 100 });
+    assert.match(history, /LOGBOOK_HARNESS_DEBUG=1 LOGBOOK_BOARD=plots node "[^"]*harness-load\.mjs" plan/);
+    // What Logbook has for the person is asked for last, after what else is to be answered.
+    assert.match(history, /YOUR ANSWER is the line that command printed, or that JSON, and nothing else\. But did a reply\nof Logbook begin with messages for the person\? [^]*else has seen them\.\n$/);
+    assert.match(out, /YOUR ANSWER is the line that command printed, or that JSON, and nothing else\.\n$/);
     // The report it shows is one that is taken, were the files those of the example.
     const example = JSON.parse(/<<'REPORT'\n([^]*?)\nREPORT\n/.exec(out)[1]);
     assert.deepEqual(Object.keys(example), ["facts", "open", "not_opened"]);
+  });
+
+  test("a word that people and the code both use is searched for once, whatever its capitals", async (t) => {
+    const w = mapped(t);
+    fine(await w.run("list", { ...LIST, words: ["Plot", "rent"], titles: ["plot", "garden", "pay", "refund"] }));
+    assert.match(fine(await w.brief("history")).out, /The words: plot, garden, pay, refund, rent\.\n/);
+    fine(await w.hand("history", reports.history));
+    fine(await w.run("verdict", Object.fromEntries([...(await w.run("sample")).out.matchAll(/^([0-9a-f]{8}) {2}/gm)].map((x) => [x[1], "holds"]))));
+    fine(await w.run("write", { summary: "Short.", skipped: { renting: "x", paying: "x" } }));
+    assert.match(w.spec(), /The board, searched for: plot, garden, pay, refund, rent\n/);
   });
 
   test("the spec can't be written past a part nobody read, or a sample nobody judged; what is skipped is named with its reason", async (t) => {
@@ -116,16 +134,16 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     assert.match(problems(await w.run("status")), /no list of parts yet/);
     fine(await w.run("list", LIST));
     (fine(await w.brief("renting")), fine(await w.hand("renting", reports.renting)));
-    assert.match(problems(await w.run("write", { summary: "Short." })), /^history has no report: no report yet[^]*paying has no report/);
+    assert.match(problems(await w.run("write", { summary: "Short." })), /^history has no report that holds: no report yet[^]*paying has no report that holds/);
     (fine(await w.brief("history")), fine(await w.hand("history", reports.history)));
     const told = problems(await w.run("write", { summary: "Short." }));
-    assert.match(told, /paying has no report: no report yet[^]*"skipped"[^]*3 statements of the sample|paying has no report: no report yet[^]*statements? of the sample/);
+    assert.match(told, /paying has no report that holds: no report yet \(research\.mjs brief paying\), or say why not: "skipped"[^]*2 statements of the sample/);
     assert.ok(!existsSync(w.at(RESEARCH_SPEC)));
     const ids = [...(await w.run("sample")).out.matchAll(/^([0-9a-f]{8}) {2}/gm)].map((x) => x[1]);
     fine(await w.run("verdict", Object.fromEntries(ids.map((id) => [id, "holds"]))));
     const r = fine(await w.run("write", { summary: "Short.", skipped: { paying: "the person said it stays as it is" } }));
-    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read at all: no reader was sent \(the person said it stays as it is\)/);
-    assert.match(section(w.spec(), "In short, for people"), /Read: 1 of 2 parts found\. Not read: paying\./);
+    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read: no reader was sent \(the person said it stays as it is\)/);
+    assert.match(section(w.spec(), "In short, for people"), /Short\. Of the 2 files this could touch, 1 was opened, and 1 of 2 parts were looked into\. Not looked into: paying\./);
   });
 
   test("a statement found wrong is left out, and all the others of its reader are read as well", async (t) => {
@@ -145,6 +163,11 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     fine(await w.run("write", { summary: "Short." }));
     assert.ok(!section(w.spec(), "Facts by part").includes(first[2]));
     assert.match(w.spec(), /1 statement of its reader was wrong and is left out/);
+    // Nor does it reach whoever writes the briefs, from the notes in the draft.
+    const notes = JSON.parse(readFileSync(w.at("research/notes.json"), "utf8")).reading.find((x) => x.area === "Renting a plot").notes;
+    assert.deepEqual([notes.includes(`${first[2]} (`), notes.match(/is a comment/g).length], [false, 8]);
+    // "Read twice" is said of those that were, and of no other.
+    assert.equal(section(w.spec(), "Facts by part").match(/ · read twice/g).length, 9);
   });
 
   test("a statement that isn't in the sample can be found wrong too, and a long line is shown where its words stand", async (t) => {
@@ -216,7 +239,7 @@ describe("the list of parts", { concurrency: 4 }, () => {
     const r = await researched(w, list, { gate: { read: ["gate/open.ts"], facts: [{ text: "The gate is open", at: "gate/open.ts:1", says: "open = 1" }], open: [], not_opened: [] }, history: reports.history });
     for (const x of ["left closed because they hold secrets: gate/.env", "gate/vendor is another repository inside this one", "without the changes not committed yet in gate/open.ts", "not committed yet, so not read: gate/new.ts"]) assert.ok(r.out.includes(x), x);
     const status = await w.run("status");
-    assert.match(parts(status).gate, /1 file; handed in; 1 with changes that are not committed/);
+    assert.match(parts(status).gate, /1 file, 1 opened; handed in; 1 with changes that are not committed/);
   });
 
   test("another repository is read at its main branch; one that is missing, another one's folder or unreadable is named", async (t) => {
@@ -258,7 +281,7 @@ describe("the list of parts", { concurrency: 4 }, () => {
     // In the spec too, whatever became of the others.
     fine(await w.run("write", { summary: "Short.", skipped: Object.fromEntries(["history", ...many.slice(0, 14)].map((id) => [id, "not needed here"])) }));
     const missing = section(w.spec(), "Not covered");
-    for (const id of many.slice(14)) assert.ok(missing.includes(`- **${id}** (${id}): not read at all: over the limit of 14 readers for a large project\n`), id);
+    for (const id of many.slice(14)) assert.ok(missing.includes(`- **${id}** (${id}): not read: over the limit of 14 readers for a large project\n`), id);
   });
 
   test("a checkout behind the main branch is said, with how far", async (t) => {
@@ -353,10 +376,10 @@ describe("a reader's report", { concurrency: 4 }, () => {
     for (const r of all.filter((x) => x.code)) assert.match(problems(r), /stays closed: it would be file 16, and your limit is 15\. Say under not_opened/);
     fine(await show("lots/f0.ts")); // one that is open stays so
     const r = await handedIn(w, { lots: { facts: [{ text: "There is one", at: "lots/f0.ts:1", says: "lots = 1" }, { text: "Paying charges", at: "lib/pay.ts:5", says: "charge(" }], open: [], not_opened: [] }, history: reports.history });
-    assert.match(r.is("read"), /^2 reports, 16 files/); // fifteen, and the rules the history's reader named
+    assert.match(r.is("used"), /^2 reports, 16 files/); // fifteen, and the rules the history's reader named
     assert.doesNotMatch(r.out, /went over the limit/);
     assert.match(r.out, /\*\*lots\*\* \(lots\): its reader was stopped at the limit, and wanted to open lots\/f\d+\.ts, lots\/f\d+\.ts, lots\/f\d+\.ts as well/);
-    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened: lib\/pay\.ts/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened through the script: lib\/pay\.ts/);
     assert.ok(!w.spec().includes(secret));
   });
 
@@ -392,21 +415,57 @@ describe("a reader's report", { concurrency: 4 }, () => {
       history: reports.history,
     });
     assert.match(r.out, /\*\*lots\*\* \(lots\): its reader went over the limit: 17 files where its limit was 15/);
-    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened: lib\/pay\.ts/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened through the script: lib\/pay\.ts/);
     assert.match(r.out, /\*\*long\*\* \(long\): its reader went over the limit: 160,012 characters where its limit was 150,000/);
-    assert.match(r.is("read"), /^3 reports, 19 files/);
+    assert.match(r.is("used"), /^3 reports, 19 files/);
   });
 
-  test("a reader who hands in nothing is followed by one more, and then the part is not covered", async (t) => {
+  test("a reader who hands in nothing is followed by one more, and then the part is not read; status says how to send more, and that works", async (t) => {
     const w = mapped(t);
     fine(await w.run("list", LIST));
-    fine(await w.brief("paying"));
-    fine(await w.brief("paying"));
-    assert.match(problems(await w.brief("paying")), /2 readers were sent for paying, and neither handed in/);
-    assert.match(parts(await w.run("status")).paying, /2 readers handed in nothing/);
+    const cutOff = async () => (fine(await w.brief("paying")), fine(await w.brief("paying")));
+    await cutOff();
+    assert.match(problems(await w.brief("paying")), /2 readers were sent for paying, and neither handed in[^]*Or give the list again, which status prints/);
     const { paying, ...rest } = reports;
     const r = await handedIn(w, rest);
-    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read at all: 2 readers started on it, and no report came/);
+    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read: 2 readers started on it, and no report came/);
+    assert.match(section(w.spec(), "In short, for people"), /1 was opened, and 1 of 2 parts were looked into\. Not looked into: paying\./);
+    const status = fine(await w.run("status"));
+    assert.match(parts(status).paying, /2 readers were sent, and no report came: it will be named as not read/);
+    // As it is printed there, whole.
+    const again = /^to send readers for paying once more, give the list again, as it was or changed: (\{.*\})$/.exec(status.is("again"))[1];
+    assert.equal(fine(await w.run("list", again)).is("next"), "a reader for each of: paying");
+    await cutOff();
+    assert.match(problems(await w.brief("paying")), /2 readers were sent/);
+    // Another Mac has the spec alone, and nobody was sent there.
+    rmSync(w.at("research"), { recursive: true });
+    assert.equal(fine(await w.run("status")).is("next"), "a reader for each of: paying");
+    fine(await w.brief("paying"));
+    fine(await w.hand("paying", reports.paying));
+    assert.match(parts(await w.run("status")).paying, /1 opened; handed in/);
+  });
+
+  test("a reader who opened nothing has handed in, and its part isn't looked into; what another reader opened of it counts", async (t) => {
+    const lots = Array.from({ length: 6 }, (_, i) => `lots/f${i}.ts`);
+    const w = mapped(t, Object.fromEntries(lots.map((f) => [f, "export const lots = 1;\nexport const more = 2;\n"])));
+    const list = { words: ["lots"], titles: TITLES, parts: [{ id: "lots", paths: ["lots/"] }, { id: "paying", paths: ["lib/pay.ts"] }] };
+    const nothing = { facts: [{ text: "There is one", at: "lots/f0.ts:1", says: "lots = 1" }], open: [], not_opened: [{ what: "all of it", why: "no time" }] };
+    const people = () => section(w.spec(), "In short, for people").trim();
+    const none = await researched(w, list, { lots: nothing, paying: { facts: [], open: [], not_opened: [{ what: "all of it", why: "no time" }] }, history: reports.history });
+    assert.equal(people(), "Renting works, and nothing keeps two people from one plot. None of the 7 files this could touch was opened. Not looked into: lots, paying.");
+    assert.match(none.out, /\*\*lots\*\* \(lots\): none of its 6 files opened: what is said of it comes from searches/);
+    // The same numbers wherever they stand: status, the head of the spec, the part's own line.
+    const status = await w.run("status");
+    assert.match(parts(status).lots, /^6 files, none opened; handed in$/);
+    for (const x of [none.is("opened"), status.is("opened"), /\*\*Opened:\*\* (.*)/.exec(w.spec())[1]]) assert.equal(x, "None of the 7 files this could touch was opened");
+    assert.match(w.spec(), /### lots · lots\n\(none of its 6 files opened\)/);
+    // Another reader follows a call into it: one file whole, one of them for a line only.
+    fine(await w.hand("paying", { ...reports.paying, read: ["lib/pay.ts", "lots/f1.ts", "lots/f2.ts:1-1"] }));
+    const more = await handedIn(w, {});
+    assert.equal(people(), "Short. Of the 7 files this could touch, 3 were opened (1 only in part), and 2 of 2 parts were looked into.");
+    assert.match(more.out, /\*\*lots\*\* \(lots\): 4 of its 6 files not opened: lots\/f0\.ts, lots\/f3\.ts, lots\/f4\.ts, lots\/f5\.ts/);
+    assert.match(more.out, /\*\*paying\*\* \(paying\): only some lines read of lots\/f2\.ts \(1 of 2\)/);
+    assert.match(w.spec(), /### paying · paying\n\(1 of its 1 file opened; its reader opened 2 outside it as well\)/);
   });
 
   test("an order in the code reaches the spec as a statement about the code, under words that say so", async (t) => {
@@ -429,7 +488,7 @@ async function handedIn(w, all) {
 describe("going on later", { concurrency: 4 }, () => {
   const now = async (w) => {
     const p = parts(fine(await w.run("status")));
-    return Object.fromEntries(["history", "renting", "paying"].map((id) => [id, /handed in(?! nothing)/.test(p[id]) ? "read" : p[id]]));
+    return Object.fromEntries(["history", "renting", "paying"].map((id) => [id, /handed in/.test(p[id]) ? "read" : p[id]]));
   };
 
   test("only what changed is read again: another commit, another branch, a commit that is gone, another Mac", async (t) => {
@@ -441,10 +500,10 @@ describe("going on later", { concurrency: 4 }, () => {
     w.commit({ "lib/pay.ts": numbered(20, { 6: "export const pay = 2;" }) });
     const changed = await now(w);
     assert.deepEqual([changed.history, changed.renting], ["read", "read"]);
-    assert.match(changed.paying, /its files changed since it was read: send a reader again/);
+    assert.match(changed.paying, /its files changed after they were read at [0-9a-f]{10}: send a reader again/);
     // Until it is read again, what was said of it isn't in the spec.
     const r = fine(await w.run("write", { summary: "Short.", skipped: { paying: "no time" } }));
-    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read at all: its files changed after they were read at [0-9a-f]{10}, and they were not read again/);
+    assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read: its files changed after they were read at [0-9a-f]{10}, and it was not read again \(no time\)/);
     assert.ok(!w.spec().includes("charge(plot.price)"));
     // Back on a branch of its own that never had the change, by a commit that shares nothing with the first.
     w.git("checkout", "-q", "--orphan", "other");
@@ -485,6 +544,206 @@ describe("going on later", { concurrency: 4 }, () => {
     assert.match((await now(w)).history, /send a reader again/);
   });
 
+  // What a reader says of files outside its part: a route, a word that is nowhere, and a line of its own.
+  const OUT = {
+    "web/routes.ts": numbered(20, { 13: "route('/give-up', giveUp);", 14: "route('/rent', rent);" }),
+  };
+  const outside = {
+    ...reports,
+    renting: {
+      read: ["lib/plots.ts", "web/routes.ts"],
+      facts: [RENT, { text: "Anyone can give up any plot", at: "web/routes.ts:13", says: "route('/give-up', giveUp)", must: true }, { text: "Renting has an address of its own", at: "web/routes.ts:14", says: "route('/rent', rent)" }, { text: "No code refunds anything", at: "lib/plots.ts:12", says: "rent(plot, person)", absent: ["refund"] }],
+      open: [], not_opened: [],
+    },
+  };
+  const all = { history: "read", renting: "read", paying: "read" };
+  const ids = (r) => [...r.out.matchAll(/^([0-9a-f]{8}) {2}/gm)].map((x) => x[1]);
+
+  test("a merge outside a part: a line that moved is put right, one that says something else and a word that came make the part read again", async (t) => {
+    const w = mapped(t, OUT);
+    await researched(w, LIST, outside);
+    // Everything found right, so that "read twice" has something to lose.
+    const kept = JSON.parse(readFileSync(w.at("research/renting.report.json"), "utf8"));
+    fine(await w.run("verdict", Object.fromEntries(kept.facts.map((f) => [f.id, "holds"]))));
+    fine(await w.run("write", { summary: "Short." }));
+    assert.equal(w.spec().match(/web\/routes\.ts:1[34]`.*read twice/g).length, 2);
+
+    // Two lines more above them: the same statements, at their new lines. Nobody has judged them against that file.
+    w.commit({ "web/routes.ts": `// new\n// newer\n${OUT["web/routes.ts"]}` });
+    assert.deepEqual(await now(w), all);
+    const r = fine(await w.run("write", { summary: "Short." }));
+    assert.match(w.spec(), /Anyone can give up any plot · `web\/routes\.ts:15`/);
+    assert.match(w.spec(), /Renting has an address of its own · `web\/routes\.ts:16`/);
+    assert.doesNotMatch(w.spec(), /web\/routes\.ts:1[56]`.*read twice/);
+    assert.match(w.spec(), /lib\/plots\.ts:13`.*read twice/, "that file is the same");
+    assert.match(r.out, /\*\*renting\*\* \(Renting a plot\): read at [0-9a-f]{10}\. Outside it these changed since, and only the lines its statements name were looked up again: web\/routes\.ts/);
+
+    // A guard on the route, and a refund in a file no part holds.
+    w.commit({ "web/routes.ts": numbered(20, { 13: "route('/plots/give-up', ownerOnly(giveUp));", 14: "route('/rent', rent);" }), "shop/refund.ts": "export const refund = 1;\n" });
+    const changed = await now(w);
+    assert.deepEqual([changed.history, changed.paying], ["read", "read"]);
+    assert.match(changed.renting, /not all that was read of it at [0-9a-f]{10} still stands \(web\/routes\.ts:13 says something else, "refund" is in shop\/refund\.ts\): send a reader again/);
+    assert.match(problems(await w.run("write", { summary: "Short." })), /renting has no report that holds: not all that was read/);
+    // Left out, it is named, and nothing of it is told.
+    const out = fine(await w.run("write", { summary: "Short.", skipped: { renting: "no time" } }));
+    assert.match(out.out, /\*\*renting\*\* \(Renting a plot\): not read: not all that was read of it at [0-9a-f]{10} still stands \(web[^\n]*\), and it was not read again \(no time\)/);
+    for (const x of ["give up", "read twice · ", "No code refunds", '"refund": nothing']) assert.ok(!w.spec().includes(x), x);
+    // One file gone.
+    w.commit({ "web/routes.ts": null, "shop/refund.ts": null });
+    assert.match((await w.run("status", "")).out, /part=renting [^\n]*left out: no time/);
+    fine(await w.run("write", { summary: "Short.", skipped: { renting: "" } }).then((x) => ({ ...x, code: x.code === 1 && /web\/routes\.ts is gone/.test(x.out) ? 0 : 9 })));
+  });
+
+  test("a branch that is behind, and another Mac on it: what doesn't stand there yet isn't told, and back on the main branch it is again", async (t) => {
+    const w = mapped(t, { ...OUT, "web/routes.ts": numbered(20, { 9: "route('/give-up', askFirst(giveUp));" }) });
+    const behind = w.git("rev-parse", "HEAD");
+    const main = w.commit(OUT);
+    await researched(w, LIST, outside);
+    w.git("checkout", "-q", behind);
+    assert.match((await now(w)).renting, /web\/routes\.ts:13 says something else/);
+    // The other Mac has the project's spec and nothing beside it, and comes to the same.
+    renameSync(w.at("research"), w.at("mine"));
+    assert.match((await now(w)).renting, /web\/routes\.ts:13 says something else/);
+    assert.match(problems(await w.run("write", { summary: "Short." })), /renting has no report that holds/);
+    w.git("checkout", "-q", main);
+    assert.deepEqual(await now(w), all);
+    rmSync(w.at("research"), { recursive: true });
+    renameSync(w.at("mine"), w.at("research"));
+    assert.deepEqual(await now(w), all);
+  });
+
+  test("the whole way: a merge makes a part be read again, the first reader is cut off, the second hands in, and people are told what was opened", async (t) => {
+    const w = mapped(t, OUT);
+    await researched(w, LIST, outside);
+    w.commit({ "web/routes.ts": numbered(20, { 13: "route('/plots/give-up', ownerOnly(giveUp));", 14: "route('/rent', rent);" }) });
+    assert.equal(fine(await w.run("status")).is("next"), "a reader for each of: renting");
+    // Its own files are as they were: the reader who handed in then takes nothing from the two tries it gets now, nor from their files.
+    fine(await w.brief("renting"));
+    fine(await w.run("show", "", "renting", "lib/plots.ts"));
+    assert.match(parts(await w.run("status")).renting, /send a reader again/);
+    fine(await w.brief("renting"));
+    assert.match(fine(await w.run("show", "", "renting", "web/routes.ts:10-14")).is("left"), /^14 files/);
+    assert.match(problems(await w.brief("renting")), /2 readers were sent for renting/);
+    const half = fine(await w.run("write", { summary: "Short." }));
+    assert.match(half.out, /renting\*\* \(Renting a plot\): not read: not all that was read[^\n]*, and 2 readers started on it, and no report came/);
+    assert.match(section(w.spec(), "In short, for people"), /Of the 2 files this could touch, 1 was opened, and 1 of 2 parts were looked into\. Not looked into: Renting a plot\./);
+    // The second one was only slow. What it says of the old line is refused, and of the new one taken.
+    const { read, ...late } = outside.renting;
+    assert.match(problems(await w.hand("renting", late)), /fact 2: says: those words are nowhere in web\/routes\.ts at this commit/);
+    fine(await w.hand("renting", { ...late, facts: [RENT, { text: "Only its owner gives up a plot", at: "web/routes.ts:13", says: "ownerOnly(giveUp)", must: true }] }));
+    const status = fine(await w.run("status"));
+    assert.deepEqual([parts(status).renting, status.is("next"), status.is("again")], ["1 file, none opened; handed in", "sample", undefined]);
+    await handedIn(w, {});
+    // It opened a line outside its part, and of its own file nothing.
+    assert.match(section(w.spec(), "In short, for people"), /Of the 2 files this could touch, 1 was opened, and 1 of 2 parts were looked into\. Not looked into: Renting a plot\./);
+    fine(await w.run("show", "", "renting", "lib/plots.ts"));
+    fine(await w.hand("renting", { ...late, facts: [RENT, { text: "Only its owner gives up a plot", at: "web/routes.ts:13", says: "ownerOnly(giveUp)", must: true }] }));
+    await handedIn(w, {});
+    assert.match(section(w.spec(), "In short, for people"), /Of the 2 files this could touch, 2 were opened, and 2 of 2 parts were looked into\.$/m);
+    assert.ok(!w.spec().includes("Anyone can give up"));
+    assert.match(section(w.spec(), "What must hold"), /Only its owner gives up a plot · `web\/routes\.ts:13`/);
+    assert.match(fine(await w.run("status")).is("next"), /^nothing here: codebase-research\.md says all of this already$/);
+  });
+
+  test("a statement found right or wrong is judged again when its file changed, and one found wrong stays out until then", async (t) => {
+    const w = mapped(t);
+    // Of a file outside the part, whose reader need not come again.
+    await researched(w, LIST, { ...reports, paying: { ...reports.paying, facts: [{ text: "Mail goes out at once", at: "lib/mail.ts:3", says: "post(to, text)" }] } });
+    const mail = JSON.parse(readFileSync(w.at("research/paying.report.json"), "utf8")).facts[0].id;
+    w.commit({ "lib/mail.ts": `// new\n${APP["lib/mail.ts"]}` });
+    assert.deepEqual([await now(w), ids(fine(await w.run("sample")))], [all, [mail]]);
+    assert.match(problems(await w.run("write", { summary: "Short." })), /1 statement of the sample is not judged yet/);
+    fine(await w.run("verdict", { [mail]: "holds" }));
+    fine(await w.run("write", { summary: "Short." }));
+    assert.match(w.spec(), /Mail goes out at once · `lib\/mail\.ts:4` .* · read twice/);
+    // And of the part's own.
+    fine(await w.hand("paying", reports.paying));
+    const pay = JSON.parse(readFileSync(w.at("research/paying.report.json"), "utf8")).facts[0].id;
+    fine(await w.run("verdict", { [pay]: "wrong: only on Mondays" }));
+    w.commit({ "lib/pay.ts": numbered(20, { 5: "export const pay = (plot) => charge(plot.price);", 6: "// always" }) });
+    fine(await w.run("status"));
+    (fine(await w.brief("paying")), fine(await w.hand("paying", reports.paying)));
+    // The same words at the same line, of another file: neither verdict is about it.
+    assert.deepEqual(ids(fine(await w.run("sample"))), [pay]);
+    assert.match(problems(await w.run("write", { summary: "Short." })), /1 statement of the sample is not judged yet/);
+    fine(await w.run("verdict", { [pay]: "holds" }));
+    fine(await w.run("write", { summary: "Short." }));
+    assert.match(w.spec(), /Paying charges the plot's own price · .* · read twice/);
+  });
+
+  test("the board's age: the spec and status say when it was read, and it can be read again on another day", async (t) => {
+    const w = mapped(t);
+    await researched(w);
+    const today = new Date().toISOString().slice(0, 10);
+    const said = (day) => `The board, the files' history and the harness are told as they were on ${day}: what came later isn't here.`;
+    assert.ok(section(w.spec(), "History, rules and the map").includes(said(today)));
+    assert.match(problems(await w.brief(HISTORY)), /history was read already, and all of it still stands/);
+    assert.ok(!(await w.run("status")).out.includes("Is that too long ago"));
+    // Three weeks later.
+    const file = w.at("research/history.report.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), on: "2026-12-03T10:00:00.000Z" }));
+    const later = fine(await w.run("status"));
+    assert.match(later.out, /note=the board, the files' history and the harness were read on 2026-12-03\. Is that too long ago[^\n]*research\.mjs brief history/);
+    fine(await w.run("write", { summary: "Short." }));
+    assert.ok(section(w.spec(), "History, rules and the map").includes(said("2026-12-03")));
+    assert.match(w.spec(), new RegExp(`\\*\\*Looked up at:\\*\\* acme/plots [0-9a-f]{10}, on ${today}`));
+    fine(await w.brief(HISTORY));
+    assert.match(parts(await w.run("status")).history, /handed in/, "the old one counts until the new one is there");
+    fine(await w.hand(HISTORY, reports.history));
+    assert.ok(!(await w.run("status")).out.includes("Is that too long ago"));
+  });
+
+  test("a part left out on purpose stays out, with its reason, here and on another Mac, until it is read or the reason is taken back", async (t) => {
+    const w = mapped(t);
+    const { paying, ...rest } = reports;
+    fine(await w.run("list", LIST));
+    for (const [id, x] of Object.entries(rest)) fine(await w.hand(id, x));
+    fine(await w.run("verdict", Object.fromEntries(ids(await w.run("sample")).map((id) => [id, "holds"]))));
+    fine(await w.run("write", { summary: "Short.", skipped: { paying: "it stays as it is" } }));
+    for (const other of [false, true]) {
+      if (other) rmSync(w.at("research"), { recursive: true });
+      const r = fine(await w.run("status"));
+      assert.equal(parts(r).paying, "1 file; left out: it stays as it is");
+      assert.match(r.is("next"), /^nothing here/);
+    }
+    w.commit({ "lib/pay.ts": numbered(20, { 6: "export const pay = 2;" }) });
+    assert.equal(fine(await w.run("status")).is("next"), "write");
+    assert.match(fine(await w.run("write", { summary: "Short." })).out, /paying\): not read: no reader was sent \(it stays as it is\)/);
+    assert.match(problems(await w.run("write", { summary: "Short.", skipped: { paying: " " } })), /paying has no report that holds: no report yet/);
+    // Read after all, and changed later: the reason was about something else.
+    fine(await w.hand("paying", { ...reports.paying, facts: [{ text: "Paying is two", at: "lib/pay.ts:6", says: "pay = 2" }] }));
+    assert.match(parts(await w.run("status")).paying, /handed in/);
+    w.commit({ "lib/pay.ts": APP["lib/pay.ts"] });
+    assert.match(parts(await w.run("status")).paying, /send a reader again/);
+  });
+
+  test("a record that names a file outside the session's folder, or where a repository lies, does neither; a damaged file is named", async (t) => {
+    const w = mapped(t);
+    await researched(w);
+    const spec = w.spec();
+    const record = JSON.parse(spec.trim().split("\n").at(-1));
+    const other = (change) => {
+      if (existsSync(w.at("research"))) rmSync(w.at("research"), { recursive: true });
+      const r = structuredClone(record);
+      change(r);
+      writeFileSync(w.at(RESEARCH_SPEC), spec.replace(/\n[^\n]*\n$/, `\n${JSON.stringify(r)}\n`));
+      return w.run("status");
+    };
+    for (const id of ["../../../../out", "a/b", ".", ""]) assert.match(problems(await other((r) => (r.reports[id] = r.reports.renting))), /no list of parts yet/, id);
+    assert.ok(!existsSync(w.at("../../../out.report.json")) && !existsSync(w.at("research")));
+    assert.match(problems(await other((r) => (r.reports.renting = { facts: "x" }))), /no list of parts yet/);
+    fine(await other((r) => (r.given.parts[0].checkout = "/somewhere/else")));
+    assert.ok(!readFileSync(w.at("research/plan.json"), "utf8").includes("/somewhere/else"));
+    for (const [file, text] of [["renting.report.json", "{"], ["renting.started.json", ""], ["sitting.json", "["], ["plan.json", '{"given"']]) {
+      const good = existsSync(w.at(`research/${file}`)) ? readFileSync(w.at(`research/${file}`), "utf8") : null;
+      writeFileSync(w.at(`research/${file}`), text);
+      const r = await w.run("status");
+      assert.deepEqual([r.code, r.err.includes(`${file} is damaged`), r.err.includes("Delete that file")], [3, true, true], file);
+      good === null ? rmSync(w.at(`research/${file}`)) : writeFileSync(w.at(`research/${file}`), good);
+    }
+    assert.deepEqual(await now(w), all);
+  });
+
   test("a spec someone edited: its record still counts; without one, the list is asked for again", async (t) => {
     const w = mapped(t);
     await researched(w);
@@ -506,6 +765,14 @@ test("the page's command runs as it is printed there, and its table names every 
   const table = [...page.matchAll(/^\| (`[^|]*`) \|/gm)].flatMap((x) => [...x[1].matchAll(/`([a-z]+)/g)].map((y) => y[1]));
   const usage = (await w.m.node(RESEARCH, ["help"])).err;
   assert.deepEqual(table.sort(), [...usage.matchAll(/research\.mjs ([a-z]+)/g)].map((x) => x[1]).sort());
+});
+
+test("every search of the board this skill writes down asks for archived logs as well", () => {
+  const pages = readdirSync(SKILL, { recursive: true }).filter((f) => f.endsWith(".md")).map((f) => readFileSync(join(SKILL, f), "utf8"));
+  const searches = pages.flatMap((x) => [...x.matchAll(/`list_backlog\(([^`]*search[^`]*)\)`/g)].map((m) => m[1].replace(/\s+/g, " ")));
+  assert.ok(searches.length);
+  for (const x of searches) assert.match(x, /include_done: true, include_archived: true/);
+  assert.match(pages.find((x) => /^### Step 2 of 6/m.test(x)), /`list_backlog` by the touched areas' labels[^]{0,120}\(`search`\), both with `include_done: true` and `include_archived: true`/);
 });
 
 describe("where it runs", () => {
