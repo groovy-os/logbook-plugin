@@ -16,10 +16,11 @@ mean the *board* (`whoami`'s `project.slug`); a project is what has a `PRJ-` ref
 
 ## Reading
 
-As `feature`'s Reading, for every repo the project names (`repos=`), plus what `open` prints:
-the goal, the project's specs (read them with `get_project` and `spec`), what agents noticed
-while building it, and the logs others put into it (`in_project=`). Look for what already does
-part of the goal: it is the cheapest log.
+**Read `../research.md` and do as it says**: readers go through every part the goal could touch
+before the first question. What they look for is `feature`'s Reading, for every repo the project
+names (`repos=`). You start from what `open` prints: the goal, the project's specs (read them with
+`get_project` and `spec`), what agents noticed while building it, and the logs others put into it
+(`in_project=`). Look for what already does part of the goal: it is the cheapest log.
 
 ## Readiness checklist
 
@@ -57,8 +58,9 @@ SKILL.md's table of what the map asks names three items this list hasn't got. He
 
 ## Questions this mode raises
 
-Decisions only, a few words each, with a recommendation from what you read. The person may
-not be a developer: ask what happens to people, not how it is built.
+Decisions only, a few words each, with a recommendation from what you read, and what was read
+and why it doesn't settle this (`../research.md`, 4). The person may not be a developer: ask
+what happens to people, not how it is built.
 
 - `first-version`: "Launch without <the part that would take an epic of its own>?" Recommend
   yes when the done statement holds without it.
@@ -103,7 +105,7 @@ once, however often this runs. In the draft's `plan`:
 - Keys never change once saved: they are how Logbook knows what it has filed.
 - Leave models out: this session doesn't choose them.
 
-Beside the draft, in its folder:
+Beside the draft, in its folder (`codebase-research.md` is there already):
 
 - `project-spec.md`, for every agent that builds a part (each brief's first line sends them to
   it): `../feature-spec-template.md`, with logs named by title, since they have no numbers yet.
@@ -169,7 +171,7 @@ a stranger could check, read them back, and `set` them once the person agrees
 an assumption of the same words. A wish ("better
 booking") needs one follow-up: "What would I see that tells me it worked?" Then the invitation and the restatement, as in SKILL.md.
 
-**2 and 3 · Reading, and where it lands**: as in SKILL.md.
+**2 and 3 · Reading, and where it lands**: `../research.md`; the picture as in SKILL.md.
 
 **4 · Questions.** Two or three rounds of at most four; the night round is the last, never
 skipped. If the code leaves more than four of its six open, it is two rounds: first `choices`,
@@ -180,7 +182,8 @@ column settles and reading left open; often that is the night round alone. Each 
    ("Bo says the mail account is paid for. Then the limit can go; shall it?"). What a teammate
    or an agent wrote becomes a recommendation in this round, never an `answer`; the leader's
    own answer, given in the app, is one.
-2. `save` the round's questions with `answer: null` and a `key` each, then ask them.
+2. `save` the round's questions with `answer: null`, a `key`, `read` and `open_because` each,
+   then ask them.
 3. `save` the answers, the readiness and any assumption at once.
 
 **5 · The plan.** `save` it with `status: "drafting"`, then `check` and show its table: epics
@@ -221,7 +224,8 @@ Give the person `say=`, let them choose, never choose for them:
 `/logbook:ideate project PRJ-4`, on any Mac, or `resume`: `open` finds this Mac's draft or
 rebuilds it from the project, and says how the plan stands (`plan=`):
 
-- `none`, `draft`: go on at the step `next=` names (SKILL.md's resume table).
+- `none`, `draft`: first `research.mjs status` (`../research.md`, **Going on later**), then go on
+  at the step `next=` names (SKILL.md's resume table).
 - `ready`: it waits for the team. A change stays in the session until you `put-forward` a
   whole new version.
 - `sent-back`: the note, what you would change for it, then steps 5 and 6.

@@ -190,7 +190,8 @@ trigger from SKILL.md (`contract`, `edge-contract`, `shared`, `risk:<node>/<id>`
 `new-data`, `other-repo`, `surface`, `ui-label`) or `checklist`. `answer` is the person's choice in
 their words, or `null` until answered — a question left unanswered when the person says
 "file it" stays `null` and its readiness item becomes `assumed` with the recommendation as
-the assumption.
+the assumption. `read` and `open_because` (optional; required in a project's draft): what was
+read for it, with its place, and why that doesn't settle it.
 
 ### `readiness[]`
 
@@ -407,7 +408,7 @@ place, its one log's ref is the source's ref.
   `as_read` (what a plan another agent wrote says that a draft has no place for; it goes back as
   it was).
 - `questions[].key`: required, kebab-case, never changed. An unanswered question is on the plan
-  under it, where the team can answer.
+  under it, where the team can answer, with `read` and `open_because` (required) in its reason.
 - `assumptions[].logs` (optional): keys of the logs it is written into. Absent: into all.
 - `plan.epic` is `null`, and `plan.epics` lists the epics: `{ "key", "title", "summary",
   "overview", "labels", "priority" }`, the last two optional.
@@ -419,8 +420,9 @@ place, its one log's ref is the source's ref.
 - `status: "ready"` means the plan is **put forward and waiting for people**, not that filing
   has begun; a change, or a send-back, returns it to `drafting`. `filed`: a person accepted it,
   and `filed` holds `epics` (`[{ "key", "ref" }]`) beside `logs`; `epic` is `null`.
-- Beside `draft.json`: `project-spec.md`, `briefs/<key>.md`, and `before-<time>/`, this Mac's
-  copy from before something newer took its place.
+- Beside `draft.json`: `project-spec.md`, `briefs/<key>.md`, `codebase-research.md` (what the
+  code says; `research.mjs` writes it, and `research/`, which it makes again from that), and
+  `before-<time>/`, this Mac's copy from before something newer took its place.
 
 ## For viewers
 

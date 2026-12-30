@@ -5,7 +5,7 @@
 // recorded from Logbook, so a field or a tool nobody thought of fails there by name.
 // No dependencies.
 
-import { PROJECT_SPEC, SESSION_SPEC, cleanBody, cleanLine, planDigest } from "./project-rules.mjs";
+import { PROJECT_SPEC, RESEARCH_SPEC, SESSION_SPEC, cleanBody, cleanLine, planDigest } from "./project-rules.mjs";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -281,8 +281,8 @@ const FACTS = Object.entries(ANSWERS.get_project).filter(([, how]) => how.told?.
   const [field, part] = path.split(/\[\]\.?/);
   return { ...how, field, of: (project) => (part === undefined ? cleanBody(project[field] ?? "") : list(project[field]).map((x) => (part ? x?.[part] : x)).join(", ")) };
 });
-/** Those two are told by what is in them. */
-const documents = (project) => list(project.specs).filter((x) => ![SESSION_SPEC, PROJECT_SPEC].includes(x.name));
+/** The session and the project's spec are told by what is in them; the research is no news but a file that comes along (project-plan.mjs `bringResearch`). */
+const documents = (project) => list(project.specs).filter((x) => ![SESSION_SPEC, PROJECT_SPEC, RESEARCH_SPEC].includes(x.name));
 
 /** Whether `value` is what the project was last known to have there. */
 export const isFact = (value, known) => cleanBody(value ?? "") === known;

@@ -11,6 +11,8 @@ import { HOWS, PLAN_KEY_RE, SLUG_MAX, SUMMARY_MAX } from "./draft-rules.mjs";
 export const SESSION_SPEC = "planning-session.md";
 /** What is built and why, for every agent that builds a part of it. */
 export const PROJECT_SPEC = "project-spec.md";
+/** What the readers found in the code before the first question (research.mjs): for agents; people are shown its summary. */
+export const RESEARCH_SPEC = "codebase-research.md";
 
 /** What Logbook takes (write_project_plan, update_project). */
 export const LIMITS = {
@@ -388,7 +390,7 @@ function planOf(d, files = {}) {
   });
   return {
     questions: list(d.questions).filter((q) => q.answer === null).map((q) => ({
-      key: q.key, text: cleanBody(q.text), options: list(q.options).map(cleanLine), recommendation: cleanBody(q.recommended), reason: cleanBody(q.reason),
+      key: q.key, text: cleanBody(q.text), options: list(q.options).map(cleanLine), recommendation: cleanBody(q.recommended), reason: fullReason(q),
     })),
     assumptions: list(d.assumptions).map((a) => cleanBody(a.text)).filter(Boolean),
     risks: list(d.risks).map((r) => ({ level: r.level ?? null, repo: cleanRepo(r.repo), node: r.node ?? null, risk: r.risk ?? null, note: cleanBody(r.note) })),
@@ -410,6 +412,17 @@ function planOf(d, files = {}) {
     map: { nodes: list(d.proposed?.nodes).map(mapNode), edges: list(d.proposed?.edges).map((e) => mapPart(pick(e, ["from", "to", "how", "at", "contract", "note"]))) },
   };
 }
+
+// A question's two lines, what was read and why the code can't settle it, are part of its reason on Logbook, where the team answers it.
+const NOT_SAID = "Not written down";
+const TWO_LINES = /^([^]*?)\n\nRead: ([^\n]+)\n\nWhy the code can't settle it: ([^\n]+)$/;
+const fullReason = (q) =>
+  [cleanBody(q.reason), ...[["Read", q.read], ["Why the code can't settle it", q.open_because]].flatMap(([label, x]) => (some(x) && x !== NOT_SAID ? [`${label}: ${cleanLine(x)}`] : []))].join("\n\n");
+const eachQuestion = (d, fn) => (Array.isArray(d?.questions) ? { ...d, questions: d.questions.map((q) => (isObject(q) ? fn(q) : q)) } : d);
+/** A project's draft whose questions have both lines, also those from before there were any, and those of a plan another agent wrote. */
+export const withLines = (d) => (isObject(d?.project) ? eachQuestion(d, (q) => ({ ...q, read: q.read ?? NOT_SAID, open_because: q.open_because ?? NOT_SAID })) : d);
+/** The same as it was before that. */
+const asWritten = (d) => eachQuestion(d, (q) => Object.fromEntries(Object.entries(q).filter(([k, x]) => !(["read", "open_because"].includes(k) && x === NOT_SAID))));
 
 /** Whether a draft plan would say anything yet. */
 export const planSays = (p) => ["questions", "assumptions", "risks", "epics", "logs"].some((k) => p[k].length > 0) || p.map.nodes.length > 0;
@@ -677,7 +690,7 @@ export function merge(draft, patch) {
 /** What a session holds that would be lost with this Mac: one fingerprint for all of it. */
 export function contentDigest(d, files) {
   const { project, updated_at, ...rest } = d;
-  return digest([rest, project?.heard ?? 0, project?.channel?.at ?? null, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
+  return digest([asWritten(rest), project?.heard ?? 0, project?.channel?.at ?? null, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
 }
 
 /** Whether Logbook has all of it. The plan there moves the status between these three; that is nothing of this Mac's. */
@@ -794,7 +807,10 @@ export function draftFromPlan(d, plan) {
       nodes: nodes.map((n) => ({ ...n, kind: n.kind || "module", band: n.band || "unplaced", parent: n.parent ?? null, summary: [...(n.summary || n.title)].slice(0, SUMMARY_MAX).join("") })),
       edges: edges.map((e) => ({ ...e, how: HOWS.includes(e.how) ? e.how : "calls" })),
     },
-    questions: list(plan.questions).map((q) => ({ key: q.key, round: 1, readiness: null, text: q.text, options: q.options, recommended: q.recommendation || "None given", reason: q.reason || "None given", answer: null })),
+    questions: list(plan.questions).map((q) => {
+      const [, reason = q.reason, read = NOT_SAID, open_because = NOT_SAID] = TWO_LINES.exec(q.reason) ?? [];
+      return { key: q.key, round: 1, readiness: null, text: q.text, options: q.options, recommended: q.recommendation || "None given", reason: reason || "None given", read, open_because, answer: null };
+    }),
     readiness: rulesRead(d.readiness, logs),
     assumptions: list(plan.assumptions).map((text) => ({ readiness: null, text, ...inThese(text) })),
     risks: list(plan.risks).map((r) => ({ ...pick(r, ["repo", "node", "risk"]), level: r.level ?? "watch", note: r.note })),

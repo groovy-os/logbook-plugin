@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { MODES_BUILT, checkDraft, resumePoint } from "../draft-rules.mjs";
 import {
   LIMITS, briefsOf, buildOrder, buildPlan, checkPlan, checklist, cleanBody, cleanLine, contentDigest, draftFromPlan, fullBrief, merge, ownBrief,
-  planDigest, planTable, projectRef, projectSlug, readBrief, readSession, sessionText,
+  planDigest, planTable, projectRef, projectSlug, readBrief, readSession, sessionText, withLines,
 } from "../project-rules.mjs";
 import { PLAN_SHAPE, PROJECT_PAGE, anyPlan, anySession, auditReadyDraft, brief, chance, openingDraft, projectDraft, projectFiles, readyDraft } from "./fixtures.mjs";
 
@@ -39,6 +39,25 @@ describe("a project's draft", () => {
     only(errorsOf(change(projectDraft, (d) => (d.plan.logs[1].key = "booking"))), /key "booking" is used twice/);
     // each key is a file's name, and on a Mac Table.md is table.md
     only(errorsOf(change(projectDraft, (d) => (d.plan.logs[1].key = "Table"))), /"Table" and "table" differ only in capitals/);
+  });
+
+  test("a question without what was read, or why the code can't settle it, is refused; one that says neither where nor what was searched is warned of", () => {
+    for (const line of ["read", "open_because"]) {
+      for (const empty of [undefined, "", " "]) only(errorsOf(JSON.parse(JSON.stringify(change(projectDraft, (d) => (d.questions[1][line] = empty))))), new RegExp(`questions\\[1\\]\\.${line}`));
+    }
+    const warned = (read) => check(change(projectDraft, (d) => (d.questions[1].read = read))).warnings.map((w) => w.code);
+    for (const read of ["db/001.sql:3", "the talk on LOG-12", "harness #4", 'searched all files for "refund": nothing']) assert.deepEqual(warned(read), [], read);
+    assert.deepEqual(warned("the code"), ["question-unevidenced"]);
+  });
+
+  test("in every other session those two lines may be left out, and change nothing", () => {
+    for (const make of [readyDraft, auditReadyDraft, openingDraft]) {
+      const r = check(make());
+      assert.deepEqual(r.errors, []);
+      assert.ok(!r.warnings.some((w) => /^question/.test(w.code)));
+    }
+    assert.deepEqual(errorsOf(change(readyDraft, (d) => Object.assign(d.questions[0], { read: "lib/billing.ts:88", open_because: "nothing says who" }))), []);
+    only(errorsOf(change(readyDraft, (d) => (d.questions[0].read = ""))), /questions\[0\]\.read/);
   });
 
   test("a circle of blockers across epics is refused, by the logs' titles", () => {
@@ -257,7 +276,22 @@ describe("the plan", () => {
     assert.deepEqual(planTable(plan), ["Booking", "   1  M   Bookings table", "   2  M   Hold a plot  (after 1)", "The site", "   3  M   Free plots page  (after 2)", "   4  M   Pay for a plot  (after 2, 3)"]);
   });
   test("only unanswered questions are on it, with the recommendation and why", () => {
-    assert.deepEqual(buildPlan(projectDraft()).questions, [{ key: "price", text: "One price, or by size?", options: ["One price", "By size"], recommendation: "One price", reason: "Plots have no sizes today." }]);
+    assert.deepEqual(buildPlan(projectDraft()).questions, [{ key: "price", text: "One price, or by size?", options: ["One price", "By size"], recommendation: "One price", reason: "Plots have no sizes today.\n\nRead: the plots table (db/001.sql:3)\n\nWhy the code can't settle it: a price for all and a price by size would both fit it" }]);
+  });
+  test("a question's two lines come back out of a plan; one without them, or with one, stays the same plan", () => {
+    const had = projectDraft();
+    const plan = buildPlan(had, projectFiles());
+    const [q] = draftFromPlan(had, plan).questions;
+    assert.deepEqual([q.reason, q.read, q.open_because], [had.questions[1].reason, had.questions[1].read, had.questions[1].open_because]);
+    for (const over of [{ read: undefined }, { open_because: undefined }, { read: undefined, open_because: undefined }]) {
+      const older = JSON.parse(JSON.stringify(change(projectDraft, (d) => Object.assign(d.questions[1], over))));
+      const now = withLines(older);
+      assert.ok(now.questions.every((x) => x.read && x.open_because));
+      assert.equal(contentDigest(now, projectFiles()), contentDigest(older, projectFiles()));
+      const built = buildPlan(now, projectFiles());
+      assert.ok(!built.questions[0].reason.includes("Not written down"));
+      assert.equal(planDigest(buildPlan(draftFromPlan(now, built), projectFiles())), planDigest(built));
+    }
   });
   test("a criterion wrapped over lines is one task, word for word, and the overview lists the same ones", () => {
     const d = change(projectDraft, (x) => (x.plan.logs[0].acceptance = ["The page says\n  who has\tthe plot"]));

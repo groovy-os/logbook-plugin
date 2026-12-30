@@ -293,13 +293,17 @@ with a `feature-spec.md` on the epic, then tells you the `/logbook:loop` command
 
 **A whole project** (`/logbook:ideate project PRJ-4`, on a team that has projects) starts from
 the goal you wrote on the project. If it doesn't say yet what done looks like, or by when,
-that is asked first. Then it reads the code and asks now what an agent would otherwise have to
-guess in the night: choices the code leaves open, limits, what may change and what must not,
+that is asked first. Then readers go through every part of the code the goal could touch, within
+a limit set by the project's size, and a script checks that each thing they report has a file
+and a line. You are asked only what the code can't settle, and each question says what was read
+and why that leaves it open. It asks now what an agent would otherwise have to guess in the
+night: choices the code leaves open, limits, what may change and what must not,
 what to do when a guess can't be undone, and what only a person can do. The result is one plan:
 several epics and their logs in build order, each with a full brief.
 
-- **Everything is kept on the project** after every step (the session itself, the plan as a
-  draft, and a spec that every log's brief sends its builder to), so you can stop at any point
+- **Everything is kept on the project** after every step (the session itself, what the code says
+  and what was not read, the plan as a draft, and a spec that every log's brief sends its builder
+  to), so you can stop at any point
   and go on from another Mac.
 - **Your team answers** the plan's open questions and comments on it in Logbook's app, where
   that part of the app has reached them, or writes in the project's conversation, where an agent
@@ -729,7 +733,7 @@ The plugin keeps a few things in `~/.logbook/`, never in a repo:
 
 | Folder | What | Written by |
 |---|---|---|
-| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`), and a project session's spec and briefs beside it | `/logbook:ideate` |
+| `~/.logbook/ideate/<repo>/<slug>/` | Ideate drafts (`draft.json`), and a project session's research, spec and briefs beside it | `/logbook:ideate` |
 | `~/.logbook/harness/<server host>/<board>/` | The last copy of the board's harness, for when Logbook can't be reached | the session hook |
 | `~/.logbook/sessions/` | One file a session, named by a digest of its id: the logs it claimed, with their boards, and when; whether they are closed; whether the board works log first, and whether you said no log is needed; which logs have a pull request and were asked about; the paths (never the contents) of files it changed inside the project's repository, its pull requests' URLs and base branches, which questions to `gh` and which statuses were tried and how they went, and the ids of the messages shown to it. Beside it, a small `.timers.json` of when Logbook was last asked. Removed 30 days after its last entry | the session hooks |
 | `~/.logbook/security/<server host>/<board>/` | Security findings: each scan's run, the kept list of findings across runs (`findings.json`) and your decision on each (`triage.json`) | `/logbook:ideate security` through `skills/_shared/scripts/security-store.mjs`, and Flight Deck's Security tab for decisions |

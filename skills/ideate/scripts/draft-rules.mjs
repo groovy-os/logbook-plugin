@@ -87,6 +87,8 @@ const isSlug = (v) => isId(v) && v.length <= SLUG_MAX;
 const at = (status, name) => STATUSES.indexOf(status) >= STATUSES.indexOf(name);
 // A file:line citation somewhere in a note ("lib/auth.ts:40", "MapLoader.swift:72").
 const EVIDENCE_RE = /[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+:\d+/;
+// What a question says was read: a place in the code, a log, a harness rule, or the words that were searched for.
+const READ_RE = new RegExp(`${EVIDENCE_RE.source}|\\b[A-Z][A-Z0-9]*-[1-9]\\d*\\b|\\bharness #\\d|\\bsearched\\b`);
 // A path named by a plan log is covered by a draft touch's path when it is that
 // path or sits under it (a folder, with or without its trailing slash).
 const covers = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
@@ -432,6 +434,9 @@ export function checkDraft(text, { folder } = {}) {
       if ("options" in q && v.array(q.options, `${k}.options`)) q.options.forEach((o, j) => v.nonEmpty(o, `${k}.options[${j}]`));
       if (v.has(q, "recommended", k)) v.nonEmpty(q.recommended, `${k}.recommended`);
       if (v.has(q, "reason", k)) v.nonEmpty(q.reason, `${k}.reason`);
+      // What was read, and why the code can't settle it: a project's questions have both, since what the code settles is a fact and no question.
+      for (const line of ["read", "open_because"]) if (ofProject ? v.has(q, line, k) : line in q) v.nonEmpty(q[line], `${k}.${line}`);
+      if (ofProject && q.answer === null && isString(q.read) && !READ_RE.test(q.read)) warn("question-unevidenced", `${k}.read`, `question "${q.key}" doesn't say where it was looked up: a file:line, a log, a harness rule, or "searched" and the words`);
       if (v.has(q, "answer", k) && q.answer !== null) v.string(q.answer, `${k}.answer`);
     });
     for (const [round, n] of [...perRound].sort((a, b) => a[0] - b[0])) {
