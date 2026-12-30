@@ -58,6 +58,7 @@ test("what looks like a secret, in the forms people have, and what doesn't", () 
     j("Authorization: Bearer ", "abcDEF1234567890ghijkl"), j("whsec_", "5f2d8c1b9a7e4d3c2b1a0f9e"), j("lgbk_", "x7Kp2QmZ9rT4vW8yB3nC6dF1"), j("SG.", "aB3dE5fG7hI9jK1lM3nO5p.", "qR7sT9uV1wX3yZ5aB7cD9eF1gH3iJ5kL7mN9oP1qR3s"),
     j("PAYMENTS_SECRET=", "s3cr3tvalue"), j('password: "', 'Winter2026!"'), j("db_password = ", "tr0ub4dor&3"), j("DATABASE_PASSWORD=", "correcthorse"), j("api_key: ", "8f14e45fceea167a5a36dedd4bea2543"),
     j("AccountKey=", "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1"), j("hooks.slack.com/services/", "T00000000/B00000000/XXXXXXXXXXXXXXXX"), j("Zx9", "Kq2LmN8vB4tR7wY1pS6dF3gH5jC0aE"),
+    j("GATE_ID = ", '"7Tq2', 'LmN8vB4tR7wYz3Hd"'), j("7Tq2", "LmN8vB4tR7wY"),
   ]) {
     assert.ok(looksSecret(s), s.slice(0, 12));
     assert.ok(looksSecret(`the key is ${s} and it is used here`), s.slice(0, 12));
@@ -66,6 +67,7 @@ test("what looks like a secret, in the forms people have, and what doesn't", () 
     "const token = req.headers.authorization", "password: hashOf(input.password)", "PAYMENTS_SECRET is read in lib/pay.ts", "process.env.STRIPE_SECRET_KEY", "api_key: string", "tokens: 100000",
     'DATABASE_URL="postgres://$USER:$PASSWORD@localhost/plots"', "https://acme.test:8080/a@b", "8e7d6dfd8fb1dbeb663f96fad6cfdefc08b28050", "3f2a9c1e-7b4d-4e8f-a1b2-c3d4e5f60718", "a".repeat(60), "lib/plots/ThisIsAVeryLongFileNameForAComponentOfThePage2026Page.tsx",
     "skills-that-are-written-with-hyphens-and-20-numbers", "the bearer of the plot", "SECRET_ASSIGNMENT = /x/g", "token: null, passwordResetAt: null",
+    "renderPlots2026Table", "useOAuth2ForGarden1", "sha256OfEveryPlot",
   ]) assert.ok(!looksSecret(s), s);
 });
 

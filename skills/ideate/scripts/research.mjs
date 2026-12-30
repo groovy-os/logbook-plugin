@@ -383,6 +383,8 @@ REPORT
 
 - facts: at most ${LIMITS.facts}, one plain sentence each (${LIMITS.text} characters). "at" is the file and the line that
   shows it; "says" is a piece of that very line, copied. A script looks both up${part.kind === HISTORY ? ". For a log or a\n  harness rule, \"at\" is its number alone" : ""}.
+- A comment shows what someone wrote, not that it is so. Before you say "only", "every" or
+  "never", search for the others; found none that way, say that the comment says it.
 - "absent": for "there is no …". The words you searched for; the script searches all files too.
 - open: at most ${LIMITS.open}. not_opened: what you left closed or couldn't read, and why. Nothing found is
   worth saying too.
@@ -442,6 +444,13 @@ function sample(args) {
   return saySample(s, state, source);
 }
 
+/** A line as the sample shows it: its start or, when `says` stands further on in a long one, the piece around it. */
+function around(l, says) {
+  const at = says ? l.indexOf(says) : -1;
+  if (at < 0 || at + says.length <= 220) return l.slice(0, 220);
+  return `… ${l.slice(Math.max(0, at - 200), at + says.length + 400)}`;
+}
+
 /** Each statement with the lines around its place, for the director to judge. A secret near it is withheld. */
 function saySample(s, state, source) {
   const all = sampleOf(state);
@@ -455,11 +464,14 @@ function saySample(s, state, source) {
     }
     const lines = linesOf(source(part.repo), p.path) ?? [];
     process.stdout.write(`  ${part.repo ? `${part.repo} ` : ""}${fact.at}${fact.absent ? ` (no file has ${fact.absent.join(", ")})` : ""}\n`);
-    for (let i = Math.max(1, p.from - 4); i <= Math.min(lines.length, p.to + 6); i++) process.stdout.write(`  ${i >= p.from && i <= p.to ? ">" : " "} ${i}  ${withheld(lines[i - 1]).slice(0, 220)}\n`);
+    for (let i = Math.max(1, p.from - 4); i <= Math.min(lines.length, p.to + 6); i++) {
+      const isPlace = i >= p.from && i <= p.to;
+      process.stdout.write(`  ${isPlace ? ">" : " "} ${i}  ${around(withheld(lines[i - 1]), isPlace ? fact.says : "")}\n`);
+    }
   }
   if (left.length) process.stdout.write("\n");
   say("to_judge", `${left.length} of ${all.length}`);
-  if (left.length) say("note", 'does the code there show what the statement says? Open more of it where these lines don\'t tell. Then: research.mjs verdict, {"<id>": "holds" or "wrong: why"}');
+  if (left.length) say("note", 'does the code there show what the statement says? Open more of it where these lines don\'t tell. A comment shows what someone wrote, not that it is so. Then: research.mjs verdict, {"<id>": "holds" or "wrong: why"}');
   else say("next", unread(state).length ? "status" : "write");
   return 0;
 }
@@ -467,8 +479,9 @@ function saySample(s, state, source) {
 async function verdict(args) {
   const { s, state, source } = current(args);
   const v = await stdinJson();
-  const ids = new Set(sampleOf(state).map((x) => x.fact.id));
-  const errors = [...Object.entries(v).flatMap(([id, x]) => (!ids.has(id) ? [`${id} is not in the sample`] : x === "holds" || /^wrong:\s*\S/.test(x) ? [] : [`${id}: "holds", or "wrong: " and why`])), ...secretsIn(v).map((at) => `${at} holds what looks like a secret`)];
+  // The sample is what has to be judged; a statement met elsewhere can be judged too.
+  const ids = new Set(state.parts.flatMap((p) => (reportOf(state, p)?.facts ?? []).map((f) => f.id)));
+  const errors = [...Object.entries(v).flatMap(([id, x]) => (!ids.has(id) ? [`${id} is no statement of these reports`] : x === "holds" || /^wrong:\s*\S/.test(x) ? [] : [`${id}: "holds", or "wrong: " and why`])), ...secretsIn(v).map((at) => `${at} holds what looks like a secret`)];
   if (errors.length) throw new Problems([...errors, "Nothing was kept"]);
   for (const [id, x] of Object.entries(v)) state.checked[id] = x === "holds" ? { holds: true } : { holds: false, why: x.replace(/^wrong:\s*/, "").slice(0, LIMITS.text) };
   keepPlan(s, state);

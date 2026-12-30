@@ -105,7 +105,7 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const { out } = fine(await w.brief("renting"));
     for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `show renting --draft "${w.m.path}" <file> <file>:200-380`, `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
     const history = fine(await w.brief("history")).out;
-    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "once for each of: garden, tenant, pay, refund, plot.", "lib/plots.ts, lib/pay.ts", "there is none here"]) assert.ok(history.includes(x), x);
+    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "once for each of: garden, tenant, pay, refund, plot.", "lib/plots.ts, lib/pay.ts", "there is none here", "A comment shows what someone wrote, not that it is so."]) assert.ok(history.includes(x), x);
     // The report it shows is one that is taken, were the files those of the example.
     const example = JSON.parse(/<<'REPORT'\n([^]*?)\nREPORT\n/.exec(out)[1]);
     assert.deepEqual(Object.keys(example), ["facts", "open", "not_opened"]);
@@ -137,12 +137,24 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     assert.match(sample.out, /^ {2}> \d+ {2}\/\/ line \d+$/m);
     const next = fine(await w.run("verdict", { [first[1]]: "wrong: it is a heading" }));
     assert.equal(next.is("to_judge"), "10 of 11");
-    assert.match(problems(await w.run("verdict", { "00000000": "holds", [first[1]]: "maybe" })), /00000000 is not in the sample[^]*"holds", or "wrong: " and why/);
+    assert.match(problems(await w.run("verdict", { "00000000": "holds", [first[1]]: "maybe" })), /00000000 is no statement of these reports[^]*"holds", or "wrong: " and why/);
     const ids = [...next.out.matchAll(/^([0-9a-f]{8}) {2}/gm)].map((x) => x[1]);
     fine(await w.run("verdict", Object.fromEntries(ids.map((id) => [id, "holds"]))));
     fine(await w.run("write", { summary: "Short." }));
     assert.ok(!section(w.spec(), "Facts by part").includes(first[2]));
     assert.match(w.spec(), /1 statement of its reader was wrong and is left out/);
+  });
+
+  test("a statement that isn't in the sample can be found wrong too, and a long line is shown where its words stand", async (t) => {
+    const w = mapped(t, { "lib/plots.ts": `${Array.from({ length: 9 }, (_, i) => `// line ${i + 1}`).join("\n")}\n${"about gardens ".repeat(300)}one price for all${" and more".repeat(300)}\n` });
+    fine(await w.run("list", LIST));
+    const facts = [...Array.from({ length: 9 }, (_, i) => ({ text: `Line ${i + 1} is a comment`, at: `lib/plots.ts:${i + 1}`, says: `// line ${i + 1}` })), { text: "There is one price", at: "lib/plots.ts:10", says: "one price for all" }];
+    for (const [id, x] of Object.entries({ ...reports, renting: { read: ["lib/plots.ts"], facts, open: [], not_opened: [] } })) (fine(await w.brief(id)), fine(await w.hand(id, x)));
+    const sample = await w.run("sample");
+    const other = JSON.parse(readFileSync(w.at("research/renting.report.json"), "utf8")).facts.find((f) => !sample.out.includes(f.id));
+    const next = fine(await w.run("verdict", { [other.id]: "wrong: only the comment says so" }));
+    assert.equal(next.is("to_judge"), "11 of 12");
+    assert.match(next.out, /^ {2}> 10 {2}… [^\n]{150,220}one price for all[^\n]{300,420}$/m);
   });
 });
 
@@ -311,6 +323,8 @@ describe("a reader's report", { concurrency: 4 }, () => {
     const shown = await near.run("sample");
     assert.match(shown.out, /1 {2}const url = "\[withheld\]db\.acme\.test/);
     assert.ok(!shown.out.includes("etpass"));
+    // A reader who copies such a line as it was shown is told what to do instead.
+    assert.match(problems(await near.hand("paying", { read: ["lib/pay.ts"], facts: [{ text: "The address is in the file", at: "lib/pay.ts:1", says: 'const url = "[withheld]db.acme' }] })), /a value was withheld there\. Copy a piece of that line without it/);
   });
 
   test("files are opened through the script: as they are at the commit, up to the limit and not one more, and a secret in them is withheld", async (t) => {

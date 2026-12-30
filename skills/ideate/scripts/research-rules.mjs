@@ -69,13 +69,13 @@ const NAMED = /((?:secret|token|passw(?:or)?d|passwd|pwd|passphrase|api[_-]?key|
 const IN_ENV = /(\b[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|KEY)[A-Z0-9_]*=["']?)(?![^\s"'`$<{([,;]*[([])([^\s"'`$<{([,;]{6,})/g;
 /** Code or a plain number, not a value to hide: `req.headers.token`, `100000`. A call, `sha256hex(`, is left out above. */
 const isCode = (v) => /^(?:\d+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+)$/.test(v);
-/** One word of small and capital letters and digits, as only a machine writes them. A short one changes between them all the time, and the name of a function doesn't. */
+/** One word of small and capital letters and digits, as only a machine writes them. A short one changes between them all the time and has digits in more than one place; the name of a function doesn't. */
 const RANDOM = /(?<![\w/.-])[A-Za-z0-9+_=-]{16,}(?![\w/.-])/g;
 const typeOf = (c) => (/[a-z]/.test(c) ? "a" : /[A-Z]/.test(c) ? "A" : "1");
 const isRandom = (v) => {
   const digits = (v.match(/\d/g) ?? []).length;
   if (!/[a-z]/.test(v) || !/[A-Z]/.test(v) || digits < 3) return false;
-  return v.length >= 32 || [...v].filter((c, i) => i > 0 && typeOf(c) !== typeOf(v[i - 1])).length >= v.length * 0.4;
+  return v.length >= 32 || v.match(/\d+/g).length > 1 && [...v].filter((c, i) => i > 0 && typeOf(c) !== typeOf(v[i - 1])).length >= v.length * 0.4;
 };
 
 /** `text` with every value shaped like a secret withheld. */
@@ -492,7 +492,7 @@ export const unread = (state) => state.parts.filter((p) => ["waiting", "changed"
 export function notCovered(state, source) {
   const out = [];
   for (const p of state.parts) {
-    const name = `**${p.id}** (${p.title})`;
+    const name = `**${p.id}** (${p.title.length > 60 ? `${p.title.slice(0, 60)}…` : p.title})`;
     const r = reportOf(state, p);
     if (!r) {
       const starts = startsOf(state, p);
@@ -572,7 +572,7 @@ export function specText(state, { title, ref, gaps, at }) {
     [
       `**Read at:** ${state.repo ?? "this repository"} ${short(state.commit)}, ${at.slice(0, 10)}`,
       `**Reading limit:** a ${state.tier} project (${count(state.found, "part")} found): at most ${tier.readers} readers and one for the history, ${state.each} files each, ${tier.total} in all. Read: ${count(readers, "report")}, ${count(files, "file")}, ${count(chars, "character")}`,
-      `**How sure this is:** for ${count(facts.length - elsewhere, "statement")} a script checked that the file and the line exist at that commit and hold the words beside them. Whether a statement is right was checked for ${twice} of ${facts.length}, picked by the script and marked "read twice". The other ${facts.length - twice} rest on one reader${elsewhere ? `; the ${elsewhere} from the board or the harness no script checked` : ""}`,
+      `**How sure this is:** for ${count(facts.length - elsewhere, "statement")} a script checked that the file and the line exist at that commit and hold the words beside them. Whether a statement is right was checked for ${twice} of ${facts.length}, marked "read twice"; the script picks which. The other ${facts.length - twice} rest on one reader${elsewhere ? `; the ${elsewhere} from the board or the harness no script checked` : ""}`,
     ].join("\n"),
     `## Facts by part`,
     ...read.filter((p) => p.kind !== HISTORY).map((p) => `### ${p.id} · ${p.title}\n(${of(p)})\n${facts.filter((f) => f.part === p && !f.must).map((f) => say(f)).join("\n") || "Nothing but what stands below."}`),
