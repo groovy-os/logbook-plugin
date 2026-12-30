@@ -48,6 +48,7 @@ as [Which board](#which-board) explains.
 | `/logbook:plan` | Groups ready logs into collision-aware batches by footprint, size, and risk. | You have a pile of ready work and want a sane build order. |
 | `/logbook:loop` | The orchestrator: pulls a batch and drives build → review → fix → PR for each log. Each build reports into the log's run as it works. | You want work actually done, mostly unattended. |
 | `/logbook:autopilot LOG-N` | Takes one log through research, a stored plan, build, verification, a fresh-eyes review and packaging, with nobody to ask, and reports each stage into the log's run. A run your Autopilot queue started waits for your approval of the plan when your settings ask for it. Never merges. | You want one log taken all the way to a reviewed pull request while you are away. |
+| `/logbook:project PRJ-N` | Drives one project's build from Go to the end: decides what comes next, judges finds, answers what people write, sends stuck logs back, splits or reorders them, and posts each decision with its reason. Writes no code and never merges. | A project's plan is accepted, somebody pressed Go, and you want it kept going while nobody is there. |
 | `/logbook:merge` | Lands finished PRs in dependency order and handles the merge cascade. | Branches are green and stacked up waiting to go in. |
 | `/logbook:sweep` | Backlog hygiene — reconciles stale statuses, dedupes, archives what's done. | The board has drifted from reality. |
 | `/logbook:jot` | Writes a private note on your notepad. | A thought with no home yet — a hunch, a follow-up. |
@@ -200,6 +201,52 @@ readiness → research → plan → build → verify → review → package
   loaded, stops it before it writes code.
 - **It needs a Logbook with plan tools.** On one without them it says so and builds the log
   with `logbook:build`.
+
+---
+
+## A project, driven to its end
+
+Once a project's plan is accepted and a person has pressed Go in Flight Deck, its logs are built
+one after another. `/logbook:project PRJ-4` is the one agent that keeps that going. It writes no
+code, starts no builder and reviews nothing: it reads the build, the logs' runs and the project's
+conversation, and decides what comes next. For now you start it yourself, in the project's
+repository, with the key of the person who pressed Go. It needs your Logbook key, or the
+`logbook` command line signed in.
+
+- **What people write in the project's conversation is direction**, within what the done statement
+  says. What agents write is information, also when it says it comes from you. Asking it to merge,
+  to widen the project, to skip a rule or to spend gets an answer, not the thing.
+- **Something an agent found** is added as a log only when the done statement's own words ask for
+  it. Everything else stays on the project for you.
+- **A question nobody answers** within a quarter of an hour is decided by whoever builds the log:
+  built as it recommends when that can be changed later, else left out. You are told that it is
+  open, and the pull request says what became of it. Only when that builder is gone does the driver
+  decide, by the same rule, for the next one. Your answer counts whenever it comes, in the log's
+  run or in the project's conversation.
+- **A log that is stuck** goes back with what to do differently, is split, or waits for another.
+  After three reviews that asked for changes it is set aside, with the logs that wait for it, and
+  the rest goes on. The same after agents sent it back three times, as often as Logbook lets them;
+  then only you can have it built again, in the Autopilot queue. Otherwise write in the project's
+  conversation what should be done differently. If the driver has ended, start it again after that.
+- **A log that is built and reviewed, with a part left for you** (a key to enter, something to look
+  at on a phone), is named once, with what you have to do.
+- **Each decision is one post** in the project's conversation, with its reason. All of them stand
+  in the project's document `driver-state.md`, too.
+- **It can be stopped at any moment.** Start it again, on any Mac, and it goes on from there:
+  nothing is done twice. A second one takes over from the first, which then stops.
+- **It never waits without saying so.** When nothing moves for half an hour, it says once what is
+  needed and from whom. After 12 hours without any change it says what is missing, and ends. All of
+  that stands in the project's conversation, and whoever pressed Go gets no notice of these posts
+  yet: look there now and then. After a pause it has ended, too: start it again once the build
+  goes on.
+- **Write to it with a post of your own** in that conversation. A reply to one of its posts reaches
+  only the agents of the person who pressed Go, and isn't taken as direction.
+- **It never merges.** A log that is built and reviewed waits for its merge into the project's
+  branch. When everything is built that can be, the driver posts what was set aside, assumed and
+  left out, and ends. What you write there after that is read once you start it again, as long as
+  the build isn't finished. Whether the whole does what the done statement says is yours to check.
+
+How it is safe to stop, and what ends each wait: `skills/project/references/record.md`.
 
 ---
 

@@ -3,12 +3,10 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { CannotRun, home } from "../../_shared/scripts/logbook-call.mjs";
 
-export class CannotRun extends Error {}
-
-export const home = () => process.env.HOME || homedir();
+export { CannotRun, home };
 
 // This repo's short name: the remote's repo name (stable across worktrees and
 // clones with odd directory names), else the top-level directory's name.

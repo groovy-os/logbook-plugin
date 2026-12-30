@@ -51,7 +51,8 @@ describe("every field Logbook answers", () => {
     for (const [tool, why] of Object.entries(NOT_READ)) assert.match(why, / \w+ /, tool);
   });
   test("no other tool is read by the script", () => {
-    const script = readFileSync(new URL("../project-plan.mjs", import.meta.url), "utf8");
+    // its own calls, and those of the reads it shares
+    const script = ["../project-plan.mjs", "../../../_shared/scripts/logbook-call.mjs"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
     const called = [...script.matchAll(/call\(conn, "(\w+)", (.*)/g)].map(([, tool, rest]) => (/^\{[^}]*\bspec: /.test(rest) ? `${tool} with spec` : tool));
     assert.deepEqual([...new Set(called)].sort(), Object.keys(ANSWERS).sort());
     assert.deepEqual(TOOLS.sort(), Object.keys(ANSWERS).sort());

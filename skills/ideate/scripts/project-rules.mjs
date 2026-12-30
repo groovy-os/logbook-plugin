@@ -4,7 +4,7 @@
 // and the session is written into, and read back from, one spec on the project.
 // project-plan.mjs does the reading, sending and saving.
 
-import { createHash } from "node:crypto";
+import { HALF, cleanBody, cleanLine, digest } from "../../_shared/scripts/text.mjs";
 import { HOWS, PLAN_KEY_RE, SLUG_MAX, SUMMARY_MAX } from "./draft-rules.mjs";
 
 /** The session itself on the project: for people to read, and for a session to go on from. */
@@ -25,22 +25,11 @@ const count = (n) => n.toLocaleString("en-US");
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---------------------------------------------------------------------------
-// Text, as Logbook stores it: what is sent is already clean, so what comes back
-// is the same text.
+// Text, as Logbook stores it
 
-const INVISIBLE = /[\u200b\u200e\u200f\u061c\u2060-\u2064\ufeff\u{e0000}-\u{e007f}]/gu;
-const UNPRINTED = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu;
-const HALF = /\p{Surrogate}/gu;
-
-/** Text of several lines. */
-export const cleanBody = (s) =>
-  typeof s === "string" ? s.replace(HALF, "\ufffd").replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(INVISIBLE, "").replace(UNPRINTED, " ").trim() : "";
-/** One line: a title, a criterion that was wrapped in the draft. */
-export const cleanLine = (s) => cleanBody(s).replace(/\s+/g, " ").trim();
+export { cleanBody, cleanLine, digest };
 const cleanLabel = (s) => cleanLine(s).toLowerCase().replace(/\s+/g, "-");
 const cleanRepo = (s) => (some(s) ? s.trim().toLowerCase() : null);
-
-export const digest = (v) => createHash("sha256").update(typeof v === "string" ? v : JSON.stringify(v)).digest("hex");
 
 // ---------------------------------------------------------------------------
 // Names
