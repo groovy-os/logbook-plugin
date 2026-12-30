@@ -18,6 +18,7 @@ beside the draft. Read all it prints; put right what a `problem=` line names. `<
 | `list` | Takes the parts, as JSON on stdin. Says who reads what, and what no part holds |
 | `status` | Where it stands now. First of all when a session goes on |
 | `brief <part>` | What that part's reader is told |
+| `show <part>` | Opens files for that reader, and none past its limit |
 | `report <part>` | Takes a reader's report, as JSON on stdin, whole or not at all |
 | `sample`, `verdict` | The statements you read again yourself, and what came of it |
 | `write` | Writes `codebase-research.md` and the draft's reading notes |
@@ -44,8 +45,8 @@ JSON
 - Give the whole list again to change it. What was read stays read.
 
 `size=` is the reading limit, by how many parts were found: how many readers, how many files
-each. The script sets it; send no more than it says. A part over the limit is named as not
-read. Is it one the goal hangs on? Put it higher, or join two that belong together.
+each. The script sets it, and holds each reader to it: they open files through `show`, which
+keeps count. Send no more than it says. A part over the limit is named as not read. Is it one the goal hangs on? Put it higher, or join two that belong together.
 
 Tell the person in one line before you begin: how many readers go through how many parts, and
 which parts won't be read.

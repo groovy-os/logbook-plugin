@@ -102,12 +102,12 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const w = mapped(t);
     fine(await w.run("list", LIST));
     const { out } = fine(await w.brief("renting"));
-    for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
+    for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `show renting --draft "${w.m.path}" src/pay.mjs`, `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
     const history = fine(await w.brief("history")).out;
     for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "lib/plots.ts, lib/pay.ts", "there is none here"]) assert.ok(history.includes(x), x);
     // The report it shows is one that is taken, were the files those of the example.
     const example = JSON.parse(/<<'REPORT'\n([^]*?)\nREPORT\n/.exec(out)[1]);
-    assert.deepEqual(Object.keys(example), ["read", "facts", "open", "not_opened"]);
+    assert.deepEqual(Object.keys(example), ["facts", "open", "not_opened"]);
   });
 
   test("the spec can't be written past a part nobody read, or a sample nobody judged; what is skipped is named with its reason", async (t) => {
@@ -218,7 +218,9 @@ describe("the list of parts", { concurrency: 4 }, () => {
     const r = fine(await w.run("list", list));
     assert.match(parts(r).gate, /^1 file/);
     assert.match(parts(r)["repo-shop"], /^NOT READ: it is one of the project's repositories, and no part of it was listed/);
-    assert.match(fine(await w.brief("gate")).out, /What lies there is something else\. Read each file as it is at that commit: git -C /);
+    assert.match(fine(await w.brief("gate")).out, /YOUR PART: gate · gate\nacme\/gate at commit [0-9a-f]{40}\n/);
+    const shown = fine(await w.run("show", "", "gate", "src/open.ts")).out;
+    assert.deepEqual([shown.includes("2  export const openGate = (plot) => 1;"), shown.includes("rewritten")], [true, false]);
     assert.match(problems(await w.hand("gate", { read: ["src/open.ts"], facts: [{ text: "x", at: "src/open.ts:1", says: "rewritten on" }] })), /nowhere in src\/open\.ts/);
     fine(await w.hand("gate", { read: ["src/open.ts"], facts: [{ text: "The gate opens for any plot", at: "src/open.ts:2", says: "openGate = (plot)" }] }));
     git("remote", "set-url", "origin", "https://github.com/acme/other.git");
@@ -309,7 +311,56 @@ describe("a reader's report", { concurrency: 4 }, () => {
     assert.ok(!shown.out.includes("etpass"));
   });
 
-  test("over the limit is taken, and said; files a statement points at count as read", async (t) => {
+  test("files are opened through the script: as they are at the commit, up to the limit and not one more, and a secret in them is withheld", async (t) => {
+    const lots = Array.from({ length: 17 }, (_, i) => `lots/f${i}.ts`);
+    const secret = ["8Kq2LmN8v", "B4tR7wY"].join("");
+    const w = mapped(t, { ...Object.fromEntries(lots.map((f) => [f, "export const lots = 1;\n"])), "lots/key.ts": `const GATE_KEY = "${secret}";\n`, "lots/.env": `GATE_KEY=${secret}\n` });
+    fine(await w.run("list", { words: ["lots"], parts: [{ id: "lots", paths: ["lots/"] }] }));
+    fine(await w.brief("lots"));
+    const show = (...places) => w.run("show", "", "lots", ...places);
+    put(w.m.repo, { "lots/f0.ts": "changed, and not committed\n" });
+    const one = fine(await show("lots/f0.ts", "lib/plots.ts:12-13", "lib/plots.ts:14"));
+    assert.match(one.out, /^lots\/f0\.ts:1-1 of 1\n1 {2}export const lots = 1;\n[^]*lib\/plots\.ts:12-13 of 40\n12 {2}export async function rent/);
+    assert.deepEqual(one.all("left"), ["14 files and 149,974 characters", "13 files and 149,882 characters", "13 files and 149,876 characters"]);
+    const key = fine(await show("lots/key.ts"));
+    assert.deepEqual([/1 {2}const GATE_KEY = "\[withheld\]";/.test(key.out), key.out.includes(secret)], [true, false]);
+    assert.match(problems(await show("lots/.env", "lots/none.ts", "lots/f1.ts:9", "lots/")), /lots\/\.env: it stays closed, it holds secrets[^]*lots\/none\.ts: no file of that name[^]*lots\/f1\.ts has 1 line[^]*lots\/: no file/);
+    // Three are open. Of fifteen more, asked for at one moment, twelve fit, whoever comes first.
+    const all = await Promise.all(lots.slice(1, 16).map((f) => show(f)));
+    assert.equal(all.filter((r) => r.code === 0).length, 12);
+    for (const r of all.filter((x) => x.code)) assert.match(problems(r), /stays closed: it would be file 16, and your limit is 15\. Say under not_opened/);
+    fine(await show("lots/f0.ts")); // one that is open stays so
+    const r = await handedIn(w, { lots: { facts: [{ text: "There is one", at: "lots/f0.ts:1", says: "lots = 1" }, { text: "Paying charges", at: "lib/pay.ts:5", says: "charge(" }], open: [], not_opened: [] }, history: reports.history });
+    assert.match(r.is("read"), /^2 reports, 16 files/); // fifteen, and the rules the history's reader named
+    assert.doesNotMatch(r.out, /went over the limit/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): its reader was stopped at the limit, and wanted to open lots\/f\d+\.ts, lots\/f\d+\.ts, lots\/f\d+\.ts as well/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened: lib\/pay\.ts/);
+    assert.ok(!w.spec().includes(secret));
+  });
+
+  test("a long file comes in pieces that say how to go on, and a reader stops at its characters too; the next one begins anew", async (t) => {
+    const w = mapped(t, { "long/a.ts": `${"y".repeat(5000)}\n${"plots and gardens and people\n".repeat(8000)}` });
+    fine(await w.run("list", { words: ["plots"], parts: [{ id: "long", paths: ["long/"] }] }));
+    fine(await w.brief("long"));
+    let at = "long/a.ts";
+    const opened = [];
+    for (let i = 0; i < 9 && at; i++) {
+      const r = await w.run("show", "", "long", at);
+      if (r.code) {
+        assert.match(problems(r), /long\/a\.ts stays closed: its [\d,]+ characters would go over your limit: [\d,]+ characters are left/);
+        break;
+      }
+      assert.ok(r.out.length < 25_000);
+      opened.push(r.out);
+      at = /^Not all of it\. Go on with (long\/a\.ts:\d+-8001)$/m.exec(r.out)?.[1];
+    }
+    assert.match(opened[0], /^1 {2}y{1000} … and 4,000 characters more on this line$/m);
+    assert.equal(opened.length, 6);
+    fine(await w.brief("long"));
+    assert.match(fine(await w.run("show", "", "long", "long/a.ts:1-2")).is("left"), /^14 files and 148,/);
+  });
+
+  test("a reader who opened files another way names them: over the limit is taken, and said", async (t) => {
     const lots = Array.from({ length: 17 }, (_, i) => `lots/f${i}.ts`);
     const w = mapped(t, { ...Object.fromEntries(lots.map((f) => [f, "export const lots = 1;\n"])), "long/a.ts": `${"x".repeat(160_000)}\nend of file\n` });
     const list = { words: ["lots"], parts: [{ id: "lots", paths: ["lots/"] }, { id: "long", paths: ["long/"] }] };
@@ -318,9 +369,10 @@ describe("a reader's report", { concurrency: 4 }, () => {
       long: { read: ["long/a.ts"], facts: [], open: [], not_opened: [{ what: "the first line", why: "it is generated" }] },
       history: reports.history,
     });
-    assert.match(r.out, /\*\*lots\*\* \(lots\): its reader went over the limit: 18 files where its limit was 15/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): its reader went over the limit: 17 files where its limit was 15/);
+    assert.match(r.out, /\*\*lots\*\* \(lots\): named for a line that a search gave, the file itself not opened: lib\/pay\.ts/);
     assert.match(r.out, /\*\*long\*\* \(long\): its reader went over the limit: 160,012 characters where its limit was 150,000/);
-    assert.match(r.is("read"), /^3 reports, 20 files/);
+    assert.match(r.is("read"), /^3 reports, 19 files/);
   });
 
   test("a reader who hands in nothing is followed by one more, and then the part is not covered", async (t) => {
@@ -331,7 +383,7 @@ describe("a reader's report", { concurrency: 4 }, () => {
     assert.match(problems(await w.brief("paying")), /2 readers were sent for paying, and neither handed in/);
     assert.match(parts(await w.run("status")).paying, /2 readers handed in nothing/);
     const { paying, ...rest } = reports;
-    const r = await researchedAfter(w, rest);
+    const r = await handedIn(w, rest);
     assert.match(r.out, /not_covered=\*\*paying\*\* \(paying\): not read at all: 2 readers started on it, and no report came/);
   });
 
@@ -344,9 +396,9 @@ describe("a reader's report", { concurrency: 4 }, () => {
   });
 });
 
-/** As `researched`, for a list that is there. */
-async function researchedAfter(w, all) {
-  for (const [id, report] of Object.entries(all)) (await w.brief(id), fine(await w.hand(id, report)));
+/** As `researched`, for a list that is there and readers who are at it. */
+async function handedIn(w, all) {
+  for (const [id, report] of Object.entries(all)) fine(await w.hand(id, report));
   const ids = [...(await w.run("sample")).out.matchAll(/^([0-9a-f]{8}) {2}/gm)].map((x) => x[1]);
   if (ids.length) fine(await w.run("verdict", Object.fromEntries(ids.map((id) => [id, "holds"]))));
   return fine(await w.run("write", { summary: "Short." }));

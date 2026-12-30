@@ -26,6 +26,10 @@ export const TIERS = [
 ];
 /** The most one reader may read, in characters: a long file counts by the lines that were read. */
 export const READER_CHARS = 150_000;
+/** What one `show` prints at most: a longer answer is more than a tool hands to an agent in one piece. */
+export const SHOW_CHARS = 24_000;
+/** What is shown of one line: a longer one was written by a machine. */
+const LINE_CHARS = 1000;
 /** In how many files a word may be and still say where to look. */
 export const COMMON = 100;
 /** The most parts for what stands next to the picked ones on the map: the areas with the most edges, and all others together. */
@@ -65,9 +69,14 @@ const NAMED = /((?:secret|token|passw(?:or)?d|passwd|pwd|passphrase|api[_-]?key|
 const IN_ENV = /(\b[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|KEY)[A-Z0-9_]*=["']?)(?![^\s"'`$<{([,;]*[([])([^\s"'`$<{([,;]{6,})/g;
 /** Code or a plain number, not a value to hide: `req.headers.token`, `100000`. A call, `sha256hex(`, is left out above. */
 const isCode = (v) => /^(?:\d+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+)$/.test(v);
-/** One long word of small and capital letters and digits, as only a machine writes them. */
-const RANDOM = /(?<![\w/.-])[A-Za-z0-9+_=-]{32,}(?![\w/.-])/g;
-const isRandom = (v) => /[a-z]/.test(v) && /[A-Z]/.test(v) && (v.match(/\d/g) ?? []).length >= 3;
+/** One word of small and capital letters and digits, as only a machine writes them. A short one changes between them all the time, and the name of a function doesn't. */
+const RANDOM = /(?<![\w/.-])[A-Za-z0-9+_=-]{16,}(?![\w/.-])/g;
+const typeOf = (c) => (/[a-z]/.test(c) ? "a" : /[A-Z]/.test(c) ? "A" : "1");
+const isRandom = (v) => {
+  const digits = (v.match(/\d/g) ?? []).length;
+  if (!/[a-z]/.test(v) || !/[A-Z]/.test(v) || digits < 3) return false;
+  return v.length >= 32 || [...v].filter((c, i) => i > 0 && typeOf(c) !== typeOf(v[i - 1])).length >= v.length * 0.4;
+};
 
 /** `text` with every value shaped like a secret withheld. */
 export function withheld(text) {
@@ -279,6 +288,7 @@ function placed(f, look) {
   if (p.to < p.from || p.to > lines.length) return { error: `at: ${p.path} has ${count(lines.length, "line")}, and ${p.to < p.from ? "the range runs backwards" : `line ${p.to} is past its end`}` };
   if (p.to - p.from >= PLACE_MAX) return { error: `at: ${count(p.to - p.from + 1, "line")} are no place. Name the few that show it, at most ${PLACE_MAX}` };
   const says = line(f.says);
+  if (says.includes(HIDDEN)) return { error: "says: a value was withheld there. Copy a piece of that line without it" };
   const has = (i) => line(lines[i - 1]).includes(says);
   if (says.length < 6 && !lines.slice(p.from - 1, p.to).some((l) => line(l) === says && says)) return { error: "says: copy at least six characters of that line, as they stand there" };
   for (let i = p.from; i <= p.to; i++) if (has(i)) return { at: `${p.path}:${p.from}${p.to > p.from ? `-${p.to}` : ""}` };
@@ -297,14 +307,44 @@ function spans(all) {
   return out;
 }
 
+/**
+ * What a reader was let open. `asked`: its asks in the order they came, [{ path, from, to, chars }].
+ * A new file past the limit, or characters past theirs, are `refused`: one that is refused uses
+ * nothing up, so asks that come at the same moment all find the same answer.
+ */
+export function ration(asked, each) {
+  const files = new Set();
+  let chars = 0;
+  return asked.map((a) => {
+    const refused = !files.has(a.path) && files.size >= each ? `it would be file ${files.size + 1}, and your limit is ${each}` : chars + a.chars > READER_CHARS ? `its ${count(a.chars, "character")} would go over your limit: ${count(READER_CHARS - chars, "character")} are left` : "";
+    if (!refused) (files.add(a.path), (chars += a.chars));
+    return { ...a, refused, files: files.size, chars_left: READER_CHARS - chars };
+  });
+}
+
+/** Lines `from` to `to` as a reader gets them, as many as fit in one answer: { text, to, chars }. A secret's value is withheld. */
+export function shownLines(lines, from, to, room = SHOW_CHARS) {
+  let text = "";
+  let i = from;
+  for (; i <= to; i++) {
+    const l = withheld(lines[i - 1]);
+    const row = `${i}  ${l.length > LINE_CHARS ? `${l.slice(0, LINE_CHARS)} … and ${count(l.length - LINE_CHARS, "character")} more on this line` : l}\n`;
+    if (text && text.length + row.length > room) break;
+    text += row;
+  }
+  return { text, to: i - 1, chars: text.length };
+}
+
 const REPORT = ["read", "facts", "open", "not_opened", "sources"];
 /**
  * A reader's report, checked against the code at the part's commit: { errors,
  * report }. All of it is taken or none, so what is wrong is put right by the one
  * who has just read it. `look`: { lines(path) -> its lines or null, oid(path),
  * search(word) -> the files that have it }. `each`: how many files it may open.
+ * `asked`: what it opened through the script (`ration`). Files it names itself
+ * under "read" come on top; one that only a statement points at was seen in a search.
  */
-export function checkReport(v, part, look, each) {
+export function checkReport(v, part, look, each, asked = []) {
   if (!isObject(v)) return { errors: ["the report is one JSON object with read, facts, open and not_opened"] };
   const errors = [];
   const err = (who, what) => errors.push(withheld(`${who}: ${what}`));
@@ -319,6 +359,7 @@ export function checkReport(v, part, look, each) {
   many("open", LIMITS.open);
   many("not_opened", LIMITS.unopened);
 
+  const given = ration(asked, each);
   const opened = new Map(); // path -> [[from, to]]
   const open = (path, from, to) => opened.set(path, [...(opened.get(path) ?? []), [from, to]]);
   list(v.read).forEach((x, i) => {
@@ -328,6 +369,8 @@ export function checkReport(v, part, look, each) {
     if (p.from > lines.length || p.to < p.from) return err(`read ${i + 1}`, `${p.path} has ${count(lines.length, "line")}`);
     open(p.path, p.from, Math.min(p.to, lines.length));
   });
+  for (const a of given) if (!a.refused) open(a.path, a.from, a.to);
+  const seen = new Map(); // path -> the lines a search gave, of a file that stayed closed
   let corrected = 0;
   const facts = list(v.facts).map((f, i) => {
     const who = `fact ${i + 1}`;
@@ -342,7 +385,7 @@ export function checkReport(v, part, look, each) {
       if (error) return void err(who, error);
       if (moved) corrected += 1;
       const p = placeOf(place);
-      if (!opened.has(p.path)) open(p.path, p.from, p.to);
+      if (!opened.has(p.path)) seen.set(p.path, [...(seen.get(p.path) ?? []), [p.from, p.to]]);
       const absent = list(f.absent).map(line).filter(Boolean);
       for (const w of absent) {
         const files = look.search(w);
@@ -373,14 +416,20 @@ export function checkReport(v, part, look, each) {
     for (const s of SOURCES) some(v.sources?.[s]) ? (sources[s] = line(v.sources[s]).slice(0, LIMITS.text)) : err("sources", `${s} is missing: "read", or in a few words why not`);
   } else if ("sources" in v) err("sources", `only the part ${HISTORY} has them`);
   if (errors.length) return { errors };
-  const files = [...opened].map(([path, all]) => {
-    const lines = look.lines(path);
+  const chars = (path, parts) => {
+    const by = given.filter((a) => !a.refused && a.path === path);
+    return by.length ? by.reduce((n, a) => n + a.chars, 0) : parts.reduce((n, [a, b]) => n + look.lines(path).slice(a - 1, b).join("\n").length, 0);
+  };
+  const row = (path, all) => {
+    const { length } = look.lines(path);
     const parts = spans(all);
-    return { path, oid: look.oid(path).slice(0, 12), lines: lines.length, ...(parts.length === 1 && parts[0][0] === 1 && parts[0][1] === lines.length ? {} : { spans: parts }), chars: parts.reduce((n, [a, b]) => n + lines.slice(a - 1, b).join("\n").length, 0) };
-  });
-  const chars = files.reduce((n, f) => n + f.chars, 0);
-  const over = [files.length > each && `${files.length} files where its limit was ${each}`, chars > READER_CHARS && `${count(chars, "character")} where its limit was ${count(READER_CHARS, "character")}`].filter(Boolean);
-  return { errors, report: { digest: part.digest, commit: part.commit, read: files, facts, open: decisions, not_opened: unopened, ...(part.kind === HISTORY && { sources }), over, corrected } };
+    return { path, oid: look.oid(path).slice(0, 12), lines: length, ...(parts.length === 1 && parts[0][0] === 1 && parts[0][1] === length ? {} : { spans: parts }), chars: chars(path, parts) };
+  };
+  const files = [...opened].map(([path, all]) => row(path, all));
+  const all = files.reduce((n, f) => n + f.chars, 0);
+  const over = [files.length > each && `${files.length} files where its limit was ${each}`, all > READER_CHARS && `${count(all, "character")} where its limit was ${count(READER_CHARS, "character")}`].filter(Boolean);
+  const stopped = [...new Set(given.filter((a) => a.refused).map((a) => a.path))].filter((f) => !opened.has(f));
+  return { errors, report: { digest: part.digest, commit: part.commit, read: files, seen: [...seen].filter(([path]) => !opened.has(path)).map(([path, x]) => row(path, x)), stopped, facts, open: decisions, not_opened: unopened, ...(part.kind === HISTORY && { sources }), over, corrected } };
 }
 /** A fact is known by what it says and where, so a report handed in again keeps what was read twice. */
 const fact = (f, at, more) => ({ id: digest([line(f.text), at]).slice(0, 8), text: line(f.text), at, ...more, ...(f.must === true && { must: true }) });
@@ -447,6 +496,8 @@ export function notCovered(state, source) {
       continue;
     }
     for (const x of r.over) out.push(`${name}: its reader went over the limit: ${x}`);
+    if (list(r.stopped).length) out.push(`${name}: its reader was stopped at the limit, and wanted to open ${firstOf(r.stopped)} as well`);
+    if (list(r.seen).length) out.push(`${name}: named for a line that a search gave, the file itself not opened: ${firstOf(r.seen.map((f) => f.path))}`);
     const opened = new Set(r.read.map((f) => f.path));
     const at = source(p.repo);
     const left = at.gap ? null : ownFiles(state.parts, p, at).filter((f) => !opened.has(f));
