@@ -45,7 +45,7 @@ export const MODES_AUDIT = ["security"];
 export const MODE_PROJECT = "project";
 // The `project` record's keys, written by project-plan.mjs: which project, and
 // what this session last read and sent there.
-export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "channel", "facts", "shown", "sent", "saved", "as_read"];
+export const PROJECT_KEYS = ["ref", "board", "server", "specs", "version", "written_at", "state", "heard", "channel", "facts", "shown", "sent", "landed", "saved", "as_read"];
 export const PLAN_STATES = ["draft", "ready", "accepted", "sent_back", "superseded"];
 // A key of a project's plan, as Logbook takes it.
 export const PLAN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -763,7 +763,7 @@ function checkProject(p, v) {
   if (p.written_at != null && !isTime(p.written_at)) v.bad("project.written_at", "the time Logbook gave");
   if (p.heard != null && !(Number.isInteger(p.heard) && p.heard >= 0)) v.bad("project.heard", "the number of the last answer or comment read");
   if (p.channel != null && !(isObject(p.channel) && isString(p.channel.cursor) && (p.channel.at === null || isTime(p.channel.at)))) v.bad("project.channel", "{ cursor, at }: how far the project's conversation was read");
-  for (const k of ["specs", "facts", "shown", "sent"]) if (p[k] != null) v.object(p[k], `project.${k}`);
+  for (const k of ["specs", "facts", "shown", "sent", "landed"]) if (p[k] != null) v.object(p[k], `project.${k}`);
 }
 
 function checkAudit(a, v, err) {

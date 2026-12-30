@@ -693,7 +693,7 @@ export const isSaved = (d, files) => [d.status, "drafting", "ready", "filed"].so
  * saved last. `by`: a fingerprint of who saved it, never their address.
  */
 export function sessionText(d, files, { by, facts = {}, stored = null }) {
-  const { server, specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
+  const { server, specs, shown, sent, landed, saved, version, written_at, state, ...project } = d.project;
   const plan = buildPlan(d, files);
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));

@@ -203,19 +203,23 @@ function setAside(path) {
 
 /** What a spec on the project is called, and which version this session knows of it. */
 const specsOf = (project) => Object.fromEntries((project.specs ?? []).map((x) => [x.name, x.version]));
-const knows = (s, name, version, text) => {
-  const { project } = s.d;
-  s.d = { ...s.d, project: { ...project, specs: { ...project.specs, [name]: version }, sent: { ...project.sent, [name]: digest(text) } } };
+/** That the project holds `text` as this version of a spec: known from Logbook's own answer only. Until then it stands under `sent`. */
+const landed = (s, name, version, text) => {
+  const { [name]: _, ...sent } = s.d.project.sent ?? {};
+  s.d = { ...s.d, project: { ...s.d.project, sent, specs: { ...s.d.project.specs, [name]: version }, landed: { ...s.d.project.landed, [name]: digest(text) } } };
   writeDraft(s.path, s.d);
 };
+/** Whether the research on the project is this Mac's: the text it has, or the last one it sent, whose answer was lost. */
+const isOurs = (s, text) => text.trim() === s.files.research?.trim() || digest(text) === s.d.project.sent?.[RESEARCH_SPEC];
 
 /** The research on the project that this Mac doesn't have, put here: another Mac's of the same person, or someone's who planned in between. */
 async function bringResearch(conn, s, project) {
   const version = specsOf(project)[RESEARCH_SPEC];
   if (!version || (s.files.research !== null && version === s.d.project.specs?.[RESEARCH_SPEC])) return;
   const { text, saved_by, saved_at } = await readSpec(conn, s.ref, RESEARCH_SPEC);
-  const own = s.files.research;
-  if (own !== null && own.trim() !== text.trim()) {
+  if (s.files.research !== null && isOurs(s, text)) return landed(s, RESEARCH_SPEC, version, text); // what was read since stays
+  const begun = existsSync(join(folder(s.path), "research")); // read here, also when no text was made of it yet
+  if (s.files.research !== null || begun) {
     if (!readResearch(text)) return say("note", `${who(saved_by)} rewrote ${RESEARCH_SPEC} on the project, ${when(saved_at)}, and a session can't go on from that text. This Mac's stays as it is; save with --over puts it there again`);
     setAside(s.path);
     say("note", `the research is now the one ${who(saved_by)} saved, ${when(saved_at)}`);
@@ -223,7 +227,7 @@ async function bringResearch(conn, s, project) {
   rmSync(join(folder(s.path), "research"), { recursive: true, force: true });
   writeAtomic(join(folder(s.path), RESEARCH_SPEC), text);
   s.files = { ...s.files, research: text };
-  knows(s, RESEARCH_SPEC, version, text);
+  landed(s, RESEARCH_SPEC, version, text);
 }
 
 /** Readers of the code who handed in nothing were counted against their part in the session before; this one may send its own. */
@@ -652,14 +656,14 @@ async function deliver(conn, s, now, { over, forward, again }) {
     if (files.spec?.trim() && specFree) await sendSpec(PROJECT_SPEC, files.spec, has(PROJECT_SPEC), { for_agents: true, summary: cleanLine(`What is built and what was decided. ${s.d.pitch}`).slice(0, 500) });
     if (specFree) record({ saved: contentDigest(s.d, files) });
   }
-  await sendResearch();
+  const left = [!specFree && PROJECT_SPEC, !(await sendResearch()) && RESEARCH_SPEC].filter(Boolean);
   if (!specFree && !stops) say("warning", `${PROJECT_SPEC} was changed on Logbook by ${who(now.spec.by)}, ${when(now.spec.at)}, and was not written over; read it (get_project with spec), bring yours in line, then save with --over`);
 
-  if (forward !== "put-forward" || stops) await saveDraftPlan();
-  say("saved", `${ref} on ${conn.board}`);
+  if ((forward !== "put-forward" || stops) && (await saveDraftPlan()) === false) left.push("the plan");
+  say("saved", `${ref} on ${conn.board}${left.length ? `, without ${left.join(" and ")}: see above` : ""}`);
   if (!forward) return 0;
   if (stops) {
-    if (closed) throw new Stop("closed", `Nothing was put forward, because ${ref} is not open. All of it is saved.`);
+    if (closed) throw new Stop("closed", `Nothing was put forward, because ${ref} is not open. ${left.length ? `All but ${left.join(" and ")} is saved` : "All of it is saved"}.`);
     const news = unheard && `: ${unheard} since you last heard`;
     if (!specFree) throw new Stop("newer-spec", `Nothing is put forward yet${news}. The project's spec on Logbook isn't ours: ${who(now.spec.by) === conn.me.name ? "you" : who(now.spec.by)} changed it, ${when(now.spec.at)}, and every brief sends its builder there. Shall I read it and bring ours in line, or put ours in its place? Every version stays on the project.`);
     throw new Stop("news", `Nothing is put forward yet${news}. Shall I change the plan for it, or put it forward as it is?`);
@@ -713,36 +717,41 @@ async function deliver(conn, s, now, { over, forward, again }) {
     if (plan.version === null && !planSays(built)) return say("plan", "nothing to save yet");
     if (errors.length) {
       for (const e of errors) say("problem", e);
-      return say("plan", "not saved: Logbook would refuse it as it is. The session is saved");
+      say("plan", "not saved: Logbook would refuse it as it is. The session is saved");
+      return false;
     }
     if (planDigest(built) !== planDigest(plan.plan ?? {})) return sendPlan(built, true);
     keep(seen(s.d, plan));
     say("plan", `draft version ${plan.version}: ${plan.epics} epics, ${plan.logs} logs`);
   }
 
-  /** The research beside the draft, whenever the project hasn't this one. Someone else's stays, unless this one is to be written over it. */
+  /** The research beside the draft, whenever the project hasn't this one. Someone else's stays, unless this one is to be written over it. False when this one isn't there in the end. */
   async function sendResearch() {
-    const text = files.research?.trim();
+    const text = files.research;
     const version = has(RESEARCH_SPEC);
-    const known = s.d.project.specs?.[RESEARCH_SPEC] ?? 0;
-    if (!text || (version === known && version > 0 && digest(files.research) === s.d.project.sent?.[RESEARCH_SPEC])) return;
-    if (looksSecret(files.research)) return say("warning", `${RESEARCH_SPEC} was not saved: it holds what looks like a secret. Name its file and its variable, never its value`);
+    const { specs, landed: there } = s.d.project;
+    if (!text?.trim() || (version === specs?.[RESEARCH_SPEC] && digest(text) === there?.[RESEARCH_SPEC])) return true;
+    const not = (why) => (say("warning", `${RESEARCH_SPEC} was not saved: ${why}`), false);
+    if (looksSecret(text)) return not("it holds what looks like a secret. Name its file and its variable, never its value");
     let theirs = "";
-    if (version !== known) {
-      const there = await readSpec(conn, ref, RESEARCH_SPEC);
-      if (there.text.trim() === text) return knows(s, RESEARCH_SPEC, version, files.research); // it landed, and the answer was lost
-      if (!over) return say("warning", `${RESEARCH_SPEC} was not saved: ${who(there.saved_by)} saved another one, ${when(there.saved_at)}. Open the project again to go on from that one, or save with --over`);
-      theirs = `; the one ${who(there.saved_by)} saved ${when(there.saved_at)} is kept under it`;
+    if (version !== (specs?.[RESEARCH_SPEC] ?? 0)) {
+      const now = await readSpec(conn, ref, RESEARCH_SPEC);
+      if (isOurs(s, now.text)) {
+        landed(s, RESEARCH_SPEC, version, now.text);
+        if (now.text.trim() === text.trim()) return true;
+      } else if (!over) return not(`${who(now.saved_by)} saved another one, ${when(now.saved_at)}. Open the project again to go on from that one, or save with --over`);
+      else theirs = `; the one ${who(now.saved_by)} saved ${when(now.saved_at)} is kept under it`;
     }
-    await sendSpec(RESEARCH_SPEC, files.research, version, { for_agents: true, summary: peopleRead(files.research) || "What the code says, for agents." });
+    await sendSpec(RESEARCH_SPEC, text, version, { for_agents: true, summary: peopleRead(text) || "What the code says, for agents." });
     say("research", `saved on ${ref}, for agents${theirs}`);
+    return true;
   }
 
   /** Save one spec over the version just read, and what to remember of it. */
   async function sendSpec(name, text, version, rest) {
     record({ sent: { ...s.d.project.sent, [name]: digest(text) } }); // before it goes: a lost answer is then known for ours
     const r = await call(conn, "update_project", { board: conn.board, project: ref, save_spec: { name, text, expected_version: version, ...rest } });
-    record({ specs: { ...s.d.project.specs, [name]: r.spec.version } });
+    landed(s, name, r.spec.version, text);
   }
 
   /** Write the plan, as a draft or put forward, and remember which version it became. */

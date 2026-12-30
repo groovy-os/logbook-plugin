@@ -33,11 +33,11 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CannotRun, home, repoFullName, stdinText, writeAtomic } from "./draft-io.mjs";
 import { MODE_PROJECT, givenDraft } from "./draft-rules.mjs";
-import { RESEARCH_SPEC } from "./project-rules.mjs";
+import { RESEARCH_SPEC, digest } from "./project-rules.mjs";
 import {
-  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, SITTING, SOURCES, TIERS, TRIES, boardWords, checkReport, cost, count, fileKind, layOut, lookUpAll,
-  looksSecret, notCovered, notesOf, oidAt, ownFiles, placeOf, ration, reach, readList, readResearch, reportOf, saidIn, sampleOf, saysOf, secretsIn,
-  shownLines, specText, standing, startsOf, summaryOf, tellReach, unread, withheld,
+  COMMON, HISTORY, LIMITS, READER_CHARS, SHOW_CHARS, SITTING, SOURCES, TIERS, TRIES, agoOf, askOf, belongs, boardWords, checkReport, cost, count, fileKind, historyFiles,
+  inFolders, layOut, lookUpAll, looksSecret, notCovered, notesOf, oidAt, outFor, ownFiles, placeOf, ration, reach, readList, readResearch, reportOf, saidIn, sampleOf, saysOf,
+  secretsIn, shownLines, specText, standing, startsOf, summaryOf, tellReach, unread, withheld, withoutKeys,
 } from "./research-rules.mjs";
 
 const USAGE = `usage:
@@ -74,7 +74,38 @@ const tryGit = (dir, args) => {
 };
 const EMPTY = { files: new Map(), modules: [], dirty: new Set(), loose: [] };
 
-/** A repository at one commit: { dir, repo, commit, files, modules, dirty, loose, inPlace }. */
+/**
+ * What git knows of a listed path that has no file at the commit: what its files are
+ * called now, how many were taken out, or that the history here has none of them.
+ */
+function went(dir, commit, files, path) {
+  /** What left `x`, the last first: Map(old path -> new one, or null for a file that was taken out). */
+  const left = (x) => {
+    const spec = x.includes("*") ? `:(top,glob)${x.replaceAll("[", "\\[")}` : `:(top,literal)${x.replace(/\/$/, "")}`;
+    const out = new Map();
+    for (const sha of (tryGit(dir, ["log", "-10", "-m", "--format=%H", "--no-renames", "--diff-filter=D", commit, "--", spec]) ?? "").split("\n").filter(Boolean)) {
+      const cells = git(dir, ["show", "-m", "--format=", "--name-status", "-z", "-M", "--diff-filter=RD", sha]).split("\0").filter(Boolean);
+      while (cells.length) {
+        const [how, old] = cells.splice(0, 2);
+        const to = how === "D" ? null : cells.shift();
+        if (belongs(x, old) && !out.has(old)) out.set(old, to);
+      }
+    }
+    return out;
+  };
+  // Moved more than once: each file is followed to where it is now.
+  const follow = (to, more = 5) => (to === null || files.has(to) ? to : more ? follow(left(to).get(to) ?? null, more - 1) : null);
+  const all = [...left(path).values()].map((to) => follow(to));
+  if (!all.length) {
+    if (tryGit(dir, ["ls-tree", commit, "--", path])) return "it is a link: list the place it points to";
+    return `git has no such file, now or before${tryGit(dir, ["rev-parse", "--is-shallow-repository"]) === "true" ? ", in the part of the history that is here" : ""}`;
+  }
+  const moved = all.filter(Boolean);
+  const out = all.length - moved.length;
+  return [moved.length && `now ${moved.length > 3 ? inFolders(moved) : moved.join(", ")}`, out && (all.length === 1 ? "taken out" : `${count(out, "file")} taken out`)].filter(Boolean).join(", and ");
+}
+
+/** A repository at one commit: { dir, repo, commit, files, modules, dirty, loose, inPlace, went, lacks }. */
 function at(dir, repo, commit) {
   const files = new Map();
   const modules = [];
@@ -85,7 +116,8 @@ function at(dir, repo, commit) {
   }
   const inPlace = tryGit(dir, ["rev-parse", "HEAD"]) === commit;
   const changed = inPlace ? git(dir, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).split("\0").filter(Boolean).map((x) => [x.slice(0, 2), x.slice(3)]) : [];
-  return { dir, repo, commit, files, modules, inPlace, dirty: new Set(changed.filter(([s]) => s !== "??").map(([, f]) => f)), loose: changed.filter(([s]) => s === "??").map(([, f]) => f) };
+  const lacks = (sha) => tryGit(dir, ["cat-file", "-e", `${sha}^{commit}`]) === null;
+  return { dir, repo, commit, files, modules, inPlace, went: (path) => went(dir, commit, files, path), lacks, dirty: new Set(changed.filter(([s]) => s !== "??").map(([, f]) => f)), loose: changed.filter(([s]) => s === "??").map(([, f]) => f) };
 }
 
 /** Another repository, where it lies on this Mac: at the main branch as it was last fetched. */
@@ -132,7 +164,7 @@ function linesOf(repo, path) {
   if (!oid || fileKind(path) !== "read") return null;
   if (!blobs.has(oid)) {
     const raw = git(repo.dir, ["cat-file", "blob", oid], "buffer");
-    blobs.set(oid, raw.subarray(0, 8000).includes(0) ? null : raw.toString("utf8").replace(/\n$/, "").split("\n"));
+    blobs.set(oid, raw.subarray(0, 8000).includes(0) ? null : withoutKeys(raw.toString("utf8").replace(/\n$/, "").split("\n")));
   }
   return blobs.get(oid);
 }
@@ -154,6 +186,7 @@ function lookIn(repo) {
   return {
     lines: (path) => linesOf(repo, path),
     oid: (path) => repo.files.get(path).oid,
+    named: (name) => [...repo.files.keys()].filter((f) => f.endsWith(`/${name}`)),
     search: (word) => (found.has(word) || found.set(word, search(repo, word)), found.get(word)),
   };
 }
@@ -224,7 +257,7 @@ function lay(s, given, before) {
   const lacking = given.nodes.filter((id) => !map?.has(id));
   if (lacking.length) throw new Problems([`the map at this commit ${map ? `has no ${lacking.join(", ")}` : `is gone, and the list names ${lacking.join(", ")} of it`}: give the list again (research.mjs list)`]);
   const hits = new Map(given.words.map((w) => [w, search(own, w)]));
-  const was = Object.entries(before?.reports ?? {}).map(([id, r]) => ({ id, opened: (r.read ?? []).map((f) => [f.path, f.oid]) }));
+  const was = (before?.parts ?? []).filter((p) => reportOf(before, p));
   const repos = String(s.d.project?.facts?.repos ?? "").split(", ").filter(Boolean);
   const main = ["origin/HEAD", "origin/main", "origin/master"].map((x) => tryGit(top, ["rev-parse", "--verify", "--quiet", `${x}^{commit}`])).find(Boolean);
   const behind = own.commit && main ? Number(tryGit(top, ["rev-list", "--count", `${own.commit}..${main}`]) ?? 0) : 0;
@@ -247,10 +280,22 @@ function lay(s, given, before) {
 /** What comes next, once every part has a report or a reason. */
 function nextStep(s, state, source) {
   const left = unread(state);
-  if (left.length) return `a reader for each of: ${left.map((p) => p.id).join(", ")}`;
+  const names = (all) => all.map((p) => p.id).join(", ");
+  const out = left.filter((p) => outFor(state, p));
+  const none = left.filter((p) => !outFor(state, p));
+  if (left.length) return [none.length && `a reader for each of: ${names(none)}`, out.length && `the answer of the reader that was sent for ${out.map((p) => `${p.id} (${agoOf(outFor(state, p), now())} ago)`).join(", ")}, and one more where it ended without a report`].filter(Boolean).join("; and ");
   if (sampleOf(state, source).some((x) => !x.done)) return "sample";
-  return saidIn(read(join(s.folder, RESEARCH_SPEC)), state) ? `nothing here: ${RESEARCH_SPEC} says all of this already` : "write";
+  const text = read(join(s.folder, RESEARCH_SPEC));
+  const late = state.parts.filter((p) => standing(state, p) === "failed");
+  if (!saidIn(text, state)) return `write${late.length ? `, once the last reader of ${names(late)} has ended` : ""}`;
+  // Only what Logbook has answered for is there: a save that was cut off isn't.
+  if (s.d.project.landed?.[RESEARCH_SPEC] !== digest(text)) return `${RESEARCH_SPEC} says all of this, and isn't on the project yet: ${saving(s)}`;
+  return `nothing here: ${RESEARCH_SPEC} says all of this already, and it is on the project`;
 }
+const saving = (s) => {
+  const notes = join(s.dir, "notes.json");
+  return `project-plan.mjs save --draft "${s.path}" < ${existsSync(notes) ? `"${notes}"` : "/dev/null"}`;
+};
 
 function sayStatus(s, { state, source }) {
   const tier = TIERS.find((t) => t.name === state.tier);
@@ -260,9 +305,12 @@ function sayStatus(s, { state, source }) {
   if (state.mapGap) say("note", state.mapGap);
   const all = reach(state, source);
   const files = (p) => `${count(p.files, "file")}${reportOf(state, p) ? `, ${all.by.get(p.id) || "none"} opened` : ""}`;
-  const tellParts = (p) => `${p.id} (${p.title}): ${p.gap ? "" : `${files(p)}; `}${saysOf(state, p)}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`;
+  const tellParts = (p) => `${p.id} (${p.title}): ${p.gap ? "" : `${files(p)}; `}${saysOf(state, p, now())}${p.dirty.length ? `; ${p.dirty.length} with changes that are not committed` : ""}`;
   for (const p of state.parts) say("part", tellParts(p));
-  for (const [at, n] of state.outside.hit.slice(0, 15)) say("hit_outside", `${at}: ${count(n, "file")} with the goal's words, and in no part`);
+  for (const p of state.parts) for (const [path, why] of p.lost) say("nothing_at", `${path}, listed for ${p.id}: ${why}`);
+  const hits = state.outside.hit;
+  for (const [at, n] of hits.slice(0, 15)) say("hit_outside", `${at}: ${count(n, "file")} with the goal's words, and in no part`);
+  if (hits.length > 15) say("hit_outside", `and ${count(hits.length - 15, "folder")} more with fewer files each`);
   for (const [w, n] of state.words) {
     if (n === 0) say("note", `"${w}" is in no file: the code may call it something else`);
     if (n > COMMON) say("note", `"${w}" is in ${n} files, too many to point at anything: take a narrower word`);
@@ -311,7 +359,7 @@ function partOf(args) {
   const [id] = args.rest;
   const part = state.parts.find((p) => p.id === id);
   if (!part) throw new Problems([`there is no part "${id ?? ""}": they are ${state.parts.map((p) => p.id).join(", ")}`]);
-  if (part.gap) throw new Problems([`${part.id} gets no reader: ${part.gap}`]);
+  if (part.gap || part.away) throw new Problems([`${part.id} gets no reader: ${part.gap || `${part.away}. What was read of it stays`}`]);
   const { source } = openRepos(s.d, state.given, state.commit);
   const repo = source(part.repo);
   if (repo.commit !== part.commit) throw new Problems([`${part.repo} has moved on since the list was made: run research.mjs status first`]);
@@ -324,7 +372,7 @@ function brief(args) {
   if (had && !(part.kind === HISTORY && isOld(had))) throw new Problems([`${part.id} was read already, and all of it still stands`]);
   const n = startsOf(state, part) + 1;
   if (n > TRIES) throw new Problems([`${TRIES} readers were sent for ${part.id}, and neither handed in a report. Go on without it: it will be named as not read. Or give the list again, which status prints, and send more`]);
-  keep(s, `${part.id}.started.json`, { digest: part.digest, sitting: state.sitting, n, reader: randomUUID().slice(0, 8) });
+  keep(s, `${part.id}.started.json`, { digest: part.digest, sitting: state.sitting, n, reader: randomUUID().slice(0, 8), on: now() });
   process.stdout.write(briefText(s, state, part, repo));
   return 0;
 }
@@ -333,10 +381,21 @@ function brief(args) {
 const readerOf = (state, part) => (state.started[part.id]?.digest === part.digest ? state.started[part.id].reader : null);
 /** What the part's reader opened so far through `show`, in the order it asked. Every reader begins anew. */
 const askedFile = (s, state, part) => join(s.dir, `${part.id}.asked.${readerOf(state, part) ?? part.digest}.jsonl`);
-const askedBy = (s, state, part) => (read(askedFile(s, state, part)) ?? "").split("\n").filter(Boolean).map((l) => parsed(askedFile(s, state, part), l));
+const askedBy = (s, state, part) => {
+  const rows = (read(askedFile(s, state, part)) ?? "").split("\n").filter(Boolean).map((l) => parsed(askedFile(s, state, part), l));
+  const shown = new Set(rows.map((x) => x.shown));
+  return rows.filter((x) => x.path).map((x) => ({ ...x, shown: shown.has(x.id) }));
+};
+
+const printed = (text) => new Promise((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve())));
+/** What a reader should know before it goes on at a line that no answer holds whole. */
+const tooLong = (lines, next) => {
+  const [n] = next.split("@");
+  return lines[n - 1].length > SHOW_CHARS ? `. Line ${n} alone has ${count(lines[n - 1].length, "character")}: if a machine wrote it, go on after it` : "";
+};
 
 /** Files for a part's reader, as they are at the commit. This is what holds it to its limit: nobody keeps count of that by heart. */
-function show(args) {
+async function show(args) {
   const { s, state, part, repo } = partOf(args);
   const places = args.rest.slice(1);
   if (!places.length) throw new Problems(["name the files to show, with their lines where a part of one will do: src/pay.mjs src/big.mjs:200-380"]);
@@ -344,7 +403,7 @@ function show(args) {
   let code = 0;
   const no = (what) => ((code = 1), say("problem", what));
   for (const place of places) {
-    const p = placeOf(place) ?? { path: place.replace(/^\.\//, ""), from: 1, to: Infinity };
+    const p = askOf(place);
     const lines = linesOf(repo, p.path);
     if (!lines) {
       no(`${p.path}: ${!repo.files.has(p.path) ? "no file of that name is there at this commit; write its path from the repository's top folder" : fileKind(p.path) === "closed" ? "it stays closed, it holds secrets" : "nothing a person wrote is in it"}`);
@@ -354,23 +413,30 @@ function show(args) {
       no(`${p.path} has ${count(lines.length, "line")}`);
       continue;
     }
-    if (room < 1) {
-      no(`${place}: ask for it in a call of its own, this answer is full`);
+    if (p.start > withheld(lines[p.from - 1]).length && p.start > 1) {
+      no(`line ${p.from} of ${p.path} has ${count(withheld(lines[p.from - 1]).length, "character")}`);
       continue;
     }
     const end = Math.min(p.to, lines.length);
-    const { text, to, chars } = shownLines(lines, p.from, end, room);
+    const { text, to, chars, piece, next } = shownLines(lines, p.from, end, room, p.start);
+    if (!text) {
+      no(`${place}: ask for it in a call of its own, this answer is full`);
+      continue;
+    }
     const id = randomUUID();
-    appendFileSync(askedFile(s, state, part), `${JSON.stringify({ id, path: p.path, from: p.from, to, chars })}\n`);
-    const now = ration(askedBy(s, state, part), state.each);
-    const mine = now.find((a) => a.id === id);
+    const note = (v) => appendFileSync(askedFile(s, state, part), `${JSON.stringify(v)}\n`);
+    note({ id, path: p.path, from: p.from, to, chars, ...(piece && { piece }) }); // before it is printed, so that asks at the same moment can't both be the last one that fits
+    const all = ration(askedBy(s, state, part), state.each);
+    const mine = all.find((a) => a.id === id);
     if (mine.refused) {
       no(`${p.path} stays closed: ${mine.refused}. Say under not_opened what you wanted of it`);
       continue;
     }
     room -= chars;
-    process.stdout.write(`${p.path}:${p.from}-${to} of ${lines.length}\n${text}${to < end ? `Not all of it. Go on with ${p.path}:${to + 1}-${end}\n` : ""}\n`);
-    say("left", `${count(state.each - now.at(-1).files, "file")} and ${count(now.at(-1).chars_left, "character")}`);
+    const more = next && `Not all of it. Go on with ${p.path}:${next}${Number(next.split("@")[0]) < end ? `-${end}` : ""}${tooLong(lines, next)}\n`;
+    await printed(`${p.path}:${p.from}-${to} of ${lines.length}\n${text}${more}\n`);
+    note({ shown: id }); // only what came out was opened
+    say("left", `${count(state.each - all.at(-1).files, "file")} and ${count(all.at(-1).chars_left, "character")}`);
   }
   return code;
 }
@@ -379,7 +445,8 @@ function show(args) {
 function briefText(s, state, part, repo) {
   const { d } = s;
   const facts = d.project.facts ?? {};
-  const said = (d.said ?? []).join("\n").slice(0, 3000);
+  const all = (d.said ?? []).join("\n");
+  const said = all.slice(0, 3000);
   const files = ownFiles(state.parts, part, repo);
   const self = (cmd) => `node "${SELF}" ${cmd} ${part.id} --draft "${s.path}"`;
   const example = part.kind === HISTORY
@@ -392,7 +459,7 @@ is there. You decide nothing.
 
 THE GOAL
 ${facts.title || d.title}: ${facts.goal || d.pitch || "(not written down yet)"}
-Done when: ${facts.done_statement || "(not said yet)"}${said ? `\nThe person's own words:\n${said.replace(/^/gm, "> ")}` : ""}
+Done when: ${facts.done_statement || "(not said yet)"}${said ? `\nThe person's own words${all.length > said.length ? `, the first ${count(said.length, "character")} of ${all.length.toLocaleString("en-US")}` : ""}:\n${said.replace(/^/gm, "> ")}` : ""}
 
 YOUR PART: ${part.id} · ${part.title}
 ${part.repo ?? state.repo ?? "This repository"} at commit ${part.commit ?? "none"}
@@ -411,6 +478,9 @@ with another tool (what lies in the folder may be something else than what was c
   ${self("show")} <file> <file>:200-380
 YOUR LIMIT: ${state.each} files and ${count(READER_CHARS, "character")} in all. This command keeps count, says what is
 left, and opens nothing past it. So choose; of a long file ask only for the lines you need.
+Run it alone, once in each call of your tool: a longer answer is cut on its way to you, and
+what is cut counts as opened. An answer you have whole ends with a line \`left=\`; is something
+missing in it, ask for those lines again.
 You may follow a call out of your part.
 
 RULES
@@ -470,7 +540,7 @@ const historyAsks = (part, state, repo, board) => `FIND OUT, for this goal
    Its note says so when more match: go on with \`offset\`, or say what you left.
    Then pull_item, without \`claim\`, for the few that matter: their resolution and notes say
    why things are as they are. What was turned down, and why, matters most.
-2. file-history: history_for_files, with the same \`board\`, for these: ${firstPaths(state, repo)}.
+2. file-history: history_for_files, with the same \`board\`, for these: ${historyFiles(state, repo).asked.join(", ") || "the files you find"}.
    If this Logbook doesn't take \`board\` there, skip it and say so.
 3. harness: LOGBOOK_HARNESS_DEBUG=1 LOGBOOK_BOARD=${board} node "${resolve(dirname(SELF), "../../harness/scripts/harness-load.mjs")}" plan
    prints the team's rules for planning, each with its number. No rules? Then a line says why:
@@ -480,12 +550,6 @@ const historyAsks = (part, state, repo, board) => `FIND OUT, for this goal
 Also the rules for whoever builds here (${part.paths.filter((p) => !p.startsWith(".logbook/")).join(", ") || "no such file here"}): what every log must meet is "must": true.
 "sources" says for each of the four "read", or in a few words why not, also when it was only
 part of it.`;
-/** The first files of each part of this repository, as many in all as one call takes. */
-function firstPaths(state, repo) {
-  const parts = state.parts.filter((p) => p.repo === null && !p.gap && p.id !== HISTORY).map((p) => ownFiles(state.parts, p, repo));
-  return parts.flatMap((files) => files.slice(0, Math.ceil(20 / parts.length))).slice(0, 20).join(", ") || "the files you find";
-}
-
 async function report(args) {
   const { s, state, part, repo } = partOf(args);
   if (state.started[part.id] && readerOf(state, part) === null) throw new Problems([`the files of ${part.id} changed while it was read, so this report is of what was there before. It was not taken: the director sends another reader`]);
@@ -512,8 +576,8 @@ function sample(args) {
 /** A line as the sample shows it: its start or, when `says` stands further on in a long one, the piece around it. */
 function around(l, says) {
   const at = says ? l.indexOf(says) : -1;
-  if (at < 0 || at + says.length <= 220) return l.slice(0, 220);
-  return `… ${l.slice(Math.max(0, at - 200), at + says.length + 400)}`;
+  const [from, to] = at < 0 || at + says.length <= 220 ? [0, 220] : [Math.max(0, at - 200), at + says.length + 400];
+  return `${from ? "… " : ""}${l.slice(from, to)}${to < l.length ? " …" : ""}`;
 }
 
 /** Each statement with the lines around its place, for the director to judge. A secret near it is withheld. */
@@ -563,7 +627,7 @@ async function write(args) {
   }
   const left = sampleOf(state, source).filter((x) => !x.done).length;
   const errors = [
-    ...unread(state).map((p) => `${p.id} has no report that holds: ${saysOf(state, p)} (research.mjs brief ${p.id}), or say why not: "skipped": {"${p.id}": "why"}`),
+    ...unread(state).map((p) => `${p.id} has no report that holds: ${saysOf(state, p, now())} (research.mjs brief ${p.id}), or say why not: "skipped": {"${p.id}": "why"}`),
     ...(left ? [`${count(left, "statement")} of the sample ${left === 1 ? "is" : "are"} not judged yet: research.mjs sample`] : []),
     ...(!summary ? ['summary: in two or three plain sentences, for people: {"summary": "…"}'] : summary.length > LIMITS.summary ? [`summary: at most ${LIMITS.summary} characters, and this is ${summary.length}`] : []),
     ...(looksSecret(summary) ? ["summary holds what looks like a secret"] : []),
@@ -572,14 +636,14 @@ async function write(args) {
   const gaps = notCovered(state, source);
   const text = specText({ ...state, summary: summaryOf(state, source, summary) }, source, { title: s.d.title, ref: s.d.project.ref, gaps, at: now() });
   if (Buffer.byteLength(text) > SPEC_MAX) throw new Problems([`the research is ${count(Buffer.byteLength(text), "byte")}, and Logbook takes at most ${count(SPEC_MAX, "byte")}`]);
-  writeAtomic(join(s.folder, RESEARCH_SPEC), text);
   keepPlan(s, state); // with the reasons that came along
   keep(s, "notes.json", { reading: notesOf(state) });
+  writeAtomic(join(s.folder, RESEARCH_SPEC), text); // last: once it is there, `status` takes the rest for written
   say("wrote", join(s.folder, RESEARCH_SPEC));
   sayRead(state, reach(state, source));
   for (const p of state.parts) for (const o of reportOf(state, p)?.open ?? []) say("open", `[${p.id}] ${o.text} Read: ${o.read}. Why the code can't settle it: ${o.why}`);
   for (const g of gaps) say("not_covered", g);
-  say("next", `read it, then project-plan.mjs save --draft "${s.path}" < "${join(s.dir, "notes.json")}"`);
+  say("next", `read it, then ${saving(s)}`);
   return 0;
 }
 

@@ -95,7 +95,7 @@ const source = () => own(["lib/a.ts"]);
 /** A state with one part of `n` statements. */
 const state = (n, over = {}) => {
   const facts = Array.from({ length: n }, (_, i) => ({ id: `${(i * 7919 + 13).toString(16).padStart(8, "0")}`, text: `Statement ${i + 1} ${"about the plots ".repeat(12)}`, at: `lib/a.ts:${i + 1}`, ...(i === n - 1 && { must: true }) }));
-  const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1 };
+  const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1, closed: [], modules: [], dirty: [], loose: [], lost: [] };
   return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, outside: { hit: [], other: [] }, summary: "Short.", ...over };
 };
 
@@ -120,9 +120,9 @@ test("the summary people get fits, however many parts there are and however long
   const s = state(1);
   const files = Array.from({ length: 12_000 }, (_, i) => `lib/${i}.ts`);
   s.reports.a.read = files.slice(0, 11_000).map((path) => ({ path, spans: [[1, 2]] }));
-  s.parts.push(...Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, paths: ["lib/"], digest: "e", gap: "over the limit" })));
+  s.parts.push(...Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, title: "A very long name of a part of the code ".repeat(3), kind: "paths", repo: null, paths: ["lib/"], digest: "e", gap: "over the limit", lost: [] })));
   const told = summaryOf(s, () => own(files), "x".repeat(LIMITS.summary));
-  assert.match(told, /x Of the 12,000 files this could touch, 11,000 were opened \(11,000 only in part\), and 1 of 41 parts were looked into\. Not looked into: A very long name of a par, A very long name of a par and 38 more\.$/);
+  assert.match(told, /x Of the 12,000 files this could touch, 11,000 were opened \(11,000 only in part\), and 1 of 41 parts were looked into\. Not looked into: "A very long name of a part of…" and 39 more\.$/);
   assert.ok(told.length <= 500, String(told.length));
 });
 

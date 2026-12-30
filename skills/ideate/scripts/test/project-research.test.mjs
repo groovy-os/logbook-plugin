@@ -18,6 +18,7 @@ const at = (m, f) => join(dirname(m.path), f);
 const write = (m, summary) => writeFileSync(at(m, RESEARCH_SPEC), text(summary));
 const here = (m) => readFileSync(at(m, RESEARCH_SPEC), "utf8");
 const there = (book) => (book.specs.get(RESEARCH_SPEC) ?? []).map((v) => v.summary);
+const refusal = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ error: "forbidden", message: "You can only read here." }) }], isError: true } });
 const fine = (r) => (assert.equal(r.code, 0, r.out + r.err), r);
 const [, PRICE] = projectDraft().questions;
 
@@ -110,10 +111,10 @@ describe("the research on the project", () => {
       // A reader who is still at it keeps what it opened, and hands in as if nothing had been.
       if (again) fine(await run("show", "", "paying", "lib/pay.ts"));
       fine(await m.open());
-      assert.equal(fine(await run("status")).is("next"), "a reader for each of: history, paying");
+      assert.equal(fine(await run("status")).is("next"), "the answer of the reader that was sent for history (0 minutes ago), paying (0 minutes ago), and one more where it ended without a report");
     }
     assert.match(fine(await run("report", { facts: [{ text: "Paying is one", at: "lib/pay.ts:1", says: "pay = 1" }], open: [], not_opened: [] }, "paying")).is("handed_in"), /1 fact, 0 open, 1 file opened/);
-    assert.equal(fine(await run("status")).is("next"), "a reader for each of: history");
+    assert.match(fine(await run("status")).is("next"), /^the answer of the reader that was sent for history \(0 minutes ago\), and one more/);
   });
 
   test("someone else's is never written over unasked, and --over keeps theirs under it", async (t) => {
@@ -161,6 +162,104 @@ describe("the research on the project", () => {
       assert.deepEqual(there(book), ["Renting works."]);
     });
   }
+
+  // The first one is there; a newer one is written. Each time: what this Mac is told, and what the project has after the next ordinary save.
+  for (const [name, does, stopped] of [
+    ["the connection broke before it was heard", (book) => (book.cut("update_project"), () => book.cut("update_project", false)), "no-answer"],
+    ["Logbook refused it", (book) => (book.always("update_project", 200, "application/json", refusal), () => book.always("update_project")), "forbidden"],
+    ["Logbook broke off", (book) => (book.always("update_project", 502, "text/html", "<html>"), () => book.always("update_project")), "no-answer"],
+  ]) {
+    test(`a newer one that never landed because ${name}: nothing says it is saved, and the next save sends it`, async (t) => {
+      const book = await fakeLogbook(t, { done: DONE });
+      const m = await planned(t, book);
+      write(m, "Renting works.");
+      fine(await m.run("save", [], {}));
+      write(m, "Read again.");
+      const mended = does(book);
+      for (const how of [[], [], ["--over"]]) {
+        const r = await m.run("save", how, {});
+        assert.deepEqual([r.code, r.is("stopped"), r.is("saved"), r.is("research")], [2, stopped, undefined, undefined], how.join());
+      }
+      assert.deepEqual(there(book), ["Renting works."]);
+      mended();
+      assert.match(fine(await m.run("save", [], {})).is("research"), /^saved on PRJ-4, for agents$/);
+      assert.deepEqual(there(book), ["Renting works.", "Read again."]);
+      assert.equal(fine(await m.run("save", [], {})).is("research"), undefined, "and once is enough");
+    });
+  }
+
+  test("the Mac stopped right after one landed: it is known for its own, also when a newer one was written since, and what was read since stays", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    fine(await m.run("save", [], {}));
+    for (const [first, next, cmd] of [["One.", "Two.", "save"], ["Three.", "Four.", "open"], ["Five.", "Five.", "open"]]) {
+      write(m, first);
+      m.cwd = m.repo;
+      book.stop(() => m.child.kill("SIGKILL"), 1, true);
+      await m.run("save", [], {});
+      assert.equal(there(book).at(-1), first);
+      write(m, next);
+      (mkdirSync(at(m, "research"), { recursive: true }), writeFileSync(at(m, "research/plan.json"), '{"since":1}'));
+      if (cmd === "open") {
+        const r = fine(await m.open());
+        assert.deepEqual([r.is("set_aside"), here(m), readFileSync(at(m, "research/plan.json"), "utf8")], [undefined, text(next), '{"since":1}']);
+      }
+      const r = fine(await m.run("save", [], {}));
+      assert.ok(!r.out.includes("saved another one"), r.out);
+      assert.equal(there(book).at(-1), next);
+    }
+    assert.deepEqual(there(book), ["One.", "Two.", "Three.", "Four.", "Five."]);
+  });
+
+  test("what isn't on the project in the end is named beside saved=", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    write(m, "Renting works.");
+    writeFileSync(at(m, "project-spec.md"), "# Ours\n");
+    assert.equal(fine(await m.run("save", [], {})).is("saved"), "PRJ-4 on plots");
+    for (const name of [RESEARCH_SPEC, "project-spec.md"]) {
+      const all = book.specs.get(name);
+      book.specs.set(name, [...all, { ...all.at(-1), version: all.length + 1, text: "# Bo's\n", saved_by: "claude (Bo)" }]);
+    }
+    write(m, "Read again.");
+    writeFileSync(at(m, "project-spec.md"), "# Ours, newer\n");
+    assert.equal(fine(await m.run("save", [], {})).is("saved"), "PRJ-4 on plots, without project-spec.md and codebase-research.md: see above");
+    book.project.status = "done";
+    await m.run("save", [], {});
+    const r = await m.run("put-forward", [], {});
+    assert.match(r.all("say").at(-1), /Nothing was put forward, because PRJ-4 is not open\. All but project-spec\.md and codebase-research\.md is saved\./);
+  });
+
+  test("someone put an older text of this Mac's back on purpose: that is theirs, and isn't written over", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const m = await planned(t, book);
+    const by = (words) => {
+      const all = book.specs.get(RESEARCH_SPEC);
+      book.specs.set(RESEARCH_SPEC, [...all, { ...all[0], version: all.length + 1, text: text(words), summary: words, saved_by: "claude (Bo)" }]);
+    };
+    write(m, "Ours.");
+    fine(await m.run("save", [], {}));
+    by("Bo's.");
+    fine(await m.open());
+    assert.equal(here(m), text("Bo's."));
+    write(m, "Ours, from Bo's.");
+    by("Ours.");
+    assert.match(fine(await m.run("save", [], {})).is("warning"), /was not saved: Bo saved another one/);
+    assert.deepEqual(there(book), ["Ours.", "Bo's.", "Ours."]);
+  });
+
+  test("a reading that was begun here is set aside, not lost, when another one came meanwhile", async (t) => {
+    const book = await fakeLogbook(t, { done: DONE });
+    const [first, second] = [await planned(t, book), mac(t, book.url)];
+    fine(await first.run("save", [], {}));
+    (mkdirSync(at(first, "research"), { recursive: true }), writeFileSync(at(first, "research/plan.json"), '{"mine":1}'));
+    fine(await second.open());
+    write(second, "Read there.");
+    fine(await second.run("save", [], {}));
+    const r = fine(await first.open());
+    assert.match(r.out, /note=the research is now the one Ana saved/);
+    assert.deepEqual([here(first), readFileSync(join(r.is("set_aside"), "research/plan.json"), "utf8")], [text("Read there."), '{"mine":1}']);
+  });
 
   test("a secret someone put into the file by hand stays on this Mac", async (t) => {
     const book = await fakeLogbook(t, { done: DONE });
