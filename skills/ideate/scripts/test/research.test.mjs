@@ -115,7 +115,9 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const w = mapped(t);
     assert.match(problems(await w.run("status")), /no list of parts yet/);
     fine(await w.run("list", LIST));
-    for (const id of ["renting", "history"]) (fine(await w.brief(id)), fine(await w.hand(id, reports[id])));
+    (fine(await w.brief("renting")), fine(await w.hand("renting", reports.renting)));
+    assert.match(problems(await w.run("write", { summary: "Short." })), /^history has no report: no report yet[^]*paying has no report/);
+    (fine(await w.brief("history")), fine(await w.hand("history", reports.history)));
     const told = problems(await w.run("write", { summary: "Short." }));
     assert.match(told, /paying has no report: no report yet[^]*"skipped"[^]*3 statements of the sample|paying has no report: no report yet[^]*statements? of the sample/);
     assert.ok(!existsSync(w.at(RESEARCH_SPEC)));
@@ -253,6 +255,10 @@ describe("the list of parts", { concurrency: 4 }, () => {
     const p = parts(r);
     assert.deepEqual(many.filter((id) => p[id].startsWith("NOT READ: over the limit of 14 readers for a large project")), many.slice(14));
     assert.match(problems(await w.brief("m15")), /m15 gets no reader: over the limit/);
+    // In the spec too, whatever became of the others.
+    fine(await w.run("write", { summary: "Short.", skipped: Object.fromEntries(["history", ...many.slice(0, 14)].map((id) => [id, "not needed here"])) }));
+    const missing = section(w.spec(), "Not covered");
+    for (const id of many.slice(14)) assert.ok(missing.includes(`- **${id}** (${id}): not read at all: over the limit of 14 readers for a large project\n`), id);
   });
 
   test("a checkout behind the main branch is said, with how far", async (t) => {
