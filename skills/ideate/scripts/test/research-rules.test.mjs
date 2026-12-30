@@ -10,7 +10,7 @@ const own = (files) => ({ repo: "acme/plots", commit: "c".repeat(40), files: new
 const lay = (n) => {
   const ids = Array.from({ length: n }, (_, i) => `p${i + 1}`);
   const repo = own(ids.map((id) => `${id}/a.ts`));
-  return layOut({ words: ["plot"], nodes: [], parts: ids.map((id) => ({ id, title: id, repo: null, paths: [`${id}/`] })) }, { map: null, source: () => repo, hits: new Map() });
+  return layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: ids.map((id) => ({ id, title: id, repo: null, paths: [`${id}/`] })) }, { map: null, source: () => repo, hits: new Map() });
 };
 
 describe("the reading limit", () => {
@@ -35,7 +35,7 @@ test("what stands next to the picked parts gets at most four readers: the areas 
   const areas = ["a", "b", "c", "d", "e", "f"];
   const map = new Map([{ id: "hub", title: "Hub", paths: ["hub.ts"] }, ...areas.flatMap((x, i) => Array.from({ length: 6 - i }, (_, n) => ({ id: `${x}${n}`, title: `${x}${n}`, feature: x, paths: [`${x}/${n}.ts`], uses: [{ to: "hub", how: "calls" }] })))].map((n) => [n.id, n]));
   const repo = own([...map.values()].flatMap((n) => n.paths));
-  const near = (some) => layOut({ words: ["plot"], nodes: ["hub"], parts: [] }, { map: new Map([...map].filter(([id]) => id === "hub" || some.includes(id[0]))), source: () => repo, hits: new Map() }).parts.filter((p) => p.kind === "near");
+  const near = (some) => layOut({ words: ["plot"], titles: ["garden"], nodes: ["hub"], parts: [] }, { map: new Map([...map].filter(([id]) => id === "hub" || some.includes(id[0]))), source: () => repo, hits: new Map() }).parts.filter((p) => p.kind === "near");
   assert.deepEqual(near(areas).map((p) => [p.id, p.files]), [["near-a", 6], ["near-b", 5], ["near-c", 4], ["near-others", 6]]);
   assert.deepEqual(near(["a", "b", "c", "d"]).map((p) => p.id), ["near-a", "near-b", "near-c", "near-d"]);
   assert.deepEqual(near(["f"])[0].edges, ["f0 calls hub"]);
@@ -44,7 +44,7 @@ test("what stands next to the picked parts gets at most four readers: the areas 
 test("a word that is everywhere points at no file outside the parts", () => {
   const repo = own(Array.from({ length: COMMON + 1 }, (_, i) => `x/${i}.ts`));
   const all = [...repo.files.keys()];
-  const plan = (n) => layOut({ words: ["plot"], nodes: [], parts: [] }, { map: null, source: () => repo, hits: new Map([["plot", all.slice(0, n)]]) });
+  const plan = (n) => layOut({ words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, { map: null, source: () => repo, hits: new Map([["plot", all.slice(0, n)]]) });
   assert.deepEqual([plan(COMMON).outside.hit, plan(COMMON + 1).outside.hit], [[["x", COMMON]], []]);
 });
 
@@ -91,7 +91,7 @@ test("a place is a file and a line, or a few", () => {
 const state = (n, over = {}) => {
   const facts = Array.from({ length: n }, (_, i) => ({ id: `${(i * 7919 + 13).toString(16).padStart(8, "0")}`, text: `Statement ${i + 1} ${"about the plots ".repeat(12)}`, at: `lib/a.ts:${i + 1}`, ...(i === n - 1 && { must: true }) }));
   const part = { id: "a", title: "Plots", kind: "paths", repo: null, digest: "d", gap: "", files: 1 };
-  return { given: { words: ["plot"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, outside: { hit: [], other: [] }, summary: "Short.", ...over };
+  return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, outside: { hit: [], other: [] }, summary: "Short.", ...over };
 };
 
 test("the sample: one in eight, at least one and at most three, the same whatever the order they came in", () => {

@@ -11,7 +11,7 @@ import { projectDraft } from "./fixtures.mjs";
 import { DONE, mac, planned, whole } from "./mac.mjs";
 import { RESEARCH_SPEC } from "../project-rules.mjs";
 
-const RECORD = { given: { words: ["plot"], nodes: [], parts: [] }, parts: [], reports: {}, started: {}, checked: {} };
+const RECORD = { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, parts: [], reports: {}, started: {}, checked: {} };
 const text = (summary, record = RECORD) => `# What the code says\n\n## In short, for people\n${summary}\n\n{"codebase_research":1,${JSON.stringify(record).slice(1)}\n`;
 const at = (m, f) => join(dirname(m.path), f);
 const write = (m, summary) => writeFileSync(at(m, RESEARCH_SPEC), text(summary));

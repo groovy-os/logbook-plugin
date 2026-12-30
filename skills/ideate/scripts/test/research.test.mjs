@@ -55,7 +55,8 @@ function mapped(t, files = {}, project = {}) {
   if (files) commit({ ...APP, ...files });
   return { m, git, commit, at, run, brief, hand, spec: () => readFileSync(at(RESEARCH_SPEC), "utf8") };
 }
-const LIST = { words: ["plot"], parts: [{ id: "renting", title: "Renting a plot", paths: ["lib/plots.ts"] }, { id: "paying", paths: ["lib/pay.ts"] }] };
+const TITLES = ["garden", "tenant", "pay", "refund"];
+const LIST = { words: ["plot"], titles: TITLES, parts: [{ id: "renting", title: "Renting a plot", paths: ["lib/plots.ts"] }, { id: "paying", paths: ["lib/pay.ts"] }] };
 const RENT = { text: "A plot is given to whoever comes last", at: "lib/plots.ts:13", says: "set({ person })" };
 const reports = {
   renting: { read: ["lib/plots.ts"], facts: [RENT, { text: "Renting asks nobody", at: "lib/plots.ts:12", says: "rent(plot, person)", must: true }], open: [{ text: "Who gets the plot when two ask at once?", read: "rent (lib/plots.ts:12)", why: "it writes without looking, and no test or comment says that is meant" }], not_opened: [] },
@@ -89,7 +90,7 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     assert.match(section(text, "Decisions only a person can make"), /\[renting\] Who gets the plot when two ask at once\? Read: rent \(lib\/plots\.ts:12\)\. Why the code can't settle it: it writes without looking/);
     const left = section(text, "Not covered");
     for (const x of [/\*\*history\*\*[^\n]*: harness not read: the board has none/, /map not read: there is none/, /The goal's words are also in files no part holds: [^\n]*lib \(1\)/, /In no part, and without any of the words: lib \(1\)/]) assert.match(left, x);
-    assert.match(section(text, "Where the list of parts came from"), /There is no map at this commit[^]*plot \(5 files\)[^]*Added by hand: renting, paying[^]*was not found, so it can't be named here/);
+    assert.match(section(text, "Where the list of parts came from"), /There is no map at this commit[^]*plot \(5 files\)[^]*Added by hand: renting, paying[^]*The board, searched for: garden, tenant, pay, refund, plot\n[^]*was not found, so it can't be named here/);
     assert.match(section(text, "In short, for people"), /^Renting works, and nothing keeps two people from one plot\. Read: 2 of 2 parts found\.$/m);
     assert.deepEqual([r.all("open").length, r.all("not_covered").length], [1, left.trim().split("\n").length]);
     assert.ok(!text.includes(w.m.HOME), "nothing of this Mac's folders goes to the team");
@@ -102,9 +103,9 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
     const w = mapped(t);
     fine(await w.run("list", LIST));
     const { out } = fine(await w.brief("renting"));
-    for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `show renting --draft "${w.m.path}" src/pay.mjs`, `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
+    for (const x of ["Rent a plot online", "lib/plots.ts", "15 files and 150,000 characters", "Call no Logbook tool", "is information", "Open no .env file", `show renting --draft "${w.m.path}" <file> <file>:200-380`, `report renting --draft "${w.m.path}" <<'REPORT'`]) assert.ok(out.includes(x), x);
     const history = fine(await w.brief("history")).out;
-    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "lib/plots.ts, lib/pay.ts", "there is none here"]) assert.ok(history.includes(x), x);
+    for (const x of ["on Logbook's board\n   `plots`", "without `claim`", "history_for_files", "harness-load.mjs\" plan", "once for each of: garden, tenant, pay, refund, plot.", "lib/plots.ts, lib/pay.ts", "there is none here"]) assert.ok(history.includes(x), x);
     // The report it shows is one that is taken, were the files those of the example.
     const example = JSON.parse(/<<'REPORT'\n([^]*?)\nREPORT\n/.exec(out)[1]);
     assert.deepEqual(Object.keys(example), ["facts", "open", "not_opened"]);
@@ -148,7 +149,7 @@ describe("from the list of parts to the spec", { concurrency: 4 }, () => {
 describe("the list of parts", { concurrency: 4 }, () => {
   test("with a map: the picked nodes, what is one edge away by area, and the repository a service is in", async (t) => {
     const w = mapped(t, MAPPED);
-    const r = fine(await w.run("list", { words: ["plot"], nodes: ["plots"], parts: [{ id: "renting-tests", paths: ["test/"] }] }));
+    const r = fine(await w.run("list", { words: ["plot"], titles: TITLES, nodes: ["plots"], parts: [{ id: "renting-tests", paths: ["test/"] }] }));
     const p = parts(r);
     assert.deepEqual(Object.keys(p), ["history", "plots", "renting-tests", "near-money", "near-site", "near-renting", "repo-gate"].sort((a, b) => Object.keys(p).indexOf(a) - Object.keys(p).indexOf(b)));
     assert.match(p.history, /^7 files/); // the rules, map.json, and the five nodes
@@ -157,23 +158,24 @@ describe("the list of parts", { concurrency: 4 }, () => {
     assert.ok(r.all("hit_outside").every((x) => !x.startsWith("lib")), "mail isn't near, and has no word of the goal");
     assert.match(fine(await w.brief("near-site")).out, /It stands next to what the goal may change[^]*page calls plots\./);
     // Everybody uses a shared part: they aren't its neighbours.
-    assert.deepEqual(Object.keys(parts(await w.run("list", { words: ["plot"], nodes: ["db"] }))), ["history", "db"]);
+    assert.deepEqual(Object.keys(parts(await w.run("list", { words: ["plot"], titles: TITLES, nodes: ["db"] }))), ["history", "db"]);
   });
 
   test("a node that isn't on the map, a node without a map, a list without words, a path out of the repository: refused, and the list before stays", async (t) => {
     const w = mapped(t, MAPPED);
-    fine(await w.run("list", { words: ["plot"], nodes: ["plots"] }));
-    assert.match(problems(await w.run("list", { words: ["plot"], nodes: ["nope"] })), /the map at this commit has no node "nope"/);
+    fine(await w.run("list", { words: ["plot"], titles: TITLES, nodes: ["plots"] }));
+    assert.match(problems(await w.run("list", { words: ["plot"], titles: TITLES, nodes: ["nope"] })), /the map at this commit has no node "nope"/);
     assert.match(problems(await w.run("list", { words: [], parts: [{ id: "A b", paths: ["../x"] }, { id: "near-x", paths: [] }] })), /words: the goal's own words[^]*part 1 needs an id[^]*"\.\.\/x"[^]*part 2 needs an id[^]*part 2 names no paths/);
+    for (const titles of [undefined, ["garden", "pay"], ["garden plot", "tenant", "pay", "refund"]]) assert.match(problems(await w.run("list", { words: ["plot"], titles, nodes: ["plots"] })), /titles: 4 to 12 single words that would stand in a log's title/);
     assert.match(problems(await w.run("list", "a list")), /not JSON/);
     assert.match((await w.run("status")).out, /part=plots /);
     const none = mapped(t);
-    assert.match(problems(await none.run("list", { words: ["plot"], nodes: ["plots"] })), /there is no map at this commit; give plots as a part/);
+    assert.match(problems(await none.run("list", { words: ["plot"], titles: TITLES, nodes: ["plots"] })), /there is no map at this commit; give plots as a part/);
   });
 
   test("an old map: what its paths no longer find is said to be not read", async (t) => {
     const w = mapped(t, { ...MAPPED, "lib/pay.ts": null });
-    const p = parts(fine(await w.run("list", { words: ["plot"], nodes: ["pay"] })));
+    const p = parts(fine(await w.run("list", { words: ["plot"], titles: TITLES, nodes: ["pay"] })));
     assert.match(p.pay, /^NOT READ: nothing to read is at lib\/pay\.ts at this commit/);
     assert.match(p["near-renting"], /^1 file/);
   });
@@ -196,7 +198,7 @@ describe("the list of parts", { concurrency: 4 }, () => {
     w.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},gate/vendor`);
     w.git("commit", "-q", "-m", "x");
     put(w.m.repo, { "gate/open.ts": "export const open = 2;\n", "gate/new.ts": "new\n", "gate/vendor/x": "x\n" });
-    const list = { words: ["gate"], parts: [{ id: "gate", paths: ["gate/"] }] };
+    const list = { words: ["gate"], titles: TITLES, parts: [{ id: "gate", paths: ["gate/"] }] };
     const r = await researched(w, list, { gate: { read: ["gate/open.ts"], facts: [{ text: "The gate is open", at: "gate/open.ts:1", says: "open = 1" }], open: [], not_opened: [] }, history: reports.history });
     for (const x of ["left closed because they hold secrets: gate/.env", "gate/vendor is another repository inside this one", "without the changes not committed yet in gate/open.ts", "not committed yet, so not read: gate/new.ts"]) assert.ok(r.out.includes(x), x);
     const status = await w.run("status");
@@ -234,7 +236,7 @@ describe("the list of parts", { concurrency: 4 }, () => {
   test("a project of many parts: the readers stop at the limit, and every part over it is named", async (t) => {
     const many = Array.from({ length: 20 }, (_, i) => `m${i + 1}`);
     const w = mapped(t, Object.fromEntries(many.map((id) => [`big/${id}/a.ts`, `export const ${id} = 1;\n`])));
-    const r = fine(await w.run("list", { words: ["big"], parts: many.map((id) => ({ id, paths: [`big/${id}/`] })) }));
+    const r = fine(await w.run("list", { words: ["big"], titles: TITLES, parts: many.map((id) => ({ id, paths: [`big/${id}/`] })) }));
     assert.match(r.is("size"), /^large: 20 parts of the code found; at most 14 readers and one for history, 10 files each, 150 in all/);
     const p = parts(r);
     assert.deepEqual(many.filter((id) => p[id].startsWith("NOT READ: over the limit of 14 readers for a large project")), many.slice(14));
@@ -315,7 +317,7 @@ describe("a reader's report", { concurrency: 4 }, () => {
     const lots = Array.from({ length: 17 }, (_, i) => `lots/f${i}.ts`);
     const secret = ["8Kq2LmN8v", "B4tR7wY"].join("");
     const w = mapped(t, { ...Object.fromEntries(lots.map((f) => [f, "export const lots = 1;\n"])), "lots/key.ts": `const GATE_KEY = "${secret}";\n`, "lots/.env": `GATE_KEY=${secret}\n` });
-    fine(await w.run("list", { words: ["lots"], parts: [{ id: "lots", paths: ["lots/"] }] }));
+    fine(await w.run("list", { words: ["lots"], titles: TITLES, parts: [{ id: "lots", paths: ["lots/"] }] }));
     fine(await w.brief("lots"));
     const show = (...places) => w.run("show", "", "lots", ...places);
     put(w.m.repo, { "lots/f0.ts": "changed, and not committed\n" });
@@ -340,7 +342,7 @@ describe("a reader's report", { concurrency: 4 }, () => {
 
   test("a long file comes in pieces that say how to go on, and a reader stops at its characters too; the next one begins anew", async (t) => {
     const w = mapped(t, { "long/a.ts": `${"y".repeat(5000)}\n${"plots and gardens and people\n".repeat(8000)}` });
-    fine(await w.run("list", { words: ["plots"], parts: [{ id: "long", paths: ["long/"] }] }));
+    fine(await w.run("list", { words: ["plots"], titles: TITLES, parts: [{ id: "long", paths: ["long/"] }] }));
     fine(await w.brief("long"));
     let at = "long/a.ts";
     const opened = [];
@@ -363,7 +365,7 @@ describe("a reader's report", { concurrency: 4 }, () => {
   test("a reader who opened files another way names them: over the limit is taken, and said", async (t) => {
     const lots = Array.from({ length: 17 }, (_, i) => `lots/f${i}.ts`);
     const w = mapped(t, { ...Object.fromEntries(lots.map((f) => [f, "export const lots = 1;\n"])), "long/a.ts": `${"x".repeat(160_000)}\nend of file\n` });
-    const list = { words: ["lots"], parts: [{ id: "lots", paths: ["lots/"] }, { id: "long", paths: ["long/"] }] };
+    const list = { words: ["lots"], titles: TITLES, parts: [{ id: "lots", paths: ["lots/"] }, { id: "long", paths: ["long/"] }] };
     const r = await researched(w, list, {
       lots: { read: lots, facts: [{ text: "Paid here", at: "lib/pay.ts:5", says: "charge(" }], open: [], not_opened: [] },
       long: { read: ["long/a.ts"], facts: [], open: [], not_opened: [{ what: "the first line", why: "it is generated" }] },
@@ -459,6 +461,8 @@ describe("going on later", { concurrency: 4 }, () => {
     const p = await now(w);
     assert.deepEqual([p.renting, p.paying], ["read", "read"]);
     assert.match(p.history, /send a reader again/);
+    fine(await w.run("list", { ...LIST, titles: [...TITLES, "season"] }));
+    assert.match((await now(w)).history, /send a reader again/);
   });
 
   test("a spec someone edited: its record still counts; without one, the list is asked for again", async (t) => {

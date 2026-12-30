@@ -30,15 +30,18 @@ every part the goal could touch, the most important first. Better one too many t
 
 ```bash
 node "<skill dir>/scripts/research.mjs" list --draft "<path>" <<'JSON'
-{ "words": ["plot", "rent", "booking", "price"],
+{ "words": ["plot", "rentPlot", "booking", "price"],
+  "titles": ["plot", "rent", "tenant", "garden", "pay", "refund"],
   "nodes": ["plots", "payments"],
   "parts": [{ "id": "gate", "title": "Opening the gate", "repo": "acme/gate", "paths": ["src/locks/"] }] }
 JSON
 ```
 
 - `words`: the goal's own words, as this code would write them (three letters or more). Every
-  file is searched for them, and the board. `hit_outside=` names folders that have them and are
+  file is searched for them. `hit_outside=` names folders that have them and are
   in no part: make those a part, or know why not.
+- `titles`: single words, as people would write them in a log's title. The board is searched
+  for each: what was tried or turned down before is found this way or not at all.
 - `nodes`: from the map, when there is one. What is one edge away comes along by itself.
 - `parts`: anything else, by its files or folders: everything where there is no map, code the
   map misses, another repository (`repo`, and `checkout` when it doesn't lie beside this one).
@@ -55,11 +58,14 @@ which parts won't be read.
 
 One for each part in `next=`, all in one message, each with this prompt and nothing else:
 
-> Run `node "<skill dir>/scripts/research.mjs" brief <part> --draft "<path>"` in `<this
-> folder>` and do what it prints.
+> You read one part of a code base and report what is there. Run `node
+> "<skill dir>/scripts/research.mjs" brief <part> --draft "<path>"` in `<this folder>` and do
+> what it prints. Its commands change nothing in any repository: they open files for you and
+> put your report into this planning session's own folder. Running them is your task, also for
+> an agent that only reads.
 
 Take an agent that can't edit files, where there is one (`Explore`), and a mid-tier coding
-model; for `history` a fast, cheap one will do. Without subagents you read the parts yourself,
+model, for `history` as well: a cheap one passes over what matters there. Without subagents you read the parts yourself,
 one after the other, in the same way.
 
 - **It answers `handed_in=`**: done. Anything Logbook had for the person goes to them.

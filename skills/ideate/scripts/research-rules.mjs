@@ -42,7 +42,7 @@ const PLACE_MAX = 40;
 /** The most files HISTORY's reader is pointed at: no reader's share is smaller. */
 const HISTORY_FILES = 9;
 
-export const LIMITS = { facts: 30, open: 10, unopened: 20, text: 400, says: 160, summary: 350, words: 12, parts: 40 };
+export const LIMITS = { facts: 30, open: 10, unopened: 20, text: 400, says: 160, summary: 350, words: 12, titles: 4, parts: 40 };
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -125,16 +125,21 @@ const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const RULE_FILES = ["CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", "README.md"];
 const NODE_FILE = (id) => `.logbook/map/nodes/${id}.json`;
 
-/** What the director gave as the list, as { given, errors }: `words` always, `nodes` of the map, `parts` by hand. */
+/**
+ * What the director gave as the list, as { given, errors }: `words` as the code has
+ * them and `titles` as people write them, always; `nodes` of the map, `parts` by hand.
+ */
 export function readList(v, map) {
   const errors = [];
-  const strange = Object.keys(v).filter((k) => !["words", "nodes", "parts"].includes(k));
-  if (strange.length) errors.push(`the list takes words, nodes and parts, not ${strange.join(", ")}`);
-  for (const k of ["words", "nodes", "parts"]) if (k in v && !Array.isArray(v[k])) errors.push(`${k} is a list`);
+  const strange = Object.keys(v).filter((k) => !["words", "titles", "nodes", "parts"].includes(k));
+  if (strange.length) errors.push(`the list takes words, titles, nodes and parts, not ${strange.join(", ")}`);
+  for (const k of ["words", "titles", "nodes", "parts"]) if (k in v && !Array.isArray(v[k])) errors.push(`${k} is a list`);
   const words = [...new Set(list(v.words).map(line).filter(Boolean))];
   if (!words.length) errors.push("words: the goal's own words as the code would have them, so that a part nobody thought of is found (plot, rent, booking)");
   if (words.length > LIMITS.words) errors.push(`words: at most ${LIMITS.words}`);
   if (words.some((w) => w.length < 3)) errors.push("words: at least three letters each; a shorter one is in every file");
+  const titles = [...new Set(list(v.titles).map(line).filter(Boolean))];
+  if (titles.length < LIMITS.titles || titles.length > LIMITS.words || titles.some((w) => w.includes(" "))) errors.push(`titles: ${LIMITS.titles} to ${LIMITS.words} single words that would stand in a log's title about this, as people write them (garden, tenant, pay, refund): the board is searched for each, and it doesn't speak as the code does`);
   const nodes = [...new Set(list(v.nodes))];
   for (const id of nodes) if (!map?.has(id)) errors.push(map ? `the map at this commit has no node "${line(id)}"` : `nodes: there is no map at this commit; give ${line(id)} as a part with its paths`);
   const seen = new Set([HISTORY, ...nodes]);
@@ -152,8 +157,8 @@ export function readList(v, map) {
     return { id, title: line(title), repo, checkout, paths };
   });
   if (nodes.length + parts.length > LIMITS.parts) errors.push(`at most ${LIMITS.parts} parts: put those that belong together into one`);
-  for (const at of secretsIn({ words, parts })) errors.push(`${at} ${NO_SECRET}`);
-  return { given: { words, nodes, parts: parts.filter(Boolean) }, errors };
+  for (const at of secretsIn({ words, titles, parts })) errors.push(`${at} ${NO_SECRET}`);
+  return { given: { words, titles, nodes, parts: parts.filter(Boolean) }, errors };
 }
 
 /** A node's files: its own, else its children's, else its parent's. */
@@ -228,7 +233,7 @@ export function layOut(given, { map, source, hits, repos = [], was = [] }) {
   const mapped = map ? [".logbook/map/map.json", ...[...given.nodes, ...near.keys()].map(NODE_FILE)].filter((f) => own.files.has(f)) : [];
   const paths = [...rules, ...mapped].slice(0, HISTORY_FILES);
   // It searches the board for the goal's words: with others it is read again.
-  const history = { id: HISTORY, title: "What the board, the rules and the map say", kind: HISTORY, repo: null, nodes: [], paths, commit: own.commit ?? null, files: paths.length, digest: digest([digestOf(null, paths, own), [...given.words].sort()]).slice(0, 20), closed: [], modules: [], dirty: paths.filter((f) => own.dirty?.has(f)), loose: [], gap: "" };
+  const history = { id: HISTORY, title: "What the board, the rules and the map say", kind: HISTORY, repo: null, nodes: [], paths, commit: own.commit ?? null, files: paths.length, digest: digest([digestOf(null, paths, own), [...given.words, ...given.titles].sort()]).slice(0, 20), closed: [], modules: [], dirty: paths.filter((f) => own.dirty?.has(f)), loose: [], gap: "" };
   const all = [history, ...done];
   const each = Math.min(tier.files, Math.floor(tier.total / all.filter((p) => !p.gap).length));
   const inParts = new Set([...done, history].filter((p) => p.repo === null).flatMap((p) => filesOf(p, own).all));
@@ -524,12 +529,14 @@ export function notCovered(state, source) {
 const short = (sha) => (sha ?? "").slice(0, 10) || "no commit";
 /** How the list of parts came about: what can be missing from it follows from that. */
 function listedFrom(state) {
-  const { nodes, parts } = state.given;
+  const { titles, nodes, parts } = state.given;
   const near = state.parts.filter((p) => p.kind === "near").flatMap((p) => p.nodes);
+  const board = state.parts.some((p) => p.kind === HISTORY && /^read\b/i.test(reportOf(state, p)?.sources?.board ?? ""));
   return [
     state.mapNodes ? `The map at this commit (${count(state.mapNodes, "node")}): picked ${nodes.join(", ") || "none"}${near.length ? `; one edge further: ${near.join(", ")}` : ""}` : "There is no map at this commit",
     `The goal's words, searched in every file: ${state.words.map(([w, n]) => `${w} (${count(n, "file")})`).join(", ")}`,
     ...(parts.length ? [`Added by hand: ${parts.map((p) => p.id).join(", ")}`] : []),
+    ...(board ? [`The board, searched for: ${[...titles, ...state.words.map(([w]) => w)].join(", ")}`] : []),
     "A part that none of these points at was not found, so it can't be named here",
   ];
 }
@@ -593,7 +600,7 @@ export function readResearch(text) {
   const last = String(text ?? "").split("\n").findLast((l) => l.startsWith(MARK));
   try {
     const v = JSON.parse(last);
-    const ok = isObject(v.given) && ["words", "nodes", "parts"].every((k) => Array.isArray(v.given[k])) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && (ID.test(p.id) || p.id === HISTORY)) && ["reports", "started", "checked"].every((k) => isObject(v[k]));
+    const ok = isObject(v.given) && ["words", "titles", "nodes", "parts"].every((k) => Array.isArray(v.given[k])) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && (ID.test(p.id) || p.id === HISTORY)) && ["reports", "started", "checked"].every((k) => isObject(v[k]));
     return ok ? v : null;
   } catch {
     return null;
