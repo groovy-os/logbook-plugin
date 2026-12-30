@@ -85,11 +85,13 @@ entry with `personal: true`, whatever its slug (`personal-2` and so on).
 - **Otherwise it is another board**, and the hard rule applies to everything below.
 
 `list_boards` also returns `accepts_board`: the tools that take `board`. Trust it over a
-tool's schema. Today it is `create_item`, `create_items`, `list_backlog`, `pull_item`,
-`list_labels`, `create_label`, `link_repo`, `escalate_items`, `linked_logs` and, where projects
-are switched on, `create_project`, `get_project`, `list_projects`, `update_project`,
-`read_project_plan`, `write_project_plan` and `read_project_channel`. **`pull_items`
-is not on it** although its schema lists `board`: the server refuses it.
+tool's schema. On an older server it is short: `create_item`, `create_items`, `list_backlog`,
+`pull_item`, `list_labels`, `create_label`, `link_repo`, `escalate_items` and `linked_logs`, and
+**`pull_items` is not on it** although its schema lists `board`: that server refuses it. A newer
+one has nearly every tool that acts on one board, with `update_item`, `report_run`,
+`read_run_channel` and, where projects are switched on, `create_project`, `get_project`,
+`list_projects`, `update_project`, `read_project_plan`, `write_project_plan` and
+`read_project_channel`. `send_message` is on neither: its own `board` means something else.
 
 ## Use it
 
@@ -100,7 +102,8 @@ is not on it** although its schema lists `board`: the server refuses it.
 
 ## On another board
 
-These act on the connection's board only:
+These act on the connection's board only, unless `accepts_board` lists them; then pass `board`
+and use them as usual:
 
 - **Writes by number:** `update_item`, `update_items`, `add_note`, `attach_document`,
   `add_task`, `complete_task`, `link_items`, `delete_note`.

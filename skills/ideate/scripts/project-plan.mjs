@@ -43,13 +43,9 @@
 // only ever sent to the server it was started on. Rules live in project-rules.mjs
 // and draft-rules.mjs; what is news, and its words, in project-news.mjs.
 
-import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { findCli, readBoard, readMcpConfig, run, sessionServer, topServer } from "../../harness/scripts/harness-io.mjs";
-import { DEFAULT_ORIGIN, originOf, ownServer, resolveBoard, resolveServer, sameLogbookHost } from "../../harness/scripts/harness-rules.mjs";
-import { rpcResult } from "../../_shared/scripts/session-status.mjs";
-import { replyParts } from "../../_shared/scripts/session-rules.mjs";
+import { NoAnswer, Refused, Stop, call, connect, readLogs, readPosts, readProject, readSpec, sameServer } from "../../_shared/scripts/logbook-call.mjs";
 import { CannotRun, STDIN_WAIT, home, repoFullName, repoName, stdinText, writeAtomic } from "./draft-io.mjs";
 import { MODE_PROJECT, checkDraft, draftPath, givenDraft, report } from "./draft-rules.mjs";
 import {
@@ -69,10 +65,6 @@ const USAGE = `usage:
   node project-plan.mjs put-forward --draft <path> [--over]`;
 
 const MODE_PAGE = new URL("../references/modes/project.md", import.meta.url);
-/** For one call. A plan can be a megabyte. */
-const TIMEOUT_MS = 60_000;
-const BUSY_TRIES = 3;
-const READ_TRIES = 3;
 
 // What a command does is said once it is done: after a lost answer it begins again.
 let held = null;
@@ -86,219 +78,16 @@ const say = (key, value) => print(`${key}=${cleanLine(String(value ?? ""))}\n`);
 /** Other people's words, or a long text: under its label, every line marked as quoted. */
 const quote = (label, text) => print(`${cleanLine(label)}\n${String(text).split("\n").map((l) => `> ${l}`).join("\n")}\n`);
 
-/** Logbook answered, and said no. */
-class Refused extends Error {
-  constructor(code, message, more = {}) {
-    super(message);
-    this.code = code;
-    this.more = more;
-  }
-}
-/** Nothing came back from it, so nobody knows whether Logbook did it. */
-class NoAnswer extends Error {}
 /** Something happened there while a command was at work: it begins again. */
 class Moved extends Error {}
-/** The person decides before this goes on. `sentence` is for them. */
-class Stop extends Error {
-  constructor(code, sentence) {
-    super(sentence);
-    this.code = code;
-  }
-}
 class Problems extends Error {}
 
 // ---------------------------------------------------------------------------
 // Logbook
 
-const hosted = (origin) => (sameLogbookHost(DEFAULT_ORIGIN, origin) ? DEFAULT_ORIGIN : origin); // as the command line records it
-const sameServer = (a, b) => sameLogbookHost(a, b) && sameLogbookHost(b, a);
-
-/**
- * How to reach Logbook, and which board: { server, board, ask(name, args) → text
- * blocks }. A key this session has goes first, to the server it was filed with;
- * then the `logbook` command line. `d`, a draft's `project`: it goes to the
- * server that draft was started on, or nowhere.
- */
-async function connect(board, d = null) {
-  const dir = process.cwd();
-  const mcp = readMcpConfig(dir);
-  const found = resolveServer({ envKey: process.env.LOGBOOK_API_KEY || "", mcp });
-  const server = found.skip ? sessionServer(mcp) || topServer(mcp) : found;
-  const cli = !server && found.skip === "no-key" ? await commandLine(dir, mcp) : null;
-  if (!cli && !server) {
-    throw new Stop("no-key", "I can't reach Logbook from here: this session has no key of its own that a script may use. Run `logbook login` in a terminal (or add the Logbook server with your key), then go on. Nothing went to Logbook.");
-  }
-  if (cli) cli.server ??= d?.server ?? (await signedInTo(cli));
-  const conn = { server: hosted(cli?.server ?? server.origin), messages: [], ask: cli ? overCli(cli) : overHttp(server) };
-  if (d && !sameServer(d.server, conn.server)) throw otherServer(d, conn.server);
-  const { board: own } = resolveBoard({ bs: await readBoard(dir, conn.server), boardUrl: server?.boardUrl ?? ownUrl(mcp) });
-  conn.me = await whoami(conn);
-  conn.board = board ?? own ?? conn.me.board;
-  if (!conn.board) throw new CannotRun("no board: name it with --board <slug>");
-  return conn;
-}
-
 const otherServer = (d, now) => new Stop("other-server", `The planning of ${d.ref} on this Mac belongs to the Logbook at ${d.server}, and this session is connected to ${now}. Nothing was sent. Connect to the first one again and we go on there; or I begin with the ${d.ref} that is on this one, and leave that copy as it is.`);
-const ownUrl = (mcp) => (mcp.local || mcp.user)?.url ?? null;
-
-/**
- * The person's `logbook` command line, as { program, server }, or null when they
- * have none. `server` is the one named for this session, which it then asks or
- * nothing: their own entry's, else the one the repository's file names beside
- * its board; null when none is, and then it is the one they signed in to.
- */
-async function commandLine(dir, mcp) {
-  const program = findCli(dir);
-  if (!program) return null;
-  if (ownServer(mcp)) return { program, server: hosted(ownServer(mcp)) };
-  const bs = await readBoard(dir, null);
-  if (bs.source === "file" || bs.reason === "bad-server") {
-    const server = originOf(bs.file_server);
-    if (!server) throw new CannotRun("the server in .logbook/logbook.json is not an address, so which Logbook is meant is not known; correct it there, or add the Logbook server to Claude Code");
-    return { program, server: hosted(server) };
-  }
-  return { program, server: null };
-}
-
-/** The server the command line is signed in to, in its own words. */
-async function signedInTo({ program }) {
-  const said = await run(program, ["whoami"], TIMEOUT_MS, { cwd: home() });
-  const server = originOf(/https?:\/\/[^\s"'<>)]+/.exec(said ?? "")?.[0]);
-  if (!server) throw new Stop("no-key", "The `logbook` command line doesn't say which Logbook it is signed in to. Run `logbook login` in a terminal (or add the Logbook server with your key), then go on. Nothing went to Logbook.");
-  return server;
-}
-
-const overHttp = (server) => async (name, args) => {
-  let res;
-  try {
-    res = await fetch(new URL("/api/mcp", server.origin), {
-      method: "POST",
-      headers: { Authorization: `Bearer ${server.key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      redirect: "error", // never carry the key anywhere else
-    });
-    const text = await res.text();
-    // A server that breaks off (5xx) has not answered: it may have done the work before, and what speaks may not even be Logbook.
-    if (res.status >= 500) throw new NoAnswer(`only an error came back, ${res.status}${reasonIn(text) && `: ${reasonIn(text)}`}`);
-    if (res.status !== 200) throw new Refused([401, 403].includes(res.status) ? "no-access" : "refused", reasonIn(text) || `an error without a reason (${res.status})`);
-    const result = rpcResult(text) ?? rpcRefusal(text);
-    if (!result) throw new NoAnswer("Logbook's answer could not be read");
-    return result;
-  } catch (e) {
-    if (e instanceof Refused || e instanceof NoAnswer) throw e;
-    throw new NoAnswer(e?.name === "TimeoutError" ? `Logbook did not answer within ${TIMEOUT_MS / 1000} seconds` : "Logbook could not be reached");
-  }
-};
-
-/** Logbook's own words in an answer that isn't a tool's: JSON or plain text, never a page of HTML. */
-function reasonIn(text) {
-  try {
-    const v = JSON.parse(text);
-    return cleanLine(v.message ?? v.error?.message ?? v.error).slice(0, 500);
-  } catch {
-    return /^\s*</.test(text) ? "" : cleanLine(text).slice(0, 500);
-  }
-}
-
-/** A call refused before any tool was asked, in the form of a tool's own refusal. */
-const refusedWith = (text) => ({ isError: true, content: [{ type: "text", text }] });
-function rpcRefusal(text) {
-  try {
-    const { error } = JSON.parse(text.replace(/^[^{]*/, ""));
-    return error?.message ? refusedWith(error.message) : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The arguments go in on stdin: a plan is longer than a command line may be. It
- * ends with 1 when it or Logbook refused, 2 when nobody is signed in, and anything
- * else when it doesn't know.
- */
-const overCli = (cli) => (name, args) =>
-  new Promise((resolve, reject) => {
-    const p = spawn(cli.program, ["call", name, "-", "--json", ...(args.board ? ["--board", args.board] : []), ...(cli.server ? ["--server", cli.server] : [])], { cwd: home(), timeout: TIMEOUT_MS });
-    let out = "";
-    let err = "";
-    p.stdout.setEncoding("utf8").on("data", (d) => (out += d));
-    p.stderr.setEncoding("utf8").on("data", (d) => (err += d));
-    p.stdin.on("error", () => {});
-    p.on("error", () => reject(new NoAnswer("the logbook command line could not be started")));
-    p.on("close", (code) => {
-      try {
-        const v = JSON.parse(out);
-        if (Array.isArray(v?.content)) return resolve(v);
-      } catch {}
-      const why = cleanLine(err.replace(/^warning: .*$/gm, "")).slice(0, 300);
-      if (why && code === 1) return resolve(refusedWith(why));
-      reject(why && code === 2 ? new Refused("no-access", why) : new NoAnswer(why || "the logbook command line gave no answer"));
-    });
-    p.stdin.end(JSON.stringify(args));
-  });
-
-/** The tools that have a sentence for an empty list, and the list it stands for. */
-const NOTHING_YET = { list_labels: [] };
-/** How a Logbook speaks of a tool it doesn't have; the second when the call names a board, which every tool asked here with one takes. */
-const NO_TOOL = /Tool \S+ not found|^Error: \S+ doesn't take `board`/;
-
-/**
- * One tool call. This is the one place that tells apart what comes of it, for every
- * tool: data; a sentence that says there is nothing yet; a refusal in Logbook's own
- * words, as JSON or as a sentence (Refused); or nothing at all (NoAnswer, thrown by
- * `ask`), and only then is it open whether Logbook did it. Messages waiting for the
- * person come in front of an answer and are kept, to be shown.
- */
-async function call(conn, name, args) {
-  for (let i = 1; ; i++) {
-    const result = await conn.ask(name, args);
-    const { messages, answer } = replyParts(result.content?.[0]?.text ?? "");
-    if (messages) conn.messages.push(messages);
-    let v = null;
-    try {
-      v = JSON.parse(answer);
-    } catch {}
-    if (v === null || typeof v !== "object") {
-      const said = cleanLine(answer).slice(0, 500);
-      if (!said) throw new NoAnswer("its answer was empty");
-      if (NO_TOOL.test(said)) throw new Refused("no-tool", "this Logbook has no projects yet");
-      if (name in NOTHING_YET && !result.isError && !said.startsWith("Error: ")) return NOTHING_YET[name];
-      throw new Refused("error", said.replace(/^Error: /, ""));
-    }
-    if (typeof v.error !== "string") return v;
-    if (v.error === "busy" && i < BUSY_TRIES) {
-      await new Promise((r) => setTimeout(r, Math.min(Number(v.retry_after_seconds) || 1, 10) * 1000));
-      continue;
-    }
-    throw new Refused(v.error, cleanLine(v.message), v);
-  }
-}
-
-async function whoami(conn) {
-  const v = await call(conn, "whoami", {});
-  return { name: v.name || "you", named: Boolean(v.name), id: digest(`ideate:${v.email || v.name}`).slice(0, 16), board: v.project?.slug ?? null };
-}
-
-const readProject = (conn, ref) => call(conn, "get_project", { board: conn.board, project: ref });
-const readSpec = async (conn, ref, name) => (await call(conn, "get_project", { board: conn.board, project: ref, spec: name })).spec;
-
-/** Every epic and log in the project, finished and archived ones too. One that leaves between two pages shifts the rest, and a log that is skipped would be told as gone: so each page begins with the last row of the one before, or all of it is read again. */
-async function readLogs(conn, ref) {
-  for (let i = 1; i <= READ_TRIES; i++) {
-    const rows = new Map();
-    for (let offset = 0, last = null; ; ) {
-      const { items, returned, total } = await call(conn, "list_backlog", { board: conn.board, project: ref, include_done: true, include_archived: true, limit: 200, offset });
-      if (last && items[0]?.ref !== last) break;
-      for (const r of items) rows.set(r.ref, r);
-      if (offset + returned >= total) return [...rows.values()];
-      if (returned < 2) break; // it would ask for the same page for ever
-      last = items.at(-1).ref;
-      offset += returned - 1;
-    }
-  }
-  throw new Stop("logs-moving", `The list of logs in ${ref} changed each time I read it, so I stopped there. Nothing that was planned is lost.`);
-}
+/** The server a draft was started on, for the commands that go on with one. */
+const startedOn = (d) => ({ to: d.server, other: (now) => otherServer(d, now) });
 
 /** The plan as it stands, and everything said since `heard`. */
 async function readPlan(conn, ref, heard = 0) {
@@ -330,21 +119,10 @@ const placeOf = (stored, conn) => (stored?.by === conn.me.id ? stored.draft.proj
  * writes nothing there itself. Null where this Logbook has no such conversation.
  */
 async function readTalk(conn, ref, from) {
-  const ask = (after) => call(conn, "read_project_channel", { board: conn.board, project: ref, ...(after && { after }) });
-  try {
-    let after = from?.cursor;
-    let page = await ask(after).catch((e) => {
-      if (!after || e.code !== "validation_failed") throw e;
-      return ask((after = undefined)); // no cursor of this Logbook's: from the newest, sooner twice than not at all
-    });
-    const all = after ? [...page.posts] : [...page.posts].reverse();
-    for (let was = after; page.more && page.cursor && page.cursor !== was; all.push(...page.posts)) page = await ask((was = page.cursor));
-    const posts = all.filter((p) => p.by !== "logbook");
-    return { posts, earlier: Boolean(page.older), place: page.cursor ? { cursor: page.cursor, at: posts.at(-1)?.at ?? from?.at ?? null } : null };
-  } catch (e) {
-    if (e instanceof Refused && e.code === "no-tool") return null;
-    throw e;
-  }
+  const all = await readPosts(conn, ref, from?.cursor);
+  if (!all) return null;
+  const posts = all.posts.filter((p) => p.by !== "logbook");
+  return { posts, earlier: Boolean(all.older), place: all.cursor ? { cursor: all.cursor, at: posts.at(-1)?.at ?? from?.at ?? null } : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -833,7 +611,7 @@ async function save(args, forward) {
   });
   if (!s.files.research && open.some((q) => !before.questions.some((x) => x.key === q.key))) warnings.push(`no-research  questions are saved, and nobody has read the code for them: don't ask them yet. First the research (references/research.md)`);
   try {
-    const conn = await connect(s.d.project.board, s.d.project);
+    const conn = await connect(s.d.project.board, startedOn(s.d.project));
     return await finish(conn, () => exchange(conn, s, (now, again) => deliver(conn, s, now, { over: args.over, forward, again })));
   } finally {
     for (const w of warnings) say("warning", w);
@@ -975,7 +753,7 @@ async function deliver(conn, s, now, { over, forward, again }) {
 
 async function look(args) {
   const s = opened(args);
-  const conn = await connect(s.d.project.board, s.d.project);
+  const conn = await connect(s.d.project.board, startedOn(s.d.project));
   return finish(conn, async () => {
     const now = await meet(conn, s);
     const { plan, session } = now;
@@ -994,7 +772,7 @@ async function set(args) {
   const strange = fields.filter((k) => !["goal", "done_statement", "launch_on", "status"].includes(k));
   if (strange.length || !fields.length) throw new Problems(`error    set takes goal, done_statement, launch_on and status${strange.length ? `, not ${strange.join(", ")}` : ""}. Nothing was saved\n`);
   if ("status" in given && given.status !== "open") throw new Problems('error    set takes "status" only as "open", to open a project again. Nothing was saved\n');
-  const conn = await connect(s.d.project.board, s.d.project);
+  const conn = await connect(s.d.project.board, startedOn(s.d.project));
   const remember = (project) => writeDraft(s.path, (s.d = { ...s.d, project: { ...s.d.project, ...project } }));
   return finish(conn, () =>
     exchange(conn, s, async (now) => {
