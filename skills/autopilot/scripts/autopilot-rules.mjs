@@ -17,11 +17,13 @@ export const CODE_STAGES = Object.freeze(["build", "verify", "review"]);
 export const PLAN_TOOLS = Object.freeze(["report_run", "write_plan", "read_plan"]);
 
 /**
- * Fix rounds after a first review, whether a reviewer asked for the fix or a
- * check that is red because of the change did. Each is reviewed, so there are
- * at most four reviews. Verify may send work back to a fix as often.
+ * Reviews of one log that may ask for changes before a person has it, a check
+ * that is red because of the change counted as one: Logbook's own number
+ * (`to_person` in its reply). So there are at most two fixes between them.
  */
-export const FIX_ROUND_CAP = 3;
+export const REVIEW_CAP = 3;
+/** Fixes that verify may ask for, before there is a review. */
+export const VERIFY_FIXES = 3;
 
 /** Whatever is tried again ten minutes apart (a harness, a push, a refusal, a `hold`) is tried this often in all. */
 export const TRIES = 3;
@@ -229,8 +231,9 @@ export function parseStages(text) {
  * count to go by.
  *
  *   verdict    "ready" or "changes"
- *   reviews    how many verdicts there are so far, this one included. Every fix
- *              round ends in one, whatever it was for, so this counts them all
+ *   reviews    how many verdicts there are since the log was last sent back,
+ *              this one included. Every fix round ends in one, whatever it was
+ *              for, so this counts them all
  *   leftOnly   all that is still open was left to a person on purpose: no fix
  *              can answer that, and the run waits for them whatever the verdict
  *   checksRed  a check is red because of this change
@@ -239,7 +242,7 @@ export function afterReview({ verdict, reviews, leftOnly = false, checksRed = fa
   if (!VERDICTS.includes(verdict) || !Number.isInteger(reviews) || reviews < 1) return null;
   if (!checksRed && leftOnly) return { do: "package", state: "waiting_on_person" };
   if (!checksRed && verdict === "ready") return { do: "package", state: "ready_for_review" };
-  return reviews <= FIX_ROUND_CAP ? { do: "fix", state: "working" } : { do: "stop", state: "waiting_on_person" };
+  return reviews < REVIEW_CAP ? { do: "fix", state: "working" } : { do: "stop", state: "waiting_on_person" };
 }
 
 // ---------------------------------------------------------------------------

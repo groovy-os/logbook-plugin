@@ -191,8 +191,8 @@ readiness → research → plan → build → verify → review → package
 - **It asks on the log's run, never in the terminal,** and carries on with everything that
   doesn't depend on the answer. The pull request lists each question nobody answered with what
   it assumed.
-- **At most three fix rounds,** for the review and for checks that fail because of the change,
-  counted together. If something is still open after the third, it says
+- **At most three reviews,** with a fix between them, whether the reviewer asked for it or a check
+  that fails because of the change. If something is still open after the third, it says
   what is unresolved and stops with the pull request open. What it leaves to you on purpose
   (publishing, deleting, spending) is listed in the pull request, and the run then says it is
   waiting for you, not that it is ready.

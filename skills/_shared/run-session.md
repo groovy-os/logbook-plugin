@@ -199,8 +199,9 @@ subagents do is recorded on runs your session is not on, and never shows beside 
 must never be left to find an id: it could report as you, and be recorded as the lead's
 participant. Give each builder `<your session id>:<the first ref it builds>` (`…:LOG-42`),
 kept within 200 characters by cutting your own id's part, never the ref. Put it in the
-builder's dispatch and say there: pass it as `session` on the claim and on every report, and
-that you, its orchestrator, are on the log's run and build nothing. Two builders never share
+builder's dispatch and say there: pass it as `session` on the claim and on every report,
+that you, its orchestrator, are on the log's run and build nothing, and whether you have its pull
+request reviewed (it then doesn't call the run ready itself). Two builders never share
 an id, and none uses yours: when two builders each build a part of one log, add a short
 label of the part after the ref (`…:LOG-42:api` and `…:LOG-42:ui`; lowercase letters, digits
 and hyphens).
@@ -208,9 +209,9 @@ and hyphens).
 **A reviewer you dispatch gets no session id and joins no run.** It writes nothing to the
 log: you report its verdict. You still join the run of the log it reviews as lead first (or
 are on it already as its builder), so the review shows on a run your session is on.
-How to report the verdict (the step, each criterion, the state) is laid out once, in
-`logbook:loop`'s "Reporting the review into the run"; follow it from the block the reviewer
-returns, with your role on the call. When you made no join call (no `role` in the schema, no
+How to report the verdict, and what follows from the reply, is laid out once, in
+`review-report.md` beside this file; follow it from the block the reviewer returns, with your
+role on the call. When you made no join call (no `role` in the schema, no
 session id, or a join that did not land), leave the verdict report out as well, and say so
 once in your report to the person: the verdict is still in the reviewer's pull request
 comment.

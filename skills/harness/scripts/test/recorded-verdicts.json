@@ -1,0 +1,146 @@
+{
+ "schema": {
+  "description": "Your verdict as a reviewer of this run, recorded against you (this session's participant). With state, state must agree: ready_for_review with a pass; working with changes_requested when a fix goes on, ready_for_review with one that goes to the person.",
+  "type": "object",
+  "properties": {
+   "round": { "type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991, "description": "The round you reviewed: the reply's round, or 1 when it has none. Changes requested below the round cap, and a person's send back, open the next."
+   },
+   "verdict": { "type": "string", "enum": [ "pass", "changes_requested" ]
+   },
+   "summary": { "type": "string", "minLength": 1, "description": "What you found, at most 1000 characters."
+   },
+   "required_changes": { "description": "What must change, one item each (at most 20, each at most 500 characters). At least one with changes_requested; none with pass.", "type": "array", "items": { "type": "string", "minLength": 1 }
+   },
+   "advice": { "description": "Suggestions that need not block (at most 10, each at most 500 characters).", "type": "array", "items": { "type": "string", "minLength": 1 }
+   },
+   "commit": { "description": "The full id of the commit you read, kept as your word; leave it out when unknown. The same verdict sent again without it keeps it, the opposite one doesn't.", "type": "string"
+   }
+  },
+  "required": [
+   "round",
+   "verdict",
+   "summary"
+  ]
+ },
+ "cases": {
+  "passes at once": {
+   "rows": [ { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }, { "round": 1, "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed."
+   ]
+  },
+  "fails twice, and then passes": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "done", "mac": "3 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: passed."
+   ]
+  },
+  "fails three times": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "held review_failed", "mac": "3 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  },
+  "--max-rounds 1": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "run": [ "waiting_on_person", 2 ], "queue": "held review_failed", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
+  "--max-rounds 2": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "run": [ "waiting_on_person", 3 ], "queue": "held review_failed", "mac": "3 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested."
+   ]
+  },
+  "--max-rounds 5, in a batch somebody watches": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 4, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "opened": 4 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }, { "round": 5, "review": { "round": 4, "verdict": "changes_requested", "recorded": "new", "opened": 5 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 5 ], "queue": "running", "mac": "5 none" }, { "round": 5, "review": { "round": 5, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 5 ], "queue": "running", "mac": "5 changes_requested" }, { "round": 5, "run": [ "ready_for_review", 5 ], "queue": "held review_failed", "mac": "5 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested.", "LOG-1 was reviewed by claude (Ana), round 4: changes requested.", "LOG-1 was reviewed by claude (Ana), round 5: changes requested."
+   ]
+  },
+  "a person sends it back after the third, and it is counted anew": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "held review_failed", "mac": "3 changes_requested" }, { "press": "send back" }, { "press": "start" }, { "round": 4, "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }, { "round": 5, "review": { "round": 4, "verdict": "changes_requested", "recorded": "new", "opened": 5 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 5 ], "queue": "running", "mac": "5 none" }, { "round": 6, "review": { "round": 5, "verdict": "changes_requested", "recorded": "new", "opened": 6 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 6 ], "queue": "running", "mac": "6 none" }, { "round": 6, "review": { "round": 6, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 6 ], "queue": "running", "mac": "6 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested.", "LOG-1 was reviewed by claude (Ana), round 4: changes requested.", "LOG-1 was reviewed by claude (Ana), round 5: changes requested.", "LOG-1 was reviewed by claude (Ana), round 6: changes requested."
+   ]
+  },
+  "the agent that drives its project sends it back after the third": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "held review_failed", "mac": "3 changes_requested" }, { "press": "driver" }, { "press": "start" }, { "round": 4, "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }, { "round": 5, "review": { "round": 4, "verdict": "changes_requested", "recorded": "new", "opened": 5 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 5 ], "queue": "running", "mac": "5 none" }, { "round": 5, "review": { "round": 5, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 5 ], "queue": "done", "mac": "5 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested.", "LOG-1 was reviewed by claude (Ana), round 4: changes requested.", "LOG-1 was reviewed by claude (Ana), round 5: passed."
+   ]
+  },
+  "passes, with a part left for a person": {
+   "rows": [ { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }, { "round": 1, "run": [ "waiting_on_person", 1 ], "queue": "done", "wont_build": "not_ready", "mac": "1 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed."
+   ]
+  },
+  "asks for changes, and all of them are a person's": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "run": [ "waiting_on_person", 2 ], "queue": "held review_failed", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
+  "the answers are lost, and each is sent again": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "unchanged" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "unchanged" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  },
+  "the answer to a pass is lost": {
+   "rows": [ { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }, { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "unchanged" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed."
+   ]
+  },
+  "the answer to the third is lost, and it goes on": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 4, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "opened": 4 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }, { "round": 4, "review": { "round": 3, "verdict": "changes_requested", "recorded": "unchanged" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  },
+  "a lead reports for a builder with an id of its own": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "held review_failed", "mac": "3 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  },
+  "it was sent back while the reviewer read": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "ready_for_review", 3 ], "queue": "held review_failed", "mac": "3 changes_requested" }, { "press": "send back" }, { "press": "start" }, { "round": 4, "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }, { "error": "round_closed", "message": "Round 3 is over: Ana sent the run back, and the run is on round 4. Review round 4. Nothing was written.", "run": [ "working", 4 ], "queue": "running", "mac": "4 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  },
+  "a round that isn't there yet": {
+   "rows": [ { "error": "no_such_round", "message": "This run is on round 1; there is no round 4 yet: a round opens when a reviewer asks for changes (below round 3) or the run is sent back. Nothing was written.", "run": [ "working", 1 ], "queue": "running", "mac": "1 none" }, { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
+  "ready for review while the review is still to come": {
+   "rows": [ { "round": 1, "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 none" }, { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "done", "wont_build": "not_ready", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
+  "two reviewers in one round, each sent by itself": {
+   "rows": [ { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }, { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "replaced", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "done", "wont_build": "not_ready", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed.", "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
+  "waiting on a person, beside the verdict": {
+   "rows": [ { "error": "validation_failed", "message": "state \"waiting_on_person\" disagrees with the verdict: changes requested on round 1 opens round 2, so the run is \"working\"; send no state, or that one. Nothing was written.", "run": [ "working", 1 ], "queue": "running", "mac": "1 none" }, { "error": "validation_failed", "message": "state \"waiting_on_person\" disagrees with the verdict: a pass report takes no state, or \"ready_for_review\". Nothing was written.", "run": [ "working", 1 ], "queue": "running", "mac": "1 none" }
+   ],
+   "lines": []
+  },
+  "working, in a report after the third": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "working", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "working", 3 ], "queue": "running", "mac": "3 changes_requested" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed by claude (Ana), round 2: changes requested.", "LOG-1 was reviewed by claude (Ana), round 3: changes requested."
+   ]
+  }
+ }
+}

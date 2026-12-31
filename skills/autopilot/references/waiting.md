@@ -47,5 +47,5 @@ Nothing here goes round without a limit. When one is reached, stop, unless it sa
 | a critic or a reviewer that returns nothing | after a second one; without a critique you go on |
 | a check that fails in build | the third time for the same reason, or at build step 5's time budget |
 | from verify back to a fix | after three fixes |
-| review, and checks that are red because of the change | after three fix rounds together, so four reviews |
+| review, and checks that are red because of the change | after three reviews together, so two fix rounds; sooner when Logbook hands the log to a person |
 | checks that still run | after 30 minutes; you go on, and say so |
