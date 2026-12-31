@@ -104,7 +104,7 @@ test("the single-writer rule lists report_run among the orchestrator's writes an
 
 test("how a review is reported is the shared page's, and the loop has no row of its own for it", () => {
   const text = section(loop, RUN);
-  assert.match(text, /\*\*How a review is reported:\*\* `\.\.\/_shared\/run-session\.md` \("How a review is told, and who calls the run ready"\) says which page is yours, `review-report\.md` or `review-step\.md` beside it\. Read that one when you dispatch the first reviewer, and follow it wherever step 3 or 4 says "report the review"\. Never report one in both forms\./);
+  assert.match(text, /\*\*How a review is reported:\*\* `\.\.\/_shared\/run-session\.md` \("How a review is told, and who calls the run ready"\) says which page is yours, `review-report\.md` or `review-step\.md` beside it\. Read that one when you dispatch the first reviewer, and follow it wherever step 3 or 4 says "report the review"\./);
   assert.deepEqual(rows().filter((cells) => cells[1] === "`review`"), []);
   assert.match(text, /\*\*Every step carries a `key`\*\*/);
   assert.match(text, /A key names one event and is never used for another\./);
@@ -122,7 +122,7 @@ test("at the cap: a note saying why, and the state the shared page gives", () =>
   assert.equal(r.state, "as your page says");
   // one stop each: a verdict and then its stop, or one call with the step
   assert.match(step(3), /\(Told as a step, the review that reaches the cap goes out in step 4's one call, and not here\.\)/);
-  assert.match(step(4), /→ report_run: stop the unit as your page says, with the stuck `note` above\. By `review-report\.md` \("Stopping"\) that is a call for you and one for the builder; by `review-step\.md` it is part of the one call that reports the review\./);
+  assert.match(step(4), /→ report_run: stop the unit as your page says, with the stuck `note` above\./);
   // The only time format the section gives is the key's, which the server refuses as `at`.
   assert.doesNotMatch(section(loop, RUN), /`at`/);
 });
@@ -179,7 +179,7 @@ test("a failed report_run never fails or holds the loop", () => {
   assert.match(text, /\*\*A failed `report_run` never fails or holds the loop\.\*\*/);
   for (const code of ["no_open_run", "in_another_run", "validation_failed", "not_found", "conflict"]) assert.ok(text.includes(`\`${code}\``), code);
   assert.match(text, /On `validation_failed`, fix what the message names and send it once more\./);
-  assert.match(text, /try once more at most \(a verdict and a key are each kept once, so that is safe\), then carry on with the loop by your own count: never set `status=stuck` for it, delay a fix round or stop the batch/);
+  assert.match(text, /try once more at most \(each is kept once, so that is safe\), then carry on with the loop by your own count: never set `status=stuck` for it, delay a fix round or stop the batch/);
   assert.match(text, /Say in the Step 4 summary which reports did not land and why\./);
 });
 

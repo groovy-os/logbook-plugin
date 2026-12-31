@@ -142,6 +142,18 @@
    ],
    "lines": []
   },
+  "a pass while something is left to fix": {
+   "rows": [ { "round": 1, "review": { "round": 1, "verdict": "pass", "recorded": "new" }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }, { "round": 1, "run": [ "ready_for_review", 1 ], "queue": "done", "mac": "1 pass" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed."
+   ]
+  },
+  "the stop before the verdict": {
+   "rows": [ { "round": 1, "run": [ "waiting_on_person", 1 ], "queue": "running", "mac": "1 none" }, { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
+   ]
+  },
   "working, in a report after the third": {
    "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 3, "review": { "round": 2, "verdict": "changes_requested", "recorded": "new", "opened": 3 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 3 ], "queue": "running", "mac": "3 none" }, { "round": 3, "review": { "round": 3, "verdict": "changes_requested", "recorded": "new", "to_person": true }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "ready_for_review", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "working", 3 ], "queue": "running", "mac": "3 changes_requested" }, { "round": 3, "run": [ "working", 3 ], "queue": "running", "mac": "3 changes_requested" }
    ],

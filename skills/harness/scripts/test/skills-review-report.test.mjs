@@ -121,7 +121,7 @@ describe("the call the page shows", () => {
     for (const k of ["required_changes", "advice"]) {
       const [, many, long] = fields[k].description.match(/at most (\d+), each at most (\d+) characters/);
       assert.match(text, new RegExp(`\`${k}\`: [^\`]*At most ${many}\\.`));
-      assert.ok(text.includes(`A line may have ${long} characters, and a call over any limit is refused whole`));
+      assert.ok(text.includes(`A line may have ${long} characters. A call over any limit is refused whole (\`validation_failed\`): cut a line at its end, or make the last of too many \`<n> more in the pull request's comment\`, and send it again.`));
     }
     assert.ok(call.review.summary.startsWith("From the reviewer of PR #34: "));
   });
@@ -139,13 +139,23 @@ test("as a step it is told as it always was", () => {
     "**The key** is `<ref>:review:pr<PR number>:round<n>`.",
     "one reads `1 blocking finding`",
     "at most 300 characters: cut the quoted finding, never the verdict, the round or the count.",
-    "**Stop after three failed reviews,** or at the limit you were given. The same call then has `state: \"waiting_on_person\"` in place of `working`, and a step `note` last in its `steps` that says what is unresolved (key `<ref>:note:pr<PR number>:stuck`), so it is the run's newest step. That one call is the whole stop: no second note, and no `session_ended`.",
+    // a reviewer whom a person asked sends `working`, whatever came before
+    "**You dispatched the reviewer: stop after three failed reviews,** or at your limit. The same call then has `state: \"waiting_on_person\"` in place of `working`, and a step `note` last in its `steps` that says what is unresolved (key `<ref>:note:pr<PR number>:stuck`), so it is the newest. That is the whole stop, without `session_ended`; only `logbook:autopilot` then ends as its page says.",
     "opening `Review: `, cut to 500 characters. `risks` replaces the stored list and the builder's own are in it, so read them just before: call `report_run` with that log's `ref` and who is reporting, and nothing else, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50; the builder's come first. If the read did not land, leave `risks` out: never send a list that would drop the builder's.",
     "one shared run gets the step, the risks and the state once, on the first log's `ref`: a second list would replace the first.",
   ]) assert.ok(flat(step).includes(words), words);
   // a session reads one of the two pages, so neither tells the other's form
   assert.doesNotMatch(step, /required_changes|to_person|`opened`/);
   assert.doesNotMatch(page, /Review round <n> of PR|\| `ready_for_review` \|/);
+});
+
+test("all that must change is in the verdict, for it is what the next builder is handed", () => {
+  says("The verdict", "`required_changes`: **every** Must fix line, those that name a criterion too: the next builder is handed this list. At most 20. None with a pass.");
+  assert.match(schema.properties.required_changes.description, /What must change, one item each/);
+});
+
+test("a fused cluster: a shared run gets the verdict once, a run of its own gets all of it", () => {
+  says("A fused cluster", "Logs that share one run (`run.id` in a reply says so) get the verdict once, on the first log's `ref`; on each other log's `ref` send only its criteria. Where each log has its own run, every log's `ref` gets the same verdict, the stop and its own criteria, each with that run's own round: read it, with the `ref`, who is reporting and nothing else, before the review.");
 });
 
 test("the criteria go the same way in both forms", () => {
@@ -156,7 +166,9 @@ test("the criteria go the same way in both forms", () => {
 });
 
 test("the round is the run's own from when the reviewer started, and the commit is the reviewer's word", () => {
-  says("The verdict", "keep the `round` in the reply to what you report then, your step `subagent` or your join (1 when it has none). That is the run's round, and the verdict is about it, whatever number the reviewer's comment carries.");
+  says("The verdict", "keep the `round` in the reply to what you report then, your step `subagent` or your join (1 when it has none). That is the run's round, and the verdict's, whatever number the reviewer's comment carries.");
+  // a verdict on work that is over, sent for the round that is open, would finish it: skills-ready.test.mjs plays it
+  says("The verdict", "**`round_closed`:** the log was sent back, or reviewed, while the reviewer read. The verdict is about work that is over: never send it for another round. `run.round` says what is asked now.");
   says("The verdict", "`commit`: the block's `COMMIT:` line. Without one, leave it out; never put in one you looked up yourself.");
   const block = skill("review/SKILL.md").match(/```\nVERDICT:[\s\S]*?```/)[0].split("\n");
   assert.ok(block.includes("COMMIT: <the full id of the commit you read>"));
@@ -166,7 +178,7 @@ test("the round is the run's own from when the reviewer started, and the commit 
 test("a stop: after the third with no state, before it with one, and for every agent of theirs on the log", () => {
   says("Stopping", "**after `to_person`: with no `state`.**");
   says("Stopping", "(after a pass too): with `state: \"waiting_on_person\"`.");
-  says("Stopping", "**The queue lets go of a refused log only when every agent of yours on it has ended.** If you handed the builder a session id, send `report_run(ref, session: <that id>, session_ended: true)` for it too, once it has returned.");
+  says("Stopping", "**The queue lets go of a stopped log only when every agent of yours on it has ended.** Send `report_run(ref, session: <id>, session_ended: true)` for the id you gave the builder too, once it has returned, and for your own when your reports go out under the builder's.");
 });
 
 test("the number of failed reviews is one: Logbook's, the loop's, autopilot's and the project driver's", () => {
@@ -175,7 +187,7 @@ test("the number of failed reviews is one: Logbook's, the loop's, autopilot's an
   assert.deepEqual([REVIEW_CAP, LIMITS.rounds], [third, third]);
   const loop = skill("loop/SKILL.md");
   assert.match(loop, /The cap is \*\*3 failed reviews\*\* by default, so at most two fix rounds; `--max-rounds N` makes it N, and more than 3 is for a batch somebody watches\./);
-  says("What follows", "Logbook hands the log to a person after three failed reviews in a row, counted from when it was last sent back");
+  says("What follows", "Logbook hands the log to a person after three failed reviews in a row, counted from its last send back");
   for (const file of ["loop/SKILL.md", "build/SKILL.md", "autopilot/SKILL.md", "autopilot/references/waiting.md", "autopilot/references/plan-format.md", "autopilot/references/code-to-pull-request.md", "../README.md"]) assert.doesNotMatch(skill(file), /three fix rounds|3 fix rounds|four reviews|3-round cap/i, file);
 });
 
@@ -195,7 +207,7 @@ test("one page says which form it is, and the others send there", () => {
 });
 
 test("nothing calls a verdict proof, and a dispatched reviewer still reports nothing", () => {
-  assert.match(flat(page), /What you send is your word about what a reviewer found\. Never call it proof, here or anywhere\./);
+  assert.match(flat(page), /What you send is your word about what a reviewer found\. Never call it proof\./);
   assert.match(flat(step), /What you send is your word about what a reviewer found: never call it proof\./);
   for (const text of [page, step]) assert.match(flat(text), /A dispatched reviewer reports nothing\./);
   assert.match(skill("loop/SKILL.md"), /What a reviewer said is your word about it, never proof that the work is right\./);

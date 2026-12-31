@@ -60,9 +60,9 @@ Load the harness's `build` stage. Then build steps 3 to 5, following the plan's 
 **In:** the review's `state=`: `ready_for_review`, or `waiting_on_person` when parts were left for a person.
 
 1. Bring the pull request's text up to date, so it stands alone: what changed for the person using it, the criteria, **Assumed**, **Not done**, **Red before this started**, and how the checks stand (passed, failed, still running).
-2. **After a READY that you record as a verdict, send the pass now,** in a call of its own. It lets go of the log, so nothing may be left to fix. One told as a step was sent in review: send nothing here.
+2. **After a READY that you record as a verdict, send the pass now:** it lets go of the log, so nothing may be left to fix. **Refused with `round_closed`, nothing is ready:** do what `run.round` asks, then go back to review. (Told as a step, it went out there already.)
 3. One last report: `summary`, any criterion that changed since the review, `risks` (the stored list, read first with a `report_run` that has only the `ref` and your `session`, and each assumption), `touches`, `pr`, `package` done, that `state`, `session_ended: true`. With `waiting_on_person`, the summary's first words say what the person has to do. Never put the verdict in this call: with a pass, Logbook takes no state but `ready_for_review`. **When the plan has no package stage,** do all of this the same, leave the stage out, and add `--packaged` when you ask with the reply. This is the run's end: ask the script with its reply, and send no other ("Ending").
-4. Leave the log open and the pull request unmerged. Both are a person's to finish.
+4. Leave the log open and the pull request unmerged.
 
 **Out and done when:** the run has that state, and the pull request can be judged without asking you anything.
 **If the report fails:** three tries in all, ten minutes apart; then put the same words in a note on the log.

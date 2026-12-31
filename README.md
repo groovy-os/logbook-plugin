@@ -169,7 +169,9 @@ step), for the loop, the builder, autopilot and a review you ask for yourself.
 **Who calls a run ready for review** hangs on that, for a queue takes a ready run as finished. Where
 the review will be recorded, its pass does, and until then the run stays at work. Anywhere else the
 builder does when its pull request opens, as before. Only the agent that starts the builder knows
-which it will be, so it tells the builder. `skills/_shared/run-session.md` has the rule.
+which it will be, so it tells the builder. When nobody can be had to review, work that was never
+turned down is called ready all the same, with a note that says so (never by autopilot); work that was
+turned down or sent back waits for a person. `skills/_shared/run-session.md` has the rule.
 
 **Three failed reviews and a log goes to a person,** in the skills as in Logbook: at most two fix
 rounds. `/logbook:loop … --max-rounds N` makes it N failed reviews; more than 3 is for a batch

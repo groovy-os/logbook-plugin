@@ -1,17 +1,16 @@
 # Recording a review as a verdict
 
-Read this once a reviewer is about to be started, and only where `run-session.md` ("How a review
-is told, and who calls the run ready") sends you here. It is for whoever dispatches a reviewer
-(`logbook:loop`, `logbook:build`, `logbook:autopilot`, or an agent in no skill), who reports from
-the block the reviewer returns; and, down to "What follows", for a reviewer whom a person asked
-directly, who reports its own. A dispatched reviewer reports nothing.
+Read this when a reviewer is about to be started, only where `run-session.md` ("How a review
+is told, and who calls the run ready") sends you here. It is for whoever dispatches a reviewer, in
+any skill or none, who reports from the block the reviewer returns; and, down to "What follows", for
+a reviewer whom a person asked directly, who reports its own. A dispatched reviewer reports nothing.
 
-What you send is your word about what a reviewer found. Never call it proof, here or anywhere.
+What you send is your word about what a reviewer found. Never call it proof.
 
 ## The verdict
 
 **When you start the reviewer,** keep the `round` in the reply to what you report then, your step
-`subagent` or your join (1 when it has none). That is the run's round, and the verdict is about it,
+`subagent` or your join (1 when it has none). That is the run's round, and the verdict's,
 whatever number the reviewer's comment carries.
 
 **When it returns,** before you act on what it says, one call with your `session` (and your role,
@@ -41,8 +40,9 @@ if you have one):
   yourself.
 - `criteria`: as "Criteria" below says.
 
-A line may have 500 characters, and a call over any limit is refused whole: cut a line at its end,
-and when there are too many, make the last one `<n> more in the pull request's comment`.
+A line may have 500 characters. A call over any limit is refused whole (`validation_failed`): cut a
+line at its end, or make the last of too many `<n> more in the pull request's comment`, and send it
+again.
 
 **Nothing else goes in this call:** no `state`, no `review` step, no `risks`. Logbook sets the
 state, writes the round's steps and tells the project's conversation itself.
@@ -65,12 +65,19 @@ In a fused cluster the reviewer returns a criterion with its log's ref in front 
 `matched: false` matched no task: as a verdict it is among the required changes already; as a step,
 send it as a risk.
 
+## A fused cluster
+
+Logs that share one run (`run.id` in a reply says so) get the verdict once, on the first log's `ref`;
+on each other log's `ref` send only its criteria. Where each log has its own run, every log's `ref`
+gets the same verdict, the stop and its own criteria, each with that run's own round: read it, with the
+`ref`, who is reporting and nothing else, before the review.
+
 ## What follows
 
 | `reported.review` in the reply | Do |
 |---|---|
 | `opened` | fix it, then start a new reviewer, for the round it names |
-| `to_person: true` | **stop:** Logbook hands the log to a person after three failed reviews in a row, counted from when it was last sent back |
+| `to_person: true` | **stop:** Logbook hands the log to a person after three failed reviews in a row, counted from its last send back |
 | neither, after a pass | done |
 | `recorded: "unchanged"`, for changes requested | it had arrived before: a `round` in the reply above the one you reviewed means `opened`, the same one means `to_person` |
 
@@ -84,27 +91,20 @@ send it as a risk.
 - **Going on after the third** is only for a batch started with `--max-rounds` above 3: from the
   third failed review on, each one that you will fix carries `state: "working"` in the same call.
   Never send `working` in a later report to get past `to_person`.
-- **You dispatched the builder too, and your verdict won't land under your own id** (another
-  refusal, or no answer twice): send it, and all you still report on this log, under the id you gave
-  the builder, without a role, as it would for a reviewer of its own. The builder waits for the pass,
-  so nobody else calls the run ready. If that doesn't land either, tell the person.
+- **You dispatched the builder too, and a report won't land under your own id** (the run takes no
+  more sessions, another refusal not named above, or no answer twice): send it, and all you still
+  report on this log, under the id you gave the builder, without a role. The builder waits for the
+  pass, so nobody else calls the run ready. If that doesn't land either, tell the person.
 
 ## Stopping
 
-**Send the verdict first,** then one more call with a step `note` that says what is unresolved (key
-`<ref>:note:pr<PR number>:stuck`) and `session_ended: true`:
+**Send the verdict first, if there is one,** then one more call with a step `note` that says what is
+unresolved (key `<ref>:note:pr<PR number>:stuck`) and `session_ended: true`:
 
-- **after `to_person`: with no `state`.** The run already waits for a person, who can send it back.
-- **at a limit of your own, when you are stuck, or with a part left for a person** (after a pass
-  too): with `state: "waiting_on_person"`.
+- **after `to_person`: with no `state`.** The run already waits for a person.
+- **at a limit of your own, when you are stuck, when nobody reviews the fix, or with a part left for a
+  person** (after a pass too): with `state: "waiting_on_person"`.
 
-**The queue lets go of a refused log only when every agent of yours on it has ended.** If you handed
-the builder a session id, send `report_run(ref, session: <that id>, session_ended: true)` for it too,
-once it has returned.
-
-## A fused cluster
-
-Logs that share one run (`run.id` in a reply says so) get the verdict once, on the first log's `ref`;
-on each other log's `ref` send only its criteria. Where each log has its own run, every log's `ref`
-gets the verdict, the stop and its own criteria, each with that run's own round: read it, with the
-`ref`, who is reporting and nothing else, when you start the reviewer.
+**The queue lets go of a stopped log only when every agent of yours on it has ended.** Send
+`report_run(ref, session: <id>, session_ended: true)` for the id you gave the builder too, once it has
+returned, and for your own when your reports go out under the builder's.

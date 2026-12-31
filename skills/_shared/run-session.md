@@ -101,14 +101,18 @@ A queue takes `ready_for_review` as finished, for good. So who says it hangs on 
 
 | The pull request's review | Who says `ready_for_review` |
 |---|---|
-| will be recorded as a verdict | the pass, by itself. Until then the run stays `working` |
-| is told as a step, or not at all, or nobody reviews it | the builder, when the pull request opens, as before there were verdicts |
+| will be recorded as a verdict | the pass. Until then the run stays `working` |
+| is told as a step, or not at all, or nobody reviews it | the builder, when the pull request opens, as before verdicts |
 
-**A verdict was to come, and none does** (no reviewer could be started, or none came back): then
-whoever was to record it says `ready_for_review`, with a step `note` that nobody reviewed it (if
-your own id is refused, under the one you gave the builder). Nobody else will, and an hour later a
-queue holds the log as gone quiet. `logbook:autopilot` alone differs, in both forms: it says ready
-in its last stage, and never without a review.
+**A verdict was to come, and none does** (no reviewer can be started, or two didn't come
+back):
+
+- **No reviewer ever asked for changes, and nobody sent the log back** (no reply has `run.round`):
+  whoever was to record it says `ready_for_review`, with a step `note` that nobody reviewed it.
+- **Else never:** a queue would take refused work as finished. Stop, by "Stopping" in
+  `review-report.md`.
+
+`logbook:autopilot` says ready only in its last stage, in both forms, and never without a review.
 
 ## What the plugin's hooks send on their own
 

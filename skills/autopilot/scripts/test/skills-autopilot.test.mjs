@@ -361,7 +361,7 @@ test("changes requested is recorded at once, and a pass only once nothing is lef
   assert.ok(existsSync(resolve(SKILL_DIR, "references", "../../_shared/run-session.md")));
   assert.match(text, /`do=fix`: after a READY, say in a step `note` which check is red\./);
   const last = stage("package");
-  const pass = last.indexOf("**After a READY that you record as a verdict, send the pass now,** in a call of its own.");
+  const pass = last.indexOf("**After a READY that you record as a verdict, send the pass now:** it lets go of the log");
   assert.ok(pass > 0 && pass < last.indexOf("One last report:"), "the pass comes before the last report");
   assert.match(section("Reporting a stage"), /The pass says it too: send it in package\./);
 });
