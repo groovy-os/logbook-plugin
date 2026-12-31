@@ -107,8 +107,8 @@ A queue takes `ready_for_review` as finished, for good. So who says it hangs on 
 **A verdict was to come, and none does** (no reviewer could be started, or none came back): then
 whoever was to record it says `ready_for_review`, with a step `note` that nobody reviewed it (if
 your own id is refused, under the one you gave the builder). Nobody else will, and an hour later a
-queue holds the log as gone quiet. `logbook:autopilot` alone
-differs, in both forms: it says ready in its last stage, and never without a review.
+queue holds the log as gone quiet. `logbook:autopilot` alone differs, in both forms: it says ready
+in its last stage, and never without a review.
 
 ## What the plugin's hooks send on their own
 
@@ -232,8 +232,9 @@ and hyphens).
 know how the review will be told, so say one of two things:
 
 - **"I have it reviewed, so start no reviewer. The pass calls the run ready: report `working` when
-  the pull request opens."** Only when you will record a verdict: that is your form ("How a review is told, and who
-  calls the run ready"), and you claimed the log or the schema has `role`, so you can be on its run.
+  the pull request opens."** Only when you will record a verdict: that is your form ("How a review
+  is told, and who calls the run ready"), and you claimed the log or the schema has `role`, so you
+  can be on its run.
 - **"I have it reviewed, so start no reviewer. Call the run ready when the pull request opens."**
   In every other case.
 
