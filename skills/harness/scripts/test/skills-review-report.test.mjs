@@ -186,6 +186,8 @@ test("one page has the rule, and the others send there", () => {
     assert.ok(existsSync(new URL(path, new URL(`../../../${file}`, import.meta.url))), `${file}: ${path}`);
     // none of them says a second time what a verdict's fields or a step's text are
     assert.doesNotMatch(text, /required_changes|Review round <n> of PR|opening `Review: `/, file);
+    // nor sends anybody to the loop for what is not there any more
+    assert.doesNotMatch(text, /(risks|criteria|verdict|stored list)[^.\n]*as the loop skill/, file);
   }
 });
 
