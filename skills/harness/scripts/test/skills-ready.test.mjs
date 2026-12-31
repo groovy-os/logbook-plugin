@@ -45,6 +45,7 @@ describe("each way a builder is started: who says ready, and what the queue make
     const { rows, later } = recorded.ways[nameOf(w)][end];
     const sent = reports(w, ends);
     assert.deepEqual(rows.map((r) => r.who), sent.map(([who]) => who), "recorded with these reports");
+    for (const [i, [, what]] of sent.entries()) if (what.state && !rows[i].error) assert.equal(rows[i].state, what.state, `report ${i}: the state it was recorded with`);
     // only a dispatcher that can't get on the run is ever refused
     assert.deepEqual([...new Set(rows.filter((r) => r.error).map((r) => r.who))], w.join === "refused" ? ["lead"] : []);
     const first = rows.findIndex((r) => r.state === "ready_for_review");
