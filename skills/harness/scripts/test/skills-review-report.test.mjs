@@ -46,8 +46,8 @@ describe("each verdict, and what follows: the table, a real Logbook and the page
     }
   });
   test("the page's table has each of those answers, with what to do", () => {
-    const rows = [...section("What follows").matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(1).map((m) => m[1]);
-    assert.deepEqual(rows, ["`opened`", "`to_person: true`", "neither, after a pass", '`recorded: "unchanged"`, for changes requested']);
+    const rows = [...section("What follows").matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(1).map((m) => [m[1], /^(fix it|\*\*stop:\*\*|done|it had arrived before)/.exec(m[2])?.[0]]);
+    assert.deepEqual(rows, [["`opened`", "fix it"], ["`to_person: true`", "**stop:**"], ["neither, after a pass", "done"], ['`recorded: "unchanged"`, for changes requested', "it had arrived before"]]);
     says("What follows", "a `round` in the reply above the one you reviewed means `opened`, the same one means `to_person`");
     for (const code of ["round_closed", "no_such_round"]) assert.ok(section("What follows").includes(`**\`${code}\`:**`) && CASES.some((c) => JSON.stringify(c.does).includes(`refused ${code}`)), code);
     says("What follows", "**No answer, or a timeout:** send the same call again, word for word. It is kept once.");

@@ -451,8 +451,7 @@ export class Driver {
     if (open.length) {
       d.closed = this.iso();
       await this.save();
-      const ids = open.map((q) => q.id);
-      const isBack = await this.acts.withdraw({ log: ref, questions: ids }).catch(none((e) => (this.keeps(ref, ids, e), (this.st.refused[ref] = "its question is still open, and Logbook doesn't let me take that back"))));
+      const isBack = await this.acts.withdraw({ log: ref, questions: open.map((q) => q.id) }).catch(none(() => (this.st.refused[ref] = "its question is still open, and Logbook doesn't let me take that back")));
       if (!isBack) return null;
     }
     const settled = this.st.decisions.findLast((x) => x.kind === "settle" && x.log === ref)?.at;

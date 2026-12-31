@@ -938,7 +938,9 @@ describe("what it posts is so in that moment", () => {
         await command(p, { minutes: 0, about: r.item.id, given: { verdict: "follow", why: "They say it.", reply: "It is built again.", do: [{ release: "LOG-1" }] } });
       }
       await until(p, waiting(p));
-      while (p.start().log !== "LOG-1");
+      let b;
+      while ((b = p.start()).log !== "LOG-1");
+      report(p, "LOG-1", b.session, { state: "working" }); // and says so before the driver looks
       await command(p, { minutes: 4 });
       assert.equal(p.log("LOG-1").status, "in_progress", how);
       // what a person marks after that is theirs

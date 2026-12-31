@@ -158,7 +158,7 @@ export function broughtUp(w, st, at) {
     const other = (kind) => (w.build.state === "stopped" ? is === "done" : is !== kind);
     for (const d of st.decisions.filter((x) => ["aside", "left"].includes(x.kind) && x.done && !x.lifted && x.build === w.build.id && x.log === l.ref && (other(x.kind) || w.runs[l.ref]?.came > ms(x.at)))) changed = takenUp(w, st, d, at);
     // what a person had to do is done; a log that is with a teammate may be a person's again once it was read
-    for (const d of ofBuild(st, w, "need", l.ref).filter((x) => !x.over && !/^(plan|open)-/.test(x.what) && is !== "itself" && !(is === "person" && x.what === (code ?? l.queue ?? "none")))) [d.over, changed] = [true, true];
+    for (const d of ofBuild(st, w, "need", l.ref).filter((x) => !x.over && !x.what.startsWith("plan-") && is !== "itself" && !(is === "person" && x.what === (code ?? l.queue ?? "none")))) [d.over, changed] = [true, true];
     const since = st.built[l.ref];
     // what a new build makes of a log that was built before is newBuild's to say
     if (isBuilt(l) === Boolean(since) || st.build !== w.build.id) continue;

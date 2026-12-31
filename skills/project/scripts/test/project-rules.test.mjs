@@ -379,6 +379,11 @@ describe("failed rounds: how often a log is tried, and what is told then", () =>
     ["the same, and its builder is still there: it says next what is unresolved", ["not_ready", { round: 3, state: "ready_for_review", working: true }, state(c(3, { recorded: true }))], "wait"],
     ["the second did, and its builder calls it ready while the next review is on its way", ["not_ready", { round: 3, state: "ready_for_review", working: true }, state(c(2, { recorded: true }))], "wait"],
     ["the same, and a person had it built once more: it is ready again", [null, { round: 4, state: "ready_for_review" }, state(c(3, { recorded: true }))], "wait"],
+    ["the same, marked stuck by the driver from before", ["not_ready", { round: 3, state: "ready_for_review", working: true }, state(c(3, { recorded: true })), [log(1, "done", { status: "stuck" })]], "wait"],
+    ["the third was told as a step, and its builder calls it ready while the next is on its way", [null, { round: 3, state: "ready_for_review" }, state(c(3)), [log(1, "running")]], "wait"],
+    ["the third was recorded, the next round is open, and its builder calls that one ready", [null, { round: 4, state: "ready_for_review" }, state(c(3, { recorded: true })), [log(1, "running")]], "wait"],
+    ["Logbook holds it for its review, and somebody is at work on it", [null, { round: 2, working: true }, state(c(1, { recorded: true })), [log(1, "held", { code: "review_failed" })]], "wait"],
+    ["the same, and nobody is", [null, { round: 2 }, state(c(1, { recorded: true })), [log(1, "held", { code: "review_failed" })]], "judge stuck"],
     ["three did, and somebody had it built again since", ["quiet", {}, state({ ...c(3), began: { "LOG-1": ago(20) } })], "judge stuck"],
     ["Logbook won't take it back", ["quiet", {}, state({ refused: { "LOG-1": "a person holds it" } })], "make aside aside"],
     ["agents sent it back three times, which is all Logbook takes", ["quiet", {}, state({ decisions: [1, 2, 3].map((n) => ({ id: `s${n}`, kind: n === 1 ? "post" : "stuck", log: "LOG-1", build: "b1", verdict: "again", sent: ["LOG-1"], at: ago(9), done: true })) })], "make aside aside"],
@@ -390,6 +395,10 @@ describe("failed rounds: how often a log is tried, and what is told then", () =>
   test("an agent's own reason is what is told, also after three failed reviews", () => {
     const st = state({ ...c(3), decisions: [{ id: "s", kind: "stuck", log: "LOG-1", build: "b1", verdict: "aside", why: "A person has to give the mail service's key.", at: ago(9), done: true }] });
     assert.ok(post(["quiet", { words: "Stuck at the cap." }, st]).startsWith("I set LOG-1 aside: A person has to give the mail service's key. To have it built again,"));
+  });
+  test("where its builder said nothing after its last review, that review is the reason", () => {
+    const [w, st] = stuck("not_ready", { round: 3, state: "ready_for_review" }, state(c(3, { recorded: true })));
+    assert.equal(standing(w, st, w.build.logs[0]).message, "its last review asked for changes again");
   });
   test("the script's own reason says what it counted, with its builder's last words", () => {
     assert.ok(post(["not_ready", { state: "waiting_on_person", words: "Stuck at the cap: it pays twice." }, state(c(3))]).startsWith('I set LOG-1 aside: its reviews asked for changes 3 times. Its builder\'s last words: "Stuck at the cap: it pays twice." To have it built again, write in this conversation'));
@@ -522,6 +531,30 @@ describe("built, and being built again: whose doing that was", () => {
   };
   test("set aside, and taken up again: its count begins with the send back, with its new builder, or now while nobody can have it", () => {
     assert.deepEqual([taken("running", { sent: 20, came: 50 }), taken("running", { came: 10 }), taken("waiting"), taken("claimed", { came: 50 })], [[true, 1], [true, 1], [true, 0], [true, 0]]);
+  });
+  test("set aside, and then the build is stopped: that takes every log out of the queue, and nobody has taken it up. A merge is still seen", () => {
+    const of = (state_, ...l) => {
+      const st = state({ decisions: [{ id: "a", kind: "aside", log: "LOG-1", build: "b1", at: ago(30), why: "w", done: true }], reviews: { "LOG-1": [40, 35, 31].map((t, i) => ({ at: ago(t), round: i + 1, said: "changes", recorded: true })) } });
+      broughtUp(world({ logs: [log(1, ...l)], build: { state: state_ } }), st, ago(0));
+      return [Boolean(st.decisions[0].lifted), failedReviews(st, "LOG-1")];
+    };
+    assert.deepEqual([of("stopped", "removed", { code: "build_stopped" }), of("stopped", "done"), of("stopped", null, { status: "done" })], [[false, 3], [false, 3], [true, 0]]);
+    assert.deepEqual(of("building", "removed", { code: "build_log_done" }), [true, 0], "in a build that runs, somebody did that");
+  });
+  test("a new build holds a log that the one before had as built: its last review turned it down in between, and its count goes on", () => {
+    const st = state({ built: { "LOG-1": ago(10) }, reviews: { "LOG-1": [30, 20, 5].map((t, i) => ({ at: ago(t), round: i + 1, said: "changes", recorded: true })) } });
+    const w = world({ logs: [log(1, "held", { code: "review_failed" })], build: { id: "b2" } });
+    broughtUp(w, st, ago(0));
+    newBuild(w, st, NOW, NOW - MIN);
+    assert.equal(failedReviews(st, "LOG-1"), 3);
+  });
+  test("and it stays to be looked up when its newest builder came, also over one more Go: a driver that was cut off hadn't done that", () => {
+    const st = state({ reviews: { "LOG-1": [50, 40, 20].map((t, i) => ({ at: ago(t), round: i + 1, said: "changes", recorded: true })) } });
+    const at = log(1, "held", { code: "review_failed" });
+    newBuild(world({ logs: [at], build: { id: "b2" } }), st, NOW - 10 * MIN, NOW - 60 * MIN);
+    newBuild(world({ logs: [at], build: { id: "b3" } }), st, NOW, NOW - 10 * MIN);
+    roundInBuild(st, at, NOW - 30 * MIN);
+    assert.equal(failedReviews(st, "LOG-1"), 1, "two of them are of the builder before");
   });
   test("not built any longer, and built again: a builder of the owner's came after it was seen as built", () => {
     const st = () => state({ built: { "LOG-1": ago(10) }, reviews: { "LOG-1": [{ at: ago(30), round: 1, said: "changes" }, { at: ago(3), round: 2, said: "changes" }] } });
