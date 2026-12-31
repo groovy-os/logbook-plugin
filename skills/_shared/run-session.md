@@ -87,6 +87,33 @@ Each of these stays on your participant until a later report names another, so s
 your first report after the claim, and again when one changes (the branch, once it is cut).
 What you cannot know, leave out.
 
+## How a review is told, and who calls the run ready
+
+Whoever dispatched a reviewer tells its result, and so does a reviewer whom a person asked
+directly. Each review is told once, in one form:
+
+- **As a verdict** (`review-report.md`, beside this file): `report_run`'s schema has `review`,
+  with `commit` among its fields, **and** you have a session id.
+- **As a step** (`review-step.md`): in every other case, on an older server or without a session
+  id. Then nothing of the other page but "Criteria" is yours, and you mention verdicts nowhere.
+
+A queue takes `ready_for_review` as finished, for good. So who says it hangs on the form:
+
+| The pull request's review | Who says `ready_for_review` |
+|---|---|
+| will be recorded as a verdict | the pass. Until then the run stays `working` |
+| is told as a step, or not at all, or nobody reviews it | the builder, when the pull request opens, as before verdicts |
+
+**A verdict was to come, and none does** (no reviewer can be started, or two didn't come
+back):
+
+- **No reviewer ever asked for changes, and nobody sent the log back** (no reply has `run.round`):
+  whoever was to record it says `ready_for_review`, with a step `note` that nobody reviewed it.
+- **Else never:** a queue would take refused work as finished. Stop, by "Stopping" in
+  `review-report.md`.
+
+`logbook:autopilot` says ready only in its last stage, in both forms, and never without a review.
+
 ## What the plugin's hooks send on their own
 
 Where the plugin's hooks run (Claude Code) and Logbook's tools take what they send (quietly:
@@ -205,12 +232,23 @@ an id, and none uses yours: when two builders each build a part of one log, add 
 label of the part after the ref (`…:LOG-42:api` and `…:LOG-42:ui`; lowercase letters, digits
 and hyphens).
 
+**Tell a builder who calls its run ready,** whenever you have its pull request reviewed. Only you
+know how the review will be told, so say one of two things:
+
+- **"I have it reviewed, so start no reviewer. The pass calls the run ready: report `working` when
+  the pull request opens."** Only when you will record a verdict: that is your form ("How a review
+  is told, and who calls the run ready"), and you claimed the log or the schema has `role`, so you
+  can be on its run.
+- **"I have it reviewed, so start no reviewer. Call the run ready when the pull request opens."**
+  In every other case.
+
+When you don't have it reviewed, say neither: the builder's own skill decides.
+
 **A reviewer you dispatch gets no session id and joins no run.** It writes nothing to the
 log: you report its verdict. You still join the run of the log it reviews as lead first (or
 are on it already as its builder), so the review shows on a run your session is on.
-How to report the verdict (the step, each criterion, the state) is laid out once, in
-`logbook:loop`'s "Reporting the review into the run"; follow it from the block the reviewer
-returns, with your role on the call. When you made no join call (no `role` in the schema, no
-session id, or a join that did not land), leave the verdict report out as well, and say so
-once in your report to the person: the verdict is still in the reviewer's pull request
-comment.
+Tell it from the block the reviewer returns, by the page that "How a review is told" names, with
+your role on the call. **A verdict goes out even when your join did not land:** with your role on
+it, it joins. When you could make no join call (no `role` in the schema, or no session id), and
+when you tell reviews as a step and the join did not land, leave the review out as well, and say
+so once in your report to the person: it is still in the reviewer's pull request comment.

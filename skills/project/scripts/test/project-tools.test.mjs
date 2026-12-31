@@ -45,7 +45,7 @@ const READS = {
       ["status priority work_project assignees created_by updated blocks links tasks recent_activity readiness", "the build's list has what counts of it"],
       ["plan", "a report says the same, and which stages are done"],
       ["notes", "notes are for whoever builds the log, who reads them there"],
-      ["others_on_run.about others_on_run.participants.agent others_on_run.participants.person others_on_run.participants.reported.branch", "whether anybody is at work counts, not who"],
+      ["others_on_run.about others_on_run.participants.agent others_on_run.participants.person others_on_run.participants.reported.branch others_on_run.participants.reported.client", "whether anybody is at work counts, not who"],
     ],
   ],
   report_run: [

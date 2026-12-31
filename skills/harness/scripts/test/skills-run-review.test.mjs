@@ -102,50 +102,29 @@ test("the single-writer rule lists report_run among the orchestrator's writes an
   assert.ok(rule.includes("**read-only against logbook**"));
 });
 
-test("a review round is a `review` step, keyed by the PR and the round", () => {
-  for (const when of ["The reviewer returns CHANGES REQUESTED", "The reviewer returns READY FOR HUMAN REVIEW"]) {
-    const r = row(when);
-    assert.equal(r.kind, "`review`", when);
-    assert.equal(r.key, "`<ref>:review:pr<PR number>:round<n>`", when);
-  }
+test("how a review is reported is the shared page's, and the loop has no row of its own for it", () => {
   const text = section(loop, RUN);
+  assert.match(text, /\*\*How a review is reported:\*\* `\.\.\/_shared\/run-session\.md` \("How a review is told, and who calls the run ready"\) says which page is yours, `review-report\.md` or `review-step\.md` beside it\. Read that one when you dispatch the first reviewer, and follow it wherever step 3 or 4 says "report the review"\./);
+  assert.deepEqual(rows().filter((cells) => cells[1] === "`review`"), []);
   assert.match(text, /\*\*Every step carries a `key`\*\*/);
-  assert.match(text, /A key names one event and is never used for another: a review round's key carries the PR number and the round number, so no two rounds can collide\./);
+  assert.match(text, /A key names one event and is never used for another\./);
   // A second loop run on the same pull request starts its rounds again.
   assert.match(text, /A `duplicate` in the reply's `reported\.steps` on a step you had not sent before means an earlier loop run on this pull request used the key: send it again with the time added/);
   // The rule covers every key a second loop run can meet again: the round's, a fix round's and the stuck note's.
   assert.match(text, /send it again with the time added \(`…:round<n>:<time>` for a `review` step, `…:fix<n>:<time>` for a fix round's `note`, `…:stuck:<time>` for the stuck `note`\)\./);
 });
 
-test("CHANGES REQUESTED: the verdict, the round, the count of blocking findings; the run goes back to working", () => {
-  const r = row("The reviewer returns CHANGES REQUESTED");
-  assert.equal(r.text, "`Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>`");
-  assert.equal(r.state, "`working`");
-  const text = section(loop, RUN);
-  assert.match(text, /`<k>` is the count of Must fix items\. A count of one reads `1 blocking finding`, not `1 blocking findings`\./);
-  assert.match(text, /CHANGES REQUESTED returns the run to `working`/);
-  // The line fits the server's limit without losing what it is for.
-  assert.match(text, /`text` is one line of at most 300 characters: cut the quoted finding to fit, never the verdict, the round or the count\./);
-});
-
-test("READY FOR HUMAN REVIEW: the verdict, the round, no blocking findings; the run is ready_for_review", () => {
-  const r = row("The reviewer returns READY FOR HUMAN REVIEW");
-  assert.equal(r.text, "`Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW, 0 blocking findings.`");
-  assert.equal(r.state, "`ready_for_review`");
-  assert.match(section(loop, RUN), /READY FOR HUMAN REVIEW sets `ready_for_review`\./);
-});
-
-test("at the fix-round cap: waiting_on_person, with a note saying why as the newest step", () => {
-  const r = row("The unit hits the fix-round cap");
+test("at the cap: a note saying why, and the state the shared page gives", () => {
+  const r = row("The unit reaches the cap");
   assert.equal(r.kind, "`note`");
   assert.equal(r.key, "`<ref>:note:pr<PR number>:stuck`");
-  assert.equal(r.text, "`Stuck at the fix-round cap after <n> rounds on PR #<PR number>: <the recurring objection>`");
-  assert.equal(r.state, "`waiting_on_person`");
-  const text = section(loop, RUN);
-  assert.match(text, /At the cap the run is `waiting_on_person`: that round's `review` step is sent as for any CHANGES REQUESTED, but with `state: "waiting_on_person"` in place of `working`/);
-  assert.match(text, /the `note` step goes last in the same call's `steps`: steps are stored in the order sent, so the recurring objection is the run's newest step/);
+  assert.equal(r.text, "`Stuck after <n> failed reviews of PR #<PR number>: <the recurring objection>`");
+  assert.equal(r.state, "as your page says");
+  // one stop each: a verdict and then its stop, or one call with the step
+  assert.match(step(3), /\(Told as a step, the review that reaches the cap goes out in step 4, not here\.\)/);
+  assert.match(step(4), /→ report_run: stop the unit as your page says, with the stuck `note` above\./);
   // The only time format the section gives is the key's, which the server refuses as `at`.
-  assert.doesNotMatch(text, /`at`/);
+  assert.doesNotMatch(section(loop, RUN), /`at`/);
 });
 
 test("each reviewer dispatched is a subagent step, keyed by the time", () => {
@@ -163,64 +142,25 @@ test("the loop names report_run where each thing happens", () => {
   const changes = verdicts.indexOf("**CHANGES REQUESTED**");
   const ready = verdicts.indexOf("**READY FOR HUMAN REVIEW**");
   assert.ok(changes >= 0 && ready > changes);
-  assert.match(verdicts.slice(changes, ready), /→ report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "working"`\. When this verdict puts the unit at the cap \(step 4\), send nothing here: step 4's call carries all of it\./);
-  assert.match(verdicts.slice(ready), /→ report_run: the round's step `review`, each criterion the reviewer named, the risks, and `state: "ready_for_review"`\./);
-  assert.match(step(4), /→ report_run: one call with the round's step `review`, each criterion the reviewer named, the risks, a step `note` last saying the recurring objection, and `state: "waiting_on_person"`\./);
+  assert.match(verdicts.slice(changes, ready), /→ report_run: report the review, before the builder has it\. When the reply says to stop, or this verdict puts the unit at the cap, go to step 4\./);
+  assert.match(verdicts.slice(ready), /→ report_run: report the review\./);
+  assert.match(step(4), /→ report_run: stop the unit as your page says, with the stuck `note` above\./);
   assert.match(section(loop, "Step 4 — Summary"), /→ report_run: name each report that did not land, and why\./);
 });
 
-test("a criterion the reviewer fails is not_met with its line; one it verifies is met", () => {
-  const text = section(loop, RUN);
-  assert.match(text, /Each Must fix that names an acceptance criterion: `\{task: "<the criterion, as the reviewer returned it>", state: "not_met", evidence: "Review round <n>: <the reviewer's line>"\}`/);
-  assert.match(text, /Each criterion the reviewer returns as verified: `\{task, state: "met", evidence: "Review round <n>: <the reviewer's line>"\}`, which is how a criterion an earlier round set to `not_met` goes back to `met`; the opening words say the evidence is the reviewer's, since it replaces the builder's/);
-  assert.match(text, /`evidence` is at most 2,000 characters/);
-  assert.match(text, /`matched: false` matched no task on the log: send that finding as a risk instead/);
-});
-
-test("a criterion returned with its log's ref in front goes on that log's ref, with the ref stripped", () => {
-  const text = section(loop, RUN);
-  // The form the reviewer returns in a fused cluster, as logbook:review gives it.
+test("a reviewer returns a criterion with its log's ref in front, in a fused cluster", () => {
   assert.match(flat(review), /in a fused cluster put its log's ref first \(`criterion: LOG-NNN "<…>"`\)/);
-  assert.match(text, /In a fused cluster the reviewer returns a criterion with its log's ref in front \(`criterion: LOG-NNN "<the criterion>"`\): sent with the ref in front it matches no task, so strip the ref, send the criterion alone as `task`, and send it on that log's `ref`\./);
-  // Both states open with the round, so the evidence reads as the reviewer's.
-  for (const state of ["not_met", "met"]) assert.ok(text.includes(`state: "${state}", evidence: "Review round <n>: <the reviewer's line>"`), state);
 });
 
-test("Should consider items, and Must fix items that name no criterion, go as risks, keeping the builder's", () => {
+test("a failed read of the stored risks, and a verdict that came too late, are named in the summary", () => {
+  assert.match(section(loop, "Step 4 — Summary"), /→ report_run: name each report that did not land, and why\. Name too each log and round whose risks were left out because the read of the stored list failed, and each verdict refused with `round_closed`\./);
+});
+
+test("a fused cluster: how to tell one shared run from a run for each log", () => {
   const text = section(loop, RUN);
-  assert.match(text, /each Should consider item and each Must fix that names no criterion, one string each, opening `Review: ` and cut to 500 characters/);
-  // `risks` replaces the list: the builder's must survive, an earlier round's must not.
-  assert.match(text, /`risks` replaces the stored list, and the builder's own risks are in it, so send the whole list/);
-  // The stored list is read from the log's own run, just before the write.
-  assert.match(text, /built from the log's own run just before the write: call `report_run` with that log's `ref` alone \(it reads the run and reports nothing\), take the `risks` in the reply, drop the entries that open `Review: ` \(an earlier round's\), then add this round's/);
-  // One list for the unit: a shared run is read and written once, a run for each log gets the whole list.
-  assert.match(text, /The round's risks are one list for the whole unit, never split by log: the reviewer returns them for the pull request, not for a log\./);
-  assert.match(text, /Where a fused cluster's logs share one run, read it once and send the list once, on the first log's `ref`: a second call carrying one log's share would replace the list and wipe the rest\./);
-  assert.match(text, /Where each log has its own run, read each run on its log's `ref` and send the round's whole list to each: one run's stored list is never sent to another\./);
-  assert.match(text, /Never build on a list from an earlier reply/);
-  assert.doesNotMatch(text, /the reply to this round's `subagent` step/);
-  assert.match(text, /If the read did not land for a log, leave `risks` out of that log's call/);
-  assert.match(text, /At most 50; the builder's come first\./);
-  assert.match(text, /never send a list that would drop the builder's/);
-});
-
-test("a failed read of the stored risks is named in the summary, not lost silently", () => {
-  assert.match(section(loop, RUN), /If the read did not land for a log, leave `risks` out of that log's call: never send a list that would drop the builder's\. The rest of the call still lands, so the round's Should consider items then reach no run: name the log and the round in the Step 4 summary, so they are not lost silently\./);
-  assert.match(section(loop, "Step 4 — Summary"), /→ report_run: name each report that did not land, and why\. Name too each log and round whose risks were left out because the read of the stored list failed\./);
-});
-
-test("a fused cluster: a shared run is written once; with a run for each log, every run gets the review step", () => {
-  const text = section(loop, RUN);
-  // The two cases, as logbook:build names them, and how to tell them apart.
-  assert.match(text, /A fused cluster's logs either share one run \(claimed in one `pull_items` call\) or have a run each \(claimed one `pull_item` at a time\)\./);
-  assert.match(text, /The `run\.id` in a `report_run` reply says which \(the read under \*\*Risks\*\* returns it\): the same id for every log is one shared run\./);
-  assert.match(text, /\*\*One shared run is written once:\*\* send the steps, the risks and the state on the first log's `ref` only, and on each other log's `ref` nothing of the round but that log's criteria\./);
+  assert.match(text, /A fused cluster's logs either share one run \(claimed in one `pull_items` call\) or have a run each \(claimed one `pull_item` at a time\): the same `run\.id` in the replies is one shared run\./);
   // The batch claim's own rule stands: one call on every log's `ref`.
-  assert.match(text, /The batch claim goes on every log's `ref` either way; this is about what you report after it\./);
-  assert.match(text, /\*\*A run for each log:\*\* every log's run gets the round's `review` step, and at the cap the stuck `note`, each on that log's own `ref` with that log's ref in the key, in one call with that log's criteria, the risks and the state, so no run changes state with no step saying why\./);
-  assert.match(text, /The `subagent` step and a fix round's `note` change no state, so they go on the first log's `ref` only\./);
-  // The old rule left every run but the first with a new state and no step.
-  assert.doesNotMatch(text, /send the steps on the first log's `ref` only, and everything else/);
+  assert.match(text, /The batch claim goes on every log's `ref` either way; the two notes and the `subagent` step below go on the first log's only\./);
 });
 
 test("board.md names every skill that reports into a run", () => {
@@ -231,7 +171,7 @@ test("board.md names every skill that reports into a run", () => {
 test("on another board, report_run goes with board or under Writes not made", () => {
   const text = section(loop, RUN);
   assert.match(text, /pass `board` when `list_boards`' `accepts_board` lists `report_run`/);
-  assert.match(text, /make no run report; add one entry under \*\*Writes not made\*\* with the verdict, the round, each criterion's state and evidence, and the risks \(not the steps\)/);
+  assert.match(text, /make no run report; add one entry under \*\*Writes not made\*\* with the verdict, the round, each criterion's state and evidence, and what must change \(not the steps\)/);
 });
 
 test("a failed report_run never fails or holds the loop", () => {
@@ -239,7 +179,7 @@ test("a failed report_run never fails or holds the loop", () => {
   assert.match(text, /\*\*A failed `report_run` never fails or holds the loop\.\*\*/);
   for (const code of ["no_open_run", "in_another_run", "validation_failed", "not_found", "conflict"]) assert.ok(text.includes(`\`${code}\``), code);
   assert.match(text, /On `validation_failed`, fix what the message names and send it once more\./);
-  assert.match(text, /try once more at most \(the keys make that safe\), then carry on with the loop: never set `status=stuck` for it, hold a verdict, delay a fix round or stop the batch/);
+  assert.match(text, /try once more at most \(each is kept once, so that is safe\), then carry on with the loop by your own count: never set `status=stuck` for it, delay a fix round or stop the batch/);
   assert.match(text, /Say in the Step 4 summary which reports did not land and why\./);
 });
 
@@ -251,6 +191,7 @@ test("the reviewer returns its verdict in a fixed block the orchestrator can rep
     "VERDICT: CHANGES REQUESTED   (or: READY FOR HUMAN REVIEW)",
     "ROUND: <n>",
     "PR: <num>",
+    "COMMIT: <the full id of the commit you read>",
     "MUST FIX: <count>",
     '- criterion: "<the acceptance criterion it fails>" | <the Must fix line, as posted>',
     "- criterion: none | <the Must fix line, as posted>",
@@ -324,30 +265,17 @@ test("review alone reports its verdict when the session lists report_run; dispat
   assert.match(flat(section(review, "Inputs you need")), /With no round number handed to you, the round is 1, or one more than the latest `## Review — LOG-NNN — round <n>` comment already on the PR\./);
 });
 
-test("review alone: one review step keyed by the PR and the round, criteria, risks that keep the builder's, state", () => {
+test("review alone reports as the shared page says, from its own block, about the round the run was on when it began", () => {
   const text = section(review, ALONE);
-  assert.match(text, /a step of kind `review`, key `<ref>:review:pr<PR number>:round<n>`/);
-  assert.ok(text.includes("`Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>`"));
-  assert.ok(text.includes("`Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW, 0 blocking findings.`"));
-  assert.match(text, /`\{task, state: "not_met", evidence: "Review round <n>: <your line>"\}`/);
-  assert.match(text, /`\{task, state: "met", evidence: "Review round <n>: <your line>"\}`/);
-  assert.match(text, /\*\*First read the stored risks\.\*\* Call `report_run` with the log's `ref` alone/);
-  assert.match(text, /if the read did not land, leave `risks` out: never send a list that would drop the builder's/);
-  assert.match(text, /`state`: `working` on CHANGES REQUESTED, `ready_for_review` on READY FOR HUMAN REVIEW/);
+  assert.match(text, /\*\*Then tell the verdict,\*\* from your own block, in the form that `run-session\.md` gives \("How a review is told, and who calls the run ready"\): by `\.\.\/_shared\/review-report\.md`, or by `\.\.\/_shared\/review-step\.md`\./);
+  assert.match(text, /The run's round is in the reply to a `report_run` with the log's `ref`, who is reporting and your role alone: ask for it before you read the diff\./);
   assert.match(text, /\*\*Never claim the log\.\*\*/);
   assert.match(text, /\*\*A failed `report_run` never fails the review\.\*\*/);
 });
 
-test("review alone, a fused cluster: a shared run is written once; with a run for each log, every run gets the step", () => {
-  const text = section(review, ALONE);
-  assert.match(text, /\*\*In a fused cluster\*\*, each log's criteria go on that log's own `ref`, without the ref you put in front of them in the block\./);
-  assert.match(text, /The `run\.id` in the reply says whether the logs share one run\. One shared run gets the step, the risks and the state once, on the first log's `ref`\./);
-  assert.match(text, /Where each log has a run of its own, every log's run gets the step \(with that log's ref in the key\), all of this round's risks after its own stored ones, and the state\./);
-});
-
 test("review alone joins as reviewer only when the schema has `role`", () => {
   const text = section(review, ALONE);
-  assert.match(text, /\*\*Your role, when the schema has `role`\.\*\* Only when `report_run`'s schema has `role` and you have a session id: send `role: "reviewer"` on both calls below\. It joins the run without claiming the log, and a reviewer is not counted as working on it\. When the schema has no `role`, or you have no session id, send none and mention roles nowhere/);
+  assert.match(text, /\*\*Your role, when the schema has `role`\.\*\* Only when `report_run`'s schema has `role` and you have a session id: send `role: "reviewer"` on every call below\. It joins the run without claiming the log, and a reviewer is not counted as working on it\. When the schema has no `role`, or you have no session id, send none and mention roles nowhere/);
   assert.match(text, /a report without a session id is recorded on the same participant as a builder that claimed without one, and a role sent there would mark that builder as a reviewer/);
   assert.match(text, /`\.\.\/_shared\/run-session\.md` \(from this skill's directory\) says which session id is yours/);
   // Nowhere else does the review skill name a role argument.
@@ -386,16 +314,25 @@ test("the loop reports its batch claim, on each log of each unit", () => {
 
 test("the orchestrator joins as lead right after the batch claim, only when the schema has `role`", () => {
   const text = bullet("You join as lead, when the schema has `role`.");
+  // The rule is the shared file's; here is how it applies to a batch the loop claimed.
+  assert.match(text, /`\.\.\/_shared\/run-session\.md` has the rule for anyone who dispatches \("Roles", and "Dispatching a builder or a reviewer"\): read it before the batch claim\./);
   // Two conditions: the schema, and a session id. The role goes on every report, not only the first.
-  assert.match(text, /Only when `report_run`'s schema, as this session lists it, has `role`, and only when you have a session id: add `role: "lead"` to that first call on each log, and to every later `report_run` you send in this section\./);
-  assert.match(text, /The first one joins the log's run without claiming it again; sending the same role again changes nothing, and it covers a first call that did not land\./);
-  assert.match(text, /A lead is not counted as working on the log, and may report run state and review rounds, which is all this section has you report\./);
+  assert.match(text, /when the schema has `role` and you have a session id, `role: "lead"` goes on that first call on each log and on every later `report_run` of this section\./);
   // Without the argument, or without a session id: the same calls, and not a word about roles.
-  assert.match(text, /When the schema has no `role`, or you have no session id, send the same calls without a role, and mention roles nowhere: not in a step, a dispatch, a note or the summary\./);
-  assert.match(text, /A report without a session id is recorded on the same participant as a builder that claims without one, so a role sent there would mark your builder as an agent that builds nothing\./);
+  assert.match(text, /Else send the same calls without a role, and mention roles nowhere: you claimed the set, so you are on each log's run already, which an agent that only dispatches is not\./);
+  // What the loop no longer repeats is in that file.
+  const rule = flat(readFileSync(new URL("../../../_shared/run-session.md", import.meta.url), "utf8"));
+  for (const words of [
+    "A lead may report run state and review rounds.",
+    "It is not counted as working on the log, so no teammate's queue waits for it",
+    "so a report that did not land is covered by the next one. Sending the same role again changes nothing.",
+    "A report without `session` is recorded on your person's one participant that has no session, and a builder that claims without a session id is recorded on that same participant: a `lead` or `reviewer` sent there would mark the builder as an agent that builds nothing.",
+    "A subagent must never be left to find an id: it could report as you, and be recorded as the lead's participant.",
+    "kept within 200 characters by cutting your own id's part, never the ref.",
+  ]) assert.ok(rule.includes(words), words);
   // Every line of the loop that names a role names the schema's condition.
   for (const line of loop.split("\n").filter((l) => /`role`|role: "/.test(l) && !l.startsWith("- **Others on the run.**"))) {
-    assert.match(line, /schema has `role`|has `role`, and only when you have a session id: add/, line.slice(0, 80));
+    assert.match(line, /schema has `role`/, line.slice(0, 80));
   }
 });
 
@@ -408,11 +345,9 @@ test("the loop says who is reporting, with one session id on every call", () => 
 });
 
 test("each builder is handed a session id of its own, derived from the lead's and the unit's first ref", () => {
-  const text = bullet("Each builder gets a session id of its own.");
-  assert.match(text, /Only when you have a session id yourself, of at most 200 characters, and the schemas of `pull_item` and `report_run` take `session`\. With no session id of your own, hand none: the builder claims and reports as it did before\./);
-  assert.match(text, /What a subagent is given as its own Claude session id is not documented, so never leave a builder to find one: it could report as you, and be recorded as the lead's participant\./);
-  assert.match(text, /Give each builder `<your session id>:<the unit's first ref>` \(`…:LOG-42`\)\. Keep it within 200 characters by cutting your own id's part, never the ref\./);
-  assert.match(text, /pass it as `session` on the claim and on every report; in the first report after the claim, state `branch`, and `worktree` and `scope` \(the part, when it builds only a part of the log\) when the schema has them; and that you, its orchestrator, are on each log's run and build nothing/);
+  const text = bullet("Each builder gets a session id of its own,");
+  assert.match(text, /and is told who calls its run ready, as the same section says: `<your session id>:<the unit's first ref>`\. With no session id of your own, hand none\./);
+  assert.match(text, /Its dispatch also says: in the first report after the claim, state `branch`, and `worktree` and `scope` \(the part, when it builds only a part of the log\) when the schema has them\./);
   assert.match(text, /The same builder keeps its id through its fix rounds\./);
   assert.match(step(1), /→ report_run: put the builder's own session id in its dispatch, and say there that you are on each log's run and build nothing/);
 });

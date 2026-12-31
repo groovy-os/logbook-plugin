@@ -12,7 +12,7 @@ import {
   afterReview,
   BEFORE_APPROVAL,
   CODE_STAGES,
-  FIX_ROUND_CAP,
+  REVIEW_CAP,
   NEXT_WORDS,
   nextStep,
   parseStages,
@@ -489,25 +489,25 @@ test("the cases on paper", () => {
 const FIX = { do: "fix", state: "working" };
 const STOP = { do: "stop", state: "waiting_on_person" };
 
-test("three fix rounds, each reviewed, then stop with the pull request open", () => {
-  assert.equal(FIX_ROUND_CAP, 3);
-  for (const reviews of [1, 2, 4]) assert.deepEqual(afterReview({ verdict: "ready", reviews }), { do: "package", state: "ready_for_review" });
-  for (const reviews of [1, 2, 3]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), FIX);
-  for (const reviews of [4, 9]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), STOP);
+test("the third review that asks for changes stops it, with the pull request open", () => {
+  assert.equal(REVIEW_CAP, 3);
+  for (const reviews of [1, 2, 3, 4]) assert.deepEqual(afterReview({ verdict: "ready", reviews }), { do: "package", state: "ready_for_review" });
+  for (const reviews of [1, 2]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), FIX);
+  for (const reviews of [3, 4, 9]) assert.deepEqual(afterReview({ verdict: "changes", reviews }), STOP);
 });
 
 test("a check that is red because of the change is a fix round like any other", () => {
   for (const verdict of ["ready", "changes"])
     for (const leftOnly of [false, true]) {
-      for (const reviews of [1, 2, 3]) assert.deepEqual(afterReview({ verdict, leftOnly, reviews, checksRed: true }), FIX);
-      assert.deepEqual(afterReview({ verdict, leftOnly, reviews: 4, checksRed: true }), STOP);
+      for (const reviews of [1, 2]) assert.deepEqual(afterReview({ verdict, leftOnly, reviews, checksRed: true }), FIX);
+      assert.deepEqual(afterReview({ verdict, leftOnly, reviews: 3, checksRed: true }), STOP);
     }
 });
 
-test("whatever the reviewers and the checks say, there are at most four reviews and three fixes", () => {
+test("whatever the reviewers and the checks say, there are at most three reviews and two fixes", () => {
   const says = [{ verdict: "changes" }, { verdict: "ready", checksRed: true }, { verdict: "changes", leftOnly: true, checksRed: true }, { verdict: "ready" }, { verdict: "ready", leftOnly: true }, { verdict: "changes", leftOnly: true }];
   const walk = (reviews, fixes) => {
-    assert.ok(reviews <= FIX_ROUND_CAP + 1 && fixes <= FIX_ROUND_CAP, `${reviews} reviews, ${fixes} fixes`);
+    assert.ok(reviews <= REVIEW_CAP && fixes < REVIEW_CAP, `${reviews} reviews, ${fixes} fixes`);
     for (const s of says) if (afterReview({ ...s, reviews }).do === "fix") walk(reviews + 1, fixes + 1);
   };
   walk(1, 0);
@@ -664,9 +664,9 @@ test("size and review answer from the same rules", () => {
   const review = (verdict, reviews, checks, ...rest) => run("review", "--verdict", verdict, "--reviews", String(reviews), "--checks", checks, ...rest).out;
   assert.equal(review("ready", 1, "ok"), "do=package\nstate=ready_for_review\n");
   assert.equal(review("ready", 1, "red"), "do=fix\nstate=working\n");
-  assert.equal(review("ready", 4, "red"), "do=stop\nstate=waiting_on_person\n");
-  assert.equal(review("changes", 3, "ok"), "do=fix\nstate=working\n");
-  assert.equal(review("changes", 4, "ok"), "do=stop\nstate=waiting_on_person\n");
+  assert.equal(review("ready", 3, "red"), "do=stop\nstate=waiting_on_person\n");
+  assert.equal(review("changes", 2, "ok"), "do=fix\nstate=working\n");
+  assert.equal(review("changes", 3, "ok"), "do=stop\nstate=waiting_on_person\n");
   for (const verdict of ["ready", "changes"]) assert.equal(review(verdict, 2, "ok", "--left-only"), "do=package\nstate=waiting_on_person\n");
   for (const args of [["size"], ["size", "tiny"], ["review"], ["review", "--verdict", "changes", "--checks", "ok"], ["review", "--verdict", "ready", "--reviews", "1"], ["review", "--verdict", "ready", "--reviews", "1", "--checks", "maybe"], ["review", "--verdict", "fine", "--reviews", "1", "--checks", "ok"]]) assert.equal(run(...args).code, 3, args.join(" "));
 });

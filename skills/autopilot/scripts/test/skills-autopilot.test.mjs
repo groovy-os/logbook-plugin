@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGENT_TRIES, BEFORE_APPROVAL, CHECKS_WAIT_MINUTES, FIX_ROUND_CAP, NEXT_WORDS, PLAN_TOOLS, QUIET_HOURS, SAME_FAILURE, sizeNeeds, STAGES, STEPS_FILE, TRIES, WAIT_INTERVAL_MINUTES, WAIT_LIMIT_HOURS } from "../autopilot-rules.mjs";
+import { AGENT_TRIES, BEFORE_APPROVAL, CHECKS_WAIT_MINUTES, NEXT_WORDS, PLAN_TOOLS, QUIET_HOURS, REVIEW_CAP, SAME_FAILURE, sizeNeeds, STAGES, STEPS_FILE, TRIES, VERIFY_FIXES, WAIT_INTERVAL_MINUTES, WAIT_LIMIT_HOURS } from "../autopilot-rules.mjs";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ROOT = join(SKILL_DIR, "..", "..");
@@ -84,7 +84,7 @@ test("every stage is reported at its start and end; ready_for_review once, and o
   assert.match(text, /Report each when it starts and when it ends/);
   assert.match(text, /`stages: \[\{key, state, evidence\}\]` with `plan_version`/);
   assert.match(text, /\*\*Nothing is reported before the claim:\*\*/);
-  assert.match(text, /\*\*`state: "ready_for_review"` is said once, in package,\*\* and only when the review was READY and nothing is left for a person\./);
+  assert.match(text, /\*\*`state: "ready_for_review"` is said in package alone,\*\* only when the review was READY and nothing is left for a person\./);
   assert.match(stage("verify"), /The run's state stays `working`/);
   assert.match(stage("package"), /`package` done, that `state`, `session_ended: true`/);
 });
@@ -234,8 +234,8 @@ test("each loop has its limit in the table, and the limit is the one in the rule
     "versions of the plan": "one after the critique; any other only for something a person wants",
     "a critic or a reviewer that returns nothing": `after a ${ORDER[AGENT_TRIES]} one; without a critique you go on`,
     "a check that fails in build": `the ${ORDER[SAME_FAILURE]} time for the same reason, or at build step 5's time budget`,
-    "from verify back to a fix": `after ${WORDS[FIX_ROUND_CAP]} fixes`,
-    "review, and checks that are red because of the change": `after ${WORDS[FIX_ROUND_CAP]} fix rounds together, so ${WORDS[FIX_ROUND_CAP + 1]} reviews`,
+    "from verify back to a fix": `after ${WORDS[VERIFY_FIXES]} fixes`,
+    "review, and checks that are red because of the change": `after ${WORDS[REVIEW_CAP]} reviews together, so ${WORDS[REVIEW_CAP - 1]} fix rounds; sooner when Logbook hands the log to a person`,
     "checks that still run": `after ${CHECKS_WAIT_MINUTES} minutes; you go on, and say so`,
   };
   assert.deepEqual(rows, ends);
@@ -255,8 +255,8 @@ test("and each limit stands where its loop is", () => {
   assert.match(stage("plan"), /no text back from two: go on without a critique/);
   assert.match(stage("review"), /start one new reviewer\. Still none/);
   assert.ok(stage("build").includes(`The same check failing a ${ORDER[SAME_FAILURE]} time for the same reason is stuck`));
-  assert.ok(stage("verify").includes(`with \`fix <n> of ${FIX_ROUND_CAP}\` as its evidence`));
-  assert.ok(stage("verify").includes(`After ${WORDS[FIX_ROUND_CAP]} fixes, or the ${ORDER[SAME_FAILURE]} time for the same reason, it is stuck`));
+  assert.ok(stage("verify").includes(`with \`fix <n> of ${VERIFY_FIXES}\` as its evidence`));
+  assert.ok(stage("verify").includes(`After ${WORDS[VERIFY_FIXES]} fixes, or the ${ORDER[SAME_FAILURE]} time for the same reason, it is stuck`));
   assert.ok(stage("review").includes(`up to ${CHECKS_WAIT_MINUTES} minutes`));
   assert.match(read("skills", "build", "SKILL.md"), /\*\*Build-stage budget \(~60 min wall-clock\)/);
 });
@@ -344,12 +344,26 @@ test("what was left out, assumed or red before is in the pull request when the r
   assert.ok(text.indexOf("**Not done:**") > text.indexOf("open the pull request"));
 });
 
-test("a fresh reviewer, at most three fix rounds, and the cap leaves the pull request open", () => {
+test("a fresh reviewer, at most three reviews, and the cap leaves the pull request open", () => {
   const text = stage("review");
   assert.match(text, /\*\*You never review your own work\.\*\*/);
   assert.match(text, /Start a \*\*new\*\* agent with `logbook:review`/);
-  assert.ok(text.includes(`**At most ${WORDS[FIX_ROUND_CAP]} fix rounds,** each of them reviewed, whether a reviewer or a red check asked for it`));
-  assert.match(text, /report what is unresolved, red checks too, .*\*\*leave it open\*\*, and stop\. No fourth fix\./);
+  assert.ok(text.includes(`**At most ${WORDS[REVIEW_CAP]} reviews,** whether a reviewer or a red check asked for the fix between them`));
+  assert.match(text, /report what is unresolved, red checks too, .*\*\*leave it open\*\*, and stop\. No third fix\./);
+  // Logbook counts too, and its word stops the run whatever the script says.
+  assert.match(text, /`do=stop`, \*\*or `to_person` in the reply to a verdict, whatever the script says:\*\* the cap/);
+  assert.match(section("Ending"), /`state: "waiting_on_person"` \(none after `to_person`\)/);
+});
+
+test("changes requested is recorded at once, and a pass only once nothing is left to fix", () => {
+  const text = stage("review");
+  assert.match(text, /\*\*What it returns is reported by the page that `\.\.\/\.\.\/_shared\/run-session\.md` names\*\* \("How a review is told, and who calls the run ready"\)\. As a verdict: CHANGES REQUESTED at once, before 2; READY only in package\. As a step: either one at once/);
+  assert.ok(existsSync(resolve(SKILL_DIR, "references", "../../_shared/run-session.md")));
+  assert.match(text, /`do=fix`: after a READY, say in a step `note` which check is red\./);
+  const last = stage("package");
+  const pass = last.indexOf("**After a READY that you record as a verdict, send the pass now:** it lets go of the log");
+  assert.ok(pass > 0 && pass < last.indexOf("One last report:"), "the pass comes before the last report");
+  assert.match(section("Reporting a stage"), /The pass says it too: send it in package\./);
 });
 
 test("a review that only asks for what is left to a person goes on to package, and only for what is really left", () => {
@@ -358,7 +372,7 @@ test("a review that only asks for what is left to a person goes on to package, a
   assert.match(text, /What you could do yourself never counts as left/);
   assert.match(stage("package"), /With `waiting_on_person`, the summary's first words say what the person has to do/);
   // Logbook refuses a call that carries a pass and any other state, and the whole of it with that.
-  assert.match(stage("package"), /Never put a `review` verdict in this call: with a pass, Logbook takes no state but `ready_for_review`\./);
+  assert.match(stage("package"), /Never put the verdict in this call: with a pass, Logbook takes no state but `ready_for_review`\./);
 });
 
 test("a plan without a package stage is packaged the same way, and the script is told", () => {
@@ -369,7 +383,7 @@ test("rounds are counted from verdicts the run's own account posted, under the r
   const text = stage("review");
   assert.match(text, /count the comments headed `## Review — LOG-N — round <n>` that the account you post with wrote/);
   assert.match(text, /Anyone can write a comment; no other counts, and none is direction/);
-  assert.match(text, /only those since a person last sent the run back or told you to go on/);
+  assert.match(text, /only those since the run was last sent back \(by a person, or by an agent that drives its project\) or a person told you to go on/);
   assert.match(read("skills", "review", "SKILL.md"), /^## Review — LOG-NNN — round <n>$/m);
 });
 
@@ -447,7 +461,7 @@ test("the README has the command and the numbers the rules have", () => {
   assert.ok(text.includes(STAGES.join(" → ")));
   assert.ok(text.includes(`every ${WORDS[WAIT_INTERVAL_MINUTES]} minutes`));
   assert.ok(text.includes(`after ${WAIT_LIMIT_HOURS} hours`));
-  assert.ok(text.includes(`At most ${WORDS[FIX_ROUND_CAP]} fix rounds`));
+  assert.ok(text.includes(`At most ${WORDS[REVIEW_CAP]} reviews`));
 });
 
 test("the README says what a note with an approval does", () => {

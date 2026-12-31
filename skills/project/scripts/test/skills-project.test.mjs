@@ -91,7 +91,7 @@ describe("the pages say what the scripts do", () => {
     assert.ok(flat(readme).includes("is decided by whoever builds the log") && flat(readme).includes("Only when that builder is gone does the driver decide"));
     assert.ok(flat(section(judging, "A stuck log")).includes("never one that said READY"));
     // the count goes on over the driver's own send back
-    assert.ok(flat(section(judging, "A stuck log")).includes("since a person, or a new build, last had the log built again") && flat(record).includes("It begins anew when a person has the log built again, or a new build does; after the driver's own send back it goes on"));
+    assert.ok(flat(section(judging, "A stuck log")).includes("since a person, or a new build, last had the log built again") && flat(record).includes("It begins anew when a person has the log built again, or a new build starts it. It goes on after the driver's own send back, and in a new build that holds the log because its last review asked for changes"));
     assert.ok(flat(section(judging, "What a person wrote")).includes("What they write in a log's own run after its question was settled without them comes to you in the same way"));
     assert.ok(flat(readme).includes("After a pause it has ended, too: start it again once the build goes on."));
     // a driver that has ended hears nobody: write first, then start it

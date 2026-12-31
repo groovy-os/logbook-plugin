@@ -40,7 +40,7 @@ this log, not what the stage is for. `check` is something a person could run or 
 | `plan` | the size, and whether a critique follows | the critique, or "small log: none" |
 | `build` | the pieces in order, one line each, with their files, tests first | the scoped test command |
 | `verify` | the log's verification steps | one line for each criterion: how it will be shown |
-| `review` | a fresh reviewer, at most three fix rounds | the verdict on the pull request |
+| `review` | a fresh reviewer, at most three reviews | the verdict on the pull request |
 | `package` | what the pull request will say is left out | the pull request, and the run's state |
 
 - **Small:** the title and one or two sentences a stage.

@@ -157,14 +157,36 @@ The orchestrator **delegates to subagents** — the build, the review, and the f
 their own context and report back a summary. That is deliberate: the main session stays small
 and coherent across a long batch instead of drowning in file dumps.
 
-On a server that has the `report_run` tool, the orchestrator also writes each review round
-into the log's run: the verdict with its round and count of blocking findings, each criterion
-the reviewer failed as not met (and met again once a later round verifies it), and the
-non-blocking notes as risks. The reviewer itself still writes nothing to logbook. A unit that
-hits the fix-round cap shows as waiting on a person, with the recurring objection as its
-newest step. The orchestrator also reports its batch claim on each log and each fix round the
-builder pushes, and reads the run's messages in each reply (see **Several agents on one log**
-above).
+**Reviews in the run.** On a server that has the `report_run` tool, whoever dispatched a reviewer
+also records what it returned on the log's run: the round, whether it passed or asked for changes,
+what must change, and the commit the reviewer read. Logbook then opens the next round, or hands the
+log to a person, and says so in the reply; the agent does what that says. It is the agent's word
+about its reviewer, not proof that the work is right. The reviewer itself still writes nothing to
+logbook. An older server, or an agent with no session id of its own, gets the same as a step in
+words, as before. The rule is in `skills/_shared/review-report.md` (or `review-step.md`, for the
+step), for the loop, the builder, autopilot and a review you ask for yourself.
+
+**Who calls a run ready for review** hangs on that, for a queue takes a ready run as finished. Where
+the review will be recorded, its pass does, and until then the run stays at work. Anywhere else the
+builder does when its pull request opens, as before. Only the agent that starts the builder knows
+which it will be, so it tells the builder. When nobody can be had to review, work that was never
+turned down is called ready all the same, with a note that says so (never by autopilot); work that was
+turned down or sent back waits for a person. `skills/_shared/run-session.md` has the rule.
+
+**Three failed reviews and a log goes to a person,** in the skills as in Logbook: at most two fix
+rounds. `/logbook:loop … --max-rounds N` makes it N failed reviews; more than 3 is for a batch
+somebody watches. A log that stops there shows on the run with the recurring objection as its newest
+step, and its place in the queue is held until a person or a project's driver sends it back.
+
+**A team updates the plugin together.** A recorded refusal stands until a pass is recorded or the
+log is sent back. An agent on an older version of the plugin tells a pass only in a sentence, so it
+doesn't clear a refusal that a newer one recorded. An older one also calls the run ready for review
+as soon as its pull request opens, which a queue takes as finished before anybody has reviewed it.
+And where a project changes over in the middle, a log's failed reviews are counted from where the
+older version last sent it back or first saw it, so such a log can get a few more tries, once.
+
+The orchestrator also reports its batch claim on each log and each fix round the builder pushes, and
+reads the run's messages in each reply (see **Several agents on one log** above).
 
 ---
 
@@ -191,8 +213,8 @@ readiness → research → plan → build → verify → review → package
 - **It asks on the log's run, never in the terminal,** and carries on with everything that
   doesn't depend on the answer. The pull request lists each question nobody answered with what
   it assumed.
-- **At most three fix rounds,** for the review and for checks that fail because of the change,
-  counted together. If something is still open after the third, it says
+- **At most three reviews,** with a fix between them, whether the reviewer asked for it or a check
+  that fails because of the change. If something is still open after the third, it says
   what is unresolved and stops with the pull request open. What it leaves to you on purpose
   (publishing, deleting, spending) is listed in the pull request, and the run then says it is
   waiting for you, not that it is ready.
