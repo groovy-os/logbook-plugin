@@ -44,7 +44,7 @@ describe("every place a log can have in the queue", () => {
   const PERSON = "make need told";
   const ROWS = {
     claimed: "wait", running: "wait", waiting: "wait", done: "wait", none: "wait", failed: "judge stuck", paused: "end built", removed: "end built",
-    "held quiet": "judge stuck", "held blocked": "wait", "held teammate": PERSON, "held session_may_exist": "wait", "held driver": "end built", "held log_archived": "end built",
+    "held quiet": "judge stuck", "held review_failed": "judge stuck", "held blocked": "wait", "held teammate": PERSON, "held session_may_exist": "wait", "held driver": "end built", "held log_archived": "end built",
     "held no_consent": PERSON, "held no_harness": PERSON, "held plugin_missing": PERSON, "held not_github": PERSON, "held branch_not_pushed": PERSON, "held cannot_start_here": PERSON,
     "held longest_run": PERSON, "held locked": PERSON, "held readiness": PERSON, "held sent_back": PERSON, "held log_done": PERSON,
   };
@@ -276,10 +276,8 @@ describe("the one reader of reviews", () => {
   test("the skills report in the words that are read here", () => {
     const page = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
     const texts = (path, start) => [...page(path).matchAll(new RegExp(`\`(${start} round <n>[^\`]*)\``, "g"))].map(([, text]) => text.replaceAll("<n>", "2").replaceAll("<PR number>", "9").replaceAll("<k>", "3").replace(/<[^>]*>/g, "It pays twice."));
-    for (const path of ["loop/SKILL.md", "review/SKILL.md"]) {
-      const said = texts(path, "Review").filter((t) => / of PR #9: /.test(t)).map(stepSays);
-      assert.deepEqual(said, [{ round: 2, said: "changes" }, { round: 2, said: "ready" }], path);
-    }
+    const said = texts("_shared/review-report.md", "Review").filter((t) => / of PR #9: /.test(t)).map(stepSays);
+    assert.deepEqual(said, [{ round: 2, said: "changes" }, { round: 2, said: "ready" }]);
     const st = state();
     takeIn(st, [told("a", 60, "LOG-1 was reviewed, round 2. Reported by claude (Ana).")], { own: () => false });
     const [fix] = texts("loop/SKILL.md", "Fix");
@@ -297,21 +295,22 @@ describe("the one reader of reviews", () => {
    *   c r   a review reported as a step, changes asked for or READY; q R the same, and it quotes the other verdict; ? its words are gone
    *   C P   a verdict recorded as one
    *   |     a person has it built again      #  Stop, Go, and a new builder has it
-   *   _     Stop and Go, and it waits its turn     H  Stop and Go, and it is taken as built
+   *   _     Stop and Go, and it waits its turn     H  Stop and Go, and nobody starts it: it is taken as built, or held for the verdict that turned it down
    *   .     the driver looks      !  it looks, and the place it had read up to is gone: each post comes again
    * The driver looks at the end, too. What is held against it: how many of the reviews
    * asked for changes, and what the last one said, since the last | # _ or H. Logbook
    * doesn't tell when a build began, so "cr.Hc" can't be told from "cr.cH", and what
-   * can't be told isn't counted.
+   * can't be told isn't counted. A log that is held for its review was turned down before
+   * that build, though, and all that failed goes on counting ("CC.CH").
    */
   const NOBODY = { "#": "running", _: "waiting", H: "done" };
   const played = (story) => {
     const st = state();
     const [posts, steps] = [[], []];
-    let [heard, build, asked, came, minutes, queue, round] = [0, 1, 0, 0, 2 * story.length + 10, "running", 0];
+    let [heard, build, asked, came, minutes, queue, round, isRefused] = [0, 1, 0, 0, 2 * story.length + 10, "running", 0, false];
     const look = (again) => {
       const knew = knownUntil(st);
-      const w = { build: { id: `b${build}`, logs: [log(1, queue)] }, runs: {} };
+      const w = { build: { id: `b${build}`, logs: [log(1, queue, { code: queue === "held" ? "review_failed" : null })] }, runs: {} };
       takeIn(st, posts.slice(again ? 0 : heard), { own: () => false });
       heard = posts.length;
       if (st.build !== w.build.id) newBuild(w, st, NOW - minutes * MIN, knew);
@@ -323,9 +322,10 @@ describe("the one reader of reviews", () => {
       const at = NOW - minutes * MIN;
       if (x === "." || x === "!") look(x === "!");
       else if (x === "|") [asked, round] = [at, 0];
-      else if (x in NOBODY) ([build, queue, round] = [build + 1, NOBODY[x], x === "H" ? round : 0], x === "#" && (came = at));
+      else if (x in NOBODY) ([build, queue, round] = [build + 1, x === "H" && isRefused ? "held" : NOBODY[x], x === "H" ? round : 0], x === "#" && (came = at));
       else {
         round += 1;
+        isRefused = x === "C";
         if ("CP".includes(x)) posts.push(told(`p${posts.length}`, minutes, `LOG-1 was reviewed by claude (Ana), round ${round}: ${x === "C" ? ASKED : PASSED}.`));
         else posts.push(told(`p${posts.length}`, minutes, `LOG-1 was reviewed, round ${round}. Reported by claude (Ana).`));
         const [first, then] = { c: [NO, "It pays twice."], q: [NO, `Remove the ${YES} label.`], r: [YES, ""], R: [YES, `It said ${NO}.`] }[x] ?? [];
@@ -342,7 +342,7 @@ describe("the one reader of reviews", () => {
     "the same post twice": { "c!": [1, changes], "cc.!": [2, changes], "cc.c!!": [3, changes], "C!C!": [2, changes], "ccc.|!": [0, none], "ccc.|.c!": [1, changes], "cc.#c!": [1, changes], "r!": [0, ready] },
     "a new build while it drives": { "cc.#": [0, none], "cc.#.c": [1, changes], "ccc._.": [0, none], "r.#.": [0, none], "r.#.c": [1, changes] },
     "a new build that began while nobody drove": { "cc.#c": [1, changes], "cc.#ccc": [3, changes], "cc.c#cc": [2, changes], "ccc#": [0, none], "ccc#ccc": [3, changes], "r.#": [0, none], "r#?": [0, unknown], "cc.r#c": [1, changes], "c.c_": [0, none], "r_": [0, none], "cc.#c#c": [1, changes], "cc.#c.#c": [1, changes], "cc.#c|c": [1, changes], "#ccc": [3, changes] },
-    "taken as built": { "cr.H": [0, none], "cP.HC": [1, changes], "ccP.HC": [1, changes], "CCC.H": [3, changes], "CC.CH": [1, changes], "CCP.H": [0, none], "cr.H.c": [1, changes], "cr.Hc": [0, none] },
+    "taken as built": { "cr.H": [0, none], "cP.HC": [1, changes], "ccP.HC": [1, changes], "CCC.H": [3, changes], "CC.CH": [3, changes], "CCP.H": [0, none], "cr.H.c": [1, changes], "cr.Hc": [0, none] },
     "a finding that quotes the other verdict": { q: [1, changes], qqq: [3, changes], ccq: [3, changes], R: [0, ready], cR: [1, ready], "R.|q": [1, changes], "cq.#q": [1, changes], "q!q!": [2, changes] },
   })) describe(what, () => {
     for (const [story, expected] of Object.entries(rows)) test(`${story || "nothing"}: ${expected[0]} failed, and the last said ${expected[1] ?? "nothing"}`, () => assert.deepEqual(played(story), expected));
@@ -375,7 +375,9 @@ describe("failed rounds: how often a log is tried, and what is told then", () =>
     ["three did, and its builder is gone", ["quiet", {}, state(c(3))], "make aside aside"],
     ["three did, and its builder gave up", ["not_ready", { state: "waiting_on_person" }, state(c(3))], "make aside aside"],
     ["three did, and somebody is at work on it", ["not_ready", { working: true }, state(c(3))], "wait"],
-    ["the third verdict asked for changes: the log keeps its place as built", [null, { round: 3, state: "ready_for_review" }, state(c(3, { recorded: true }))], "make aside aside"],
+    ["the third verdict asked for changes: the log keeps its place as built", ["not_ready", { round: 3, state: "ready_for_review" }, state(c(3, { recorded: true }))], "make aside aside"],
+    ["the same, and its builder is still there: it says next what is unresolved", ["not_ready", { round: 3, state: "ready_for_review", working: true }, state(c(3, { recorded: true }))], "wait"],
+    ["the second did, and its builder calls it ready while the next review is on its way", ["not_ready", { round: 3, state: "ready_for_review", working: true }, state(c(2, { recorded: true }))], "wait"],
     ["the same, and a person had it built once more: it is ready again", [null, { round: 4, state: "ready_for_review" }, state(c(3, { recorded: true }))], "wait"],
     ["three did, and somebody had it built again since", ["quiet", {}, state({ ...c(3), began: { "LOG-1": ago(20) } })], "judge stuck"],
     ["Logbook won't take it back", ["quiet", {}, state({ refused: { "LOG-1": "a person holds it" } })], "make aside aside"],
@@ -471,9 +473,9 @@ describe("started, and not heard yet", () => {
     const st = decided();
     st.decisions.push({ ...nextAction(world({ logs: [log(1, "running", { waiting_on_person: true })], runs: { "LOG-1": run({ open: [q(30)] }) } }), st, NOW).d, done: true });
     assert.equal(waits({ open: [q(30)] }, st), "wait", "taken back once");
-    assert.equal(waits({ open: [q(30)], id: "run-2" }, st), "judge question");
+    assert.equal(waits({ open: [q(20)], id: "run-2" }, st), "judge question");
     st.decisions.at(-1).verdict = "assumed";
-    assert.equal(waits({ open: [q(30)], id: "run-2" }, st), "make settle settled");
+    assert.equal(waits({ open: [q(20)], id: "run-2" }, st), "make settle settled");
     const told = state();
     const plan = (id) => nextAction(world({ logs: [log(1, "running", { waiting_on_person: true })], runs: { "LOG-1": run({ plan: 1, id, working: true }) } }), told, NOW);
     told.decisions.push({ ...plan("run-1").d, done: true });
@@ -624,6 +626,21 @@ describe("what became of a question", () => {
     const all = (st) => { const a = nextAction(aside, st, NOW); return a.item?.id ?? a.do; };
     assert.deepEqual([all(state({ decisions: [held, { ...item, verdict: "nothing", done: true }] })), all(state({ decisions: [held] })).includes("stuck-LOG-1")], ["end", true]);
   });
+  test("two people write in the same moment: both are heard", () => {
+    const st = state({ decisions: [asked({ verdict: "assumed", done: true, at: ago(9), build: "b1" })] });
+    const at = (seq, name) => ({ ...event("message", 4, { text: `${name} says so.` }), seq, from: { type: "person", client: "mac", name } });
+    hears(st.decisions[0], [at(7, "Ana"), at(8, "Bo")], "run-1", st);
+    assert.deepEqual(st.decisions.slice(1).map((d) => [d.from, d.text]), [["Ana", "Ana says so."], ["Bo", "Bo says so."]]);
+  });
+  test("a question that an earlier run of the log left open is the same one when it is read in the next", () => {
+    const st = state({ decisions: [asked({ id: questionId("LOG-1", "run-1", "cur"), verdict: "left-out", done: true })] });
+    const [{ question: q }] = st.decisions;
+    // the log's conversation has it a moment later than the run itself says
+    const later = new Date(Date.parse(q.asked_at) + 40).toISOString();
+    assert.equal(takeQuestions(st, "LOG-1", run({ id: "run-2", open: [{ id: q.id, question: q.question, asked_at: later }] })), false);
+    assert.equal(takeQuestions(st, "LOG-1", run({ id: "run-2", open: [{ id: q.id, question: "Show the tax?", asked_at: ago(1) }] })), true, "asked anew by the same id, it is another one");
+    assert.equal(st.decisions.length, 2);
+  });
   test("an answer in a post: kept with who gave it, and in the brief of a log that isn't built", () => {
     const post = (l, item = {}) => judge("post", { verdict: "follow", why: "They say it.", reply: "Noted.", do: [{ answer: "q", how: "Euros." }] }, { w: world({ logs: [l] }), st: state({ decisions: [asked({ verdict: "assumed" })] }), from: "Bo", ...item }).acts;
     assert.deepEqual(post(log(1, "running")).map((a) => [a.do, a.question ?? a.text]), [["answer", "q"], ["brief", 'LOG-1 asked: "Which currency?" Bo answered: Euros.'], ["post", `To Bo: Noted. ${WHERE}`]]);
@@ -691,6 +708,17 @@ describe("built and reviewed, with a part left for a person", () => {
     ["its builder is still there", gave({ packaged: true, working: true }), state(), "wait"],
     ["its plan waits for a person", gave({ packaged: true, plan: 2 }), state(), "wait"],
   ]) test(name, () => assert.equal(one(r, st), expected));
+  test("its last review said READY only in a sentence, and Logbook holds it for an earlier one that was recorded: it is built, and people are told why it is held", () => {
+    const held = (reviews, r = {}, code = "review_failed") => world({ logs: [log(1, "held", { code }), logs()[1]], runs: { "LOG-1": run({ state: "ready_for_review", words: "People can see the plots.", ...r }) }, reviews });
+    const no = { at: ago(20), round: 1, said: "changes", recorded: true };
+    const of = (reviews, r, code) => nextAction(held(reviews, r, code), state({ reviews: { "LOG-1": reviews } }), NOW);
+    const { d } = of([no, no, no, ...said]);
+    assert.equal(d.kind, "left");
+    assert.ok(d.acts[0].text.startsWith("LOG-1 was built and reviewed, with one part left for a person. Its last review said READY, but only in a sentence, so Logbook held it for an earlier one that had asked for changes: look whether that was fixed. I never merge: "), d.acts[0].text);
+    assert.equal(of([no, ...said], {}, "quiet").d.kind, "left", "so it is called while somebody of theirs is still on the run");
+    assert.equal(of([no]).item?.kind ?? of([no]).d.kind, "stuck", "the last one asked for changes");
+    assert.notEqual(of([no, ...said], { came: NOW - 5 * MIN }).d?.kind, "left", "a builder has come since, and nobody reviewed what that one built");
+  });
   test("where its builder said nothing, nobody's words are put into its mouth", () => {
     const { d } = nextAction(world({ logs: logs(), runs: { "LOG-1": gave({ packaged: true, words: "" }) } }), state(), NOW);
     assert.ok(d.acts[0].text.startsWith("LOG-1 was built and reviewed, with one part left for a person. Its builder didn't say which. I never merge"), d.acts[0].text);

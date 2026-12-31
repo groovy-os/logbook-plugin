@@ -59,7 +59,7 @@ export const isAre = (refs, one, more) => `${refs.join(", ")} ${refs.length === 
  */
 export const PLACES = Object.freeze({
   claimed: "running", running: "running", waiting: "queued", done: "review", failed: "stuck", paused: "kept", removed: "out", none: "itself",
-  "held quiet": "stuck", "held blocked": "blocked", "held teammate": "itself", "held session_may_exist": "itself", "held driver": "kept",
+  "held quiet": "stuck", "held review_failed": "stuck", "held blocked": "blocked", "held teammate": "itself", "held session_may_exist": "itself", "held driver": "kept",
   "held no_consent": "person", "held no_harness": "person", "held plugin_missing": "person", "held not_github": "person", "held branch_not_pushed": "person",
   "held cannot_start_here": "person", "held longest_run": "person", "held locked": "person", "held readiness": "person", "held sent_back": "person",
   "held log_done": "person", "held log_archived": "out",
@@ -83,8 +83,22 @@ export const unheard = ({ spoke, came, sent, opened, fresh }) => spoke < Math.ma
  * nothing is decided or told about it; after that nobody is coming.
  */
 const notYet = (run, at, now) => Boolean(run?.unheard) && ms(at) <= run.unheard && (run.working || now - run.unheard < TIMES.atWork);
-/** Its builder has stopped for a person, and nobody is at work on it: Logbook calls it running for another hour, but nobody runs it. */
-const stopped = (l, run) => Boolean(run?.close) && l.queue !== "claimed" && run.state === "waiting_on_person" && !run.plan && (!run.working || l.status === "stuck") && (run.packaged || !run.open.length);
+/**
+ * Its last review left it to a person: it asked for changes and opened no round. Logbook
+ * calls such a run ready for review, and the log running for as long as anybody who leads
+ * it is there: the driver, too.
+ */
+const leftByReview = (st, l, run) => {
+  const last = reviewsOf(st, l.ref).at(-1);
+  return run?.state === "ready_for_review" && Boolean(last?.recorded) && last.said === "changes" && last.round === run.round;
+};
+/**
+ * Its builder has stopped for a person, and nobody is at work on it: Logbook calls it running
+ * for another hour, but nobody runs it. One that marked the log stuck has stopped as well;
+ * after its last review that mark can be the driver's own, from before.
+ */
+const stopped = (st, l, run) => Boolean(run?.close) && l.queue !== "claimed" && !run.plan && (run.packaged || !run.open.length)
+  && (run.state === "waiting_on_person" ? !run.working || l.status === "stuck" : leftByReview(st, l, run) && !run.working);
 /**
  * Built and reviewed, and what is left is a person's: its builder packed it up in this
  * round and still waits for one, or the round's last review said READY and no stage
@@ -92,12 +106,12 @@ const stopped = (l, run) => Boolean(run?.close) && l.queue !== "claimed" && run.
  */
 const isLeft = (st, l, run) => {
   const last = reviewsOf(st, l.ref).at(-1);
-  return stopped(l, run) && (run.packaged || (last?.said === "ready" && !(run.came > ms(last.at)) && !run.failed));
+  return stopped(st, l, run) && (run.packaged || (last?.said === "ready" && !(run.came > ms(last.at)) && !run.failed));
 };
-/** The third verdict that asked for changes opens no round: the log keeps its place as built, and its run says ready. */
-const refusedLast = (st, l, run) => {
+/** Its last review said READY, but only in a sentence, as an older plugin tells it: Logbook holds the log for one before it, which was recorded. */
+const readyInWords = (st, l, run) => {
   const last = reviewsOf(st, l.ref).at(-1);
-  return Boolean(last?.recorded) && last.said === "changes" && last.round >= LIMITS.rounds && (!run || run.round === last.round);
+  return l.queue === "held" && run?.state === "ready_for_review" && last?.said === "ready" && !(run.came > ms(last.at));
 };
 const placeOf = (l) => PLACES[l.queue === "held" ? `held ${l.reason?.code ?? null}` : (l.queue ?? "none")] ?? "person";
 
@@ -115,11 +129,10 @@ export function standing(w, st, l) {
   if (wont && is !== "running" && is !== "queued") [is, at.code, at.message] = [WONT[wont.code] ?? "person", wont.code, cleanLine(wont.message)];
   // held for a teammate who isn't at work on it (any more): Logbook never lets go of that by itself, and still says that they are
   if (at.code === "teammate" && run?.close && !run.working) [is, at.message] = ["person", WAYS.anyway[1]];
-  if (is === "review" && refusedLast(st, l, run)) [is, at.code, at.message] = ["stuck", "review_failed", "its last review asked for changes again"];
-  if (["running", "stuck"].includes(is) && stopped(l, run)) [is, at.code, at.message] = ["stuck", "gave_up", run.words || "its builder stopped, and waits for a person"];
+  if (["running", "stuck"].includes(is) && stopped(st, l, run)) [is, at.code, at.message] = ["stuck", "gave_up", run.words || (leftByReview(st, l, run) ? "its last review asked for changes again" : "its builder stopped, and waits for a person")];
   const held = heldBy(st, w, l);
   if (held && (is === "stuck" || (is === "running" && !run))) is = held.kind;
-  else if (is === "stuck" && isLeft(st, l, run)) is = "left";
+  else if (is === "stuck" && (isLeft(st, l, run) || readyInWords(st, l, run))) is = "left";
   return { is, ...at };
 }
 
@@ -141,12 +154,14 @@ export function broughtUp(w, st, at) {
   let changed = false;
   for (const l of w.build.logs) {
     const { is, code } = standing(w, st, l);
-    // somebody has taken it up again: it stands otherwise, or a builder has come since and is gone already
-    for (const d of st.decisions.filter((x) => ["aside", "left"].includes(x.kind) && x.done && !x.lifted && x.build === w.build.id && x.log === l.ref && (is !== x.kind || w.runs[l.ref]?.came > ms(x.at)))) changed = takenUp(w, st, d, at);
+    // somebody has taken it up again: it stands otherwise, or a builder has come since and is gone already. How it stands in a stopped build says nothing, but for a merge
+    const other = (kind) => (w.build.state === "stopped" ? is === "done" : is !== kind);
+    for (const d of st.decisions.filter((x) => ["aside", "left"].includes(x.kind) && x.done && !x.lifted && x.build === w.build.id && x.log === l.ref && (other(x.kind) || w.runs[l.ref]?.came > ms(x.at)))) changed = takenUp(w, st, d, at);
     // what a person had to do is done; a log that is with a teammate may be a person's again once it was read
-    for (const d of ofBuild(st, w, "need", l.ref).filter((x) => !x.over && !x.what.startsWith("plan-") && is !== "itself" && !(is === "person" && x.what === (code ?? l.queue ?? "none")))) [d.over, changed] = [true, true];
+    for (const d of ofBuild(st, w, "need", l.ref).filter((x) => !x.over && !/^(plan|open)-/.test(x.what) && is !== "itself" && !(is === "person" && x.what === (code ?? l.queue ?? "none")))) [d.over, changed] = [true, true];
     const since = st.built[l.ref];
-    if (isBuilt(l) === Boolean(since)) continue;
+    // what a new build makes of a log that was built before is newBuild's to say
+    if (isBuilt(l) === Boolean(since) || st.build !== w.build.id) continue;
     changed = true;
     if (!since) {
       st.built[l.ref] = at;
@@ -188,7 +203,8 @@ export const knownUntil = (st) => Math.max(0, ms(st.read.at), ms(st.driver.over?
 
 /**
  * Go was pressed, for the first time or again: what failed before is tried anew, but
- * for a log that this build takes as built although its last review asked for changes.
+ * for a log that this build doesn't start, because its last review asked for changes. One
+ * that it took as built was turned down since, or it would be held as well.
  *
  * Logbook doesn't tell when a build began, and a driver can come long after that. But
  * a stop takes every log from its builder, and a build gives each to a new one. So a
@@ -197,15 +213,18 @@ export const knownUntil = (st) => Math.max(0, ms(st.read.at), ms(st.driver.over?
  * `knew`, nothing that was told so far counts.
  */
 export function newBuild(w, st, now, knew) {
+  const { unsure } = st;
   st.unsure = {};
   for (const l of w.build.logs.filter((x) => x.status !== "done")) {
-    const refused = l.queue === "done" && refusedLast(st, l) ? ms(reviewsOf(st, l.ref).at(-1).at) : null;
-    if (refused === null) handedOn(w, st, l, now, knew);
+    const last = reviewsOf(st, l.ref).at(-1);
+    const [held, refused] = [l.reason?.code === "review_failed", l.queue === "done" && last?.recorded && last.said === "changes" ? ms(last.at) : null];
+    if (!held && refused === null) handedOn(w, st, l, now, knew);
     else {
-      // that review counts either way; the ones before it only where all of them were heard while the build before was going on
+      // what failed counts on, but from its newest builder where one came that no driver has looked up yet. One that this
+      // build took as built was turned down since, before anybody looked: that review counts, and none before it
       if (refused > knew) triedAnew(st, l.ref, refused - 1);
       delete w.runs[l.ref];
-      st.unsure[l.ref] = knew;
+      st.unsure[l.ref] = unsure[l.ref] ?? knew;
     }
   }
   [st.built, st.checked] = [{}, []];
@@ -250,11 +269,13 @@ function toRead(w, st, now) {
     const { is, code } = standing(w, st, l);
     const run = w.runs[l.ref];
     if (is === "done") return st.checked.includes(l.ref) ? null : "close";
+    // it was marked stuck before it was started again: whether its new builder is at work, or has marked it itself, only its run says
+    if (l.status === "stuck" && ["running", "review"].includes(is) && st.decisions.some((d) => list(d.marked).includes(l.ref))) return "close";
     if (l.ref in st.unsure) return "close";
     if (["stuck", "aside", "left"].includes(is) || l.waiting_on_person || code === "teammate") return "close";
     if (st.checked.includes(l.ref) && !isBuilt(l)) return "light";
     if (!["running", "review"].includes(is)) return null;
-    if (reviewsOf(st, l.ref).some((r) => r.said === null) || run?.state === "waiting_on_person") return "close";
+    if (reviewsOf(st, l.ref).some((r) => r.said === null) || run?.state === "waiting_on_person" || leftByReview(st, l, run)) return "close";
     return is === "running" ? "light" : st.checked.includes(l.ref) ? null : "light";
   };
   // at once when it was built since: whether somebody has it built again is told only by its not being built any more
@@ -425,7 +446,7 @@ export const questionId = (ref, run, id) => `question-${ref}-${digest(`${run} ${
 /** What an answer names: when people have written since it was asked for, it was given without knowing that, and is asked for again. */
 const aboutOf = (id, said) => (said.length ? `${id}.${said.length}` : id);
 /** What a person wrote in a log's own run, once it is put before an agent as a post of theirs is. */
-const postOf = (ref, x) => `post-${ref}-${ms(x.at)}`;
+const postOf = (ref, x) => `post-${ref}-${ms(x.at)}${x.seq ? `-${x.seq}` : ""}`; // two people can write in the same moment
 const has = (st, id) => st.decisions.some((d) => d.id === id);
 /** A find is judged once; again only when people changed what "done" means, and it was left out before. */
 const findId = (w, st, f) => {
@@ -445,7 +466,9 @@ const lastChange = (w, st) => Math.max(ms(w.build.stands?.since), ms(st.read.at)
 
 /** Questions seen open on a log's run, kept with what became of them: true when one is new. */
 export function takeQuestions(st, ref, run) {
-  const fresh = run.open.filter((q) => !has(st, questionId(ref, run.id, q.id)));
+  // one that an earlier run left open stands in the log's conversation still: it is told by when it was asked
+  const same = (d, q) => d.kind === "question" && d.log === ref && d.question.id === q.id && Math.abs(ms(d.question.asked_at) - ms(q.asked_at)) < MINUTE;
+  const fresh = run.open.filter((q) => !has(st, questionId(ref, run.id, q.id)) && !st.decisions.some((d) => same(d, q)));
   for (const { id, question, asked_at, ...q } of fresh) st.decisions.push(undecided({ id: questionId(ref, run.id, id), log: ref, run: run.id, title: run.title, question: { id, question, asked_at, ...(q.recommended && { recommended: q.recommended }) } }));
   return fresh.length > 0;
 }
@@ -515,7 +538,7 @@ export function stillSo(w, st, d) {
     aside: () => unknown || ["stuck", "aside"].includes(at?.is),
     left: () => unknown || at?.is === "left",
     stuck: () => unknown || ["stuck", "aside", "left"].includes(at?.is) || sent(),
-    need: () => (d.what.startsWith("plan-") ? Boolean(l?.waiting_on_person) && (unknown || planOf(run) === d.what) : at?.is === "person" && (at.code ?? l.queue ?? "none") === d.what),
+    need: () => (d.what.startsWith("open-") ? Boolean(l?.waiting_on_person) : d.what.startsWith("plan-") ? Boolean(l?.waiting_on_person) && (unknown || planOf(run) === d.what) : at?.is === "person" && (at.code ?? l.queue ?? "none") === d.what),
     asked: () => Boolean(run?.open.some((q) => questionId(d.log, run.id, q.id) === d.about && !(ms(q.asked_at) <= run.unheard))),
     // once the log has another run, its builder's question by that id is another one
     question: () => (d.verdict === "answered" || !d.answer) && (d.verdict === "builder" || (at?.is !== "done" && !run?.working && [d.run, "none"].includes(run?.id))),
@@ -624,7 +647,7 @@ export function nextAction(w, st, now) {
       return { do: "judge", item: { ...item, id, about: aboutOf(id, said), held: held.id, was: held, heard: said.length, said } };
     }
     if (code === "quiet" && w.watched < TIMES.awake && w.asked !== id) continue;
-    if (run.working && !["review_failed", "gave_up"].includes(code)) continue; // Logbook would refuse; it is looked at again
+    if (run.working && code !== "gave_up") continue; // Logbook would refuse; it is looked at again
     if (l.waiting_on_person && code !== "gave_up") continue;
     if (lookAgain(l.ref)) return lookAgain(l.ref);
     const why = agents ?? failedOut(w, st, l.ref);
@@ -644,6 +667,9 @@ export function nextAction(w, st, now) {
     const run = w.runs[l.ref];
     const plan = l.waiting_on_person && !notYet(run, run?.written, now) && run?.plan;
     if (plan && !told(planOf(run)).length) return tell(planOf(run), "its plan waits for approval", `Its builder wrote a plan (version ${plan}), and ${WAYS.approve[1]}.`);
+    // settled, and Logbook wouldn't let the driver take it back: it keeps the log until somebody answers
+    const kept = l.waiting_on_person && st.decisions.find((d) => d.kind === "question" && d.log === l.ref && d.kept && !d.answer && !d.over && !told(`open-${d.id}`).length);
+    if (kept) return tell(`open-${kept.id}`, "its question can't be taken back", `${asks(kept)} Its builder had gone, and Logbook didn't let me take the question back: "${cut(kept.kept, LIMITS.reason)}" Nobody could build the log before it was answered. ${WAYS.answer[1]}`);
     if (run?.unread && !has(st, idOf(w, "unread", l.ref))) return make(w, now, { id: idOf(w, "unread", l.ref), kind: "unread", log: l.ref, verdict: "told", why: run.unread, acts: [status(`Logbook didn't let me read how ${l.ref}'s run stood: "${cut(run.unread, LIMITS.reason)}" I went by the queue and by who was at work on it instead, so a builder that gave up there can have gone unnoticed for an hour.`, l.ref)] });
   }
 
@@ -705,8 +731,9 @@ function aside(w, st, now, l, why, words) {
 /** Built and reviewed, and a person has something to do: said in its builder's words. It isn't stuck, and what waits for it waits for its merge as for any other. */
 function leave(w, st, now, l, run) {
   const n = ofBuild(st, w, "left", l.ref).length + 1;
-  const why = run.words || "its builder didn't say which";
-  return make(w, now, { id: idOf(w, "left", l.ref, n), kind: "left", log: l.ref, verdict: "left", why, acts: [note(`${l.ref} was built and reviewed, with one part left for a person. ${run.words ? `Its builder's words: "${cut(why, LIMITS.why)}"` : "Its builder didn't say which."} I never merge: a person does, once that is done. ${wayOn(w, st, l.ref)}`, l.ref)] });
+  const held = readyInWords(st, l, run) && "Its last review said READY, but only in a sentence, so Logbook held it for an earlier one that had asked for changes: look whether that was fixed.";
+  const why = held || run.words || "its builder didn't say which";
+  return make(w, now, { id: idOf(w, "left", l.ref, n), kind: "left", log: l.ref, verdict: "left", why, acts: [note(`${l.ref} was built and reviewed, with one part left for a person. ${held || (run.words ? `Its builder's words: "${cut(why, LIMITS.why)}"` : "Its builder didn't say which.")} I never merge: a person does, once that is done. ${wayOn(w, st, l.ref)}`, l.ref)] });
 }
 
 // ---------------------------------------------------------------------------
@@ -959,7 +986,7 @@ export const SAFE = Object.freeze({
  * them is that they came in over a tool (`client: "mcp"`), whatever they say.
  */
 export const peopleIn = (events) => list(events).filter((e) => e.from?.type === "person" && e.from.client !== "mcp" && !e.from.agent && cleanBody(e.body?.text))
-  .map((e) => ({ from: cleanLine(e.from.name) || "Somebody", at: e.at, text: [e.body.question?.text && `"${cleanLine(e.body.question.text)}"`, cleanBody(e.body.text), cleanBody(e.body.note)].filter(Boolean).join(" ") }));
+  .map((e) => ({ from: cleanLine(e.from.name) || "Somebody", at: e.at, ...(e.seq && { seq: e.seq }), text: [e.body.question?.text && `"${cleanLine(e.body.question.text)}"`, cleanBody(e.body.text), cleanBody(e.body.note)].filter(Boolean).join(" ") }));
 
 /**
  * Posts taken into the record: { heard, changed }. `heard`, what agents wrote, is
@@ -1116,6 +1143,6 @@ export function closing(w, st, why) {
   }
   return cut(cleanLine(text()), LIMITS.post);
 }
-export const endId = (w, st, why) => idOf(w, "end", why, digest([sorted(w, st), why === "waited" ? lastChange(w, st) : 0]).slice(0, 8));
+export const endId = (w, st, why) => idOf(w, "end", why, digest([sorted(w, st), why === "waited" ? lastChange(w, st) : why === "paused" ? ms(w.build.stands?.since) : 0]).slice(0, 8));
 /** What is posted when a driver ends: the closing post, or, for a pause, that going on takes one more thing than the button. */
 export const closingPost = (w, st, why) => (why === "paused" ? status(`${w.ref} was paused, so I stopped. Its builders go on when the build does, but nobody drives it from then on until ${again(w)}`) : { do: "post", kind: "note", text: closing(w, st, why) });

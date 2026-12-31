@@ -56,17 +56,28 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       if (l.before) continue;
       l.queue ??= { state: "waiting", at: ++ids };
       const q = l.queue;
-      if (l.status === "done" && !["done", "removed", "failed", "claimed"].includes(q.state)) Object.assign(q, q.state === "running" || q.code === "quiet" ? { state: "done" } : { state: "removed", code: "build_log_done" });
+      if (l.status === "done" && !["done", "removed", "failed", "claimed"].includes(q.state)) Object.assign(q, q.state === "running" || ["quiet", "review_failed"].includes(q.code) ? { state: "done" } : { state: "removed", code: "build_log_done" });
       if (q.state === "waiting" && openBlockers(l).length) Object.assign(q, { state: "held", code: "blocked" });
       if (q.state === "held" && q.code === "blocked" && !openBlockers(l).length) Object.assign(q, { state: "waiting", code: null });
       if (q.state === "waiting" && !q.anyway && (others(l.run) || atWork(l.run))) Object.assign(q, { state: "held", code: "teammate", message: `${NAMES[l.run.people.find((p) => p.who !== build.owner)?.who ?? build.owner]} is already working on ${l.ref}. Start it anyway to join their run, or remove it.` });
-      if (q.state === "running" && !waits(l.run) && clock.now - heard(l) >= HOUR) Object.assign(q, { state: "held", code: "quiet" });
-      // it is built once it is reported ready after its start: a run can still say so from the time before
-      if ((q.state === "running" || q.code === "quiet") && l.run?.state === "ready_for_review" && l.run.ready >= q.started) Object.assign(q, { state: "done", code: null });
+      const left = leftBy(l);
+      if (left && overBy(l.run, build.owner)) Object.assign(q, { state: "held", code: "review_failed", message: refusedWords(l.run) });
+      if (q.state === "running" && !waits(l.run) && clock.now - heard(l) >= HOUR) Object.assign(q, { state: "held", code: "quiet", message: left ? `${REFUSED}, and its run has reported nothing for 60 minutes, so it no longer counts as running.${onward(l.run)}` : null });
+      // it is built once it is reported ready after its start: a run can still say so from the time before. A review that failed keeps it from that
+      if ((q.state === "running" || ["quiet", "review_failed"].includes(q.code)) && !refusal(l.run) && l.run?.state === "ready_for_review" && l.run.ready >= (q.started ?? 0)) Object.assign(q, { state: "done", code: null });
       if (q.state === "done" && l.run?.state === "ready_for_review") l.run.people.filter((p) => p.who === build.owner).forEach((p) => (p.over = true));
     }
     if (items.every((l) => l.status === "done")) Object.assign(build, { state: "done", ended: iso() });
   }
+  const REFUSED = "Its last review asked for changes";
+  /** The last review asked for changes, and nobody has said since that they work on it. */
+  const refusal = (run) => Boolean(run && !run.closed && run.refused && run.state !== "working");
+  /** The build that runs now was left to a person by its review. */
+  const leftBy = (l) => l.queue.state === "running" && refusal(l.run) && l.run.reported >= l.queue.started;
+  const onward = (run) => ` ${run.state === "ready_for_review" ? "Send its run back with a note, or resume it" : "Resume it"} to have it built once more, or remove it.`;
+  const refusedWords = (run) => `${REFUSED}.${onward(run)}`;
+  /** Everybody of theirs on the run who builds or leads has said goodbye. */
+  const overBy = (run, who) => run.people.filter((p) => p.who === who && !["reviewer", "observer"].includes(p.role)).every((p) => p.ended);
   const SAYS = { quiet: "Its run has reported nothing for 60 minutes, so it no longer counts as running.", driver: "The agent driving the build held it.", no_consent: "You haven't allowed agents to start in this folder yet." };
   const queueOf = (l) => {
     const q = l.queue;
@@ -79,7 +90,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     if (l.queue?.state !== "done") return null;
     if (l.run.closed) return ["reopened", "Its run ended, as merged or done, and the log is open."];
     if (l.run.pr === "closed") return ["pull_request_closed", "Its pull request was closed without a merge."];
-    return l.run.state !== "ready_for_review" ? ["not_ready", "Its run doesn't say it is ready for review any more: a reviewer asked for changes, it waits for a person, or somebody works on it again."] : null;
+    return l.run.state !== "ready_for_review" || l.run.refused ? ["not_ready", "Its run doesn't say it is ready for review any more: a reviewer asked for changes, it waits for a person, or somebody works on it again."] : null;
   };
   function stands() {
     const is = (test) => items.filter((l) => l.queue && test(l)).map((l) => l.ref);
@@ -102,7 +113,7 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
   /** A log's run is opened by the first who comes to work on it, and says nothing until somebody reports. */
   const openRun = (l, who) => {
     if (l.run && !l.run.closed) return l.run;
-    l.run = { id: id("run"), state: null, round: 1, source: null, asks: null, questions: [], reported: null, people: [], closed: false, steps: [], summary: null, plan: null };
+    l.run = { id: id("run"), state: null, round: 1, from: 1, refused: false, source: null, asks: null, questions: [], reported: null, people: [], closed: false, steps: [], summary: null, plan: null };
     milestone(l, "started", `${l.ref} was started by claude (${NAMES[who]}).`);
     return l.run;
   };
@@ -115,7 +126,8 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     Object.assign(p, { active: clock.now, ended: null, over: false });
     return p;
   };
-  const nextRound = (run, source, asks) => (run.steps.push("review"), Object.assign(run, { round: run.round + 1, source, asks, state: "working", opened: clock.now }));
+  /** The reviews are counted from the last round that no review opened. */
+  const nextRound = (run, source, asks) => (run.steps.push("review"), Object.assign(run, { round: run.round + 1, source, asks, state: "working", opened: clock.now }, source !== "review" && { from: run.round + 1, refused: false }));
   /** The queue's own builder is over once its log is ready or was sent back, until it is heard from after that. */
   const atWork = (run) => run && !run.closed && run.people.some((p) => builds(p) && !p.ended && !p.over && clock.now - p.active < HOUR && p.active > (run.opened ?? 0));
   function report(a, who) {
@@ -123,10 +135,19 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     // one that is over still answers whoever was on it
     if (!l?.run || (l.run.closed && !l.run.people.some((x) => x.who === who && x.session === a.session))) return no("no_open_run", `${a.ref} has no open run. ${NOTHING}`);
     const run = l.run;
+    const told = a.review && JSON.stringify([a.review.round, a.review.verdict, a.review.required_changes ?? []]);
+    const isSame = Boolean(told) && run.told === told;
+    if (a.review) {
+      const { round, verdict } = a.review;
+      const bad = verdict === "changes_requested";
+      if (round > run.round) return no("no_such_round", `This run is on round ${run.round}, so round ${round} has nothing to review yet. ${NOTHING}`);
+      if (round < run.round && !isSame) return no("round_closed", `Round ${round} is over: this run is on round ${run.round}. ${NOTHING}`);
+      if (a.state && a.state !== (bad ? "working" : "ready_for_review") && !(bad && a.state === "ready_for_review" && round - run.from >= 2)) return no("validation_failed", `"state" and "review" don't agree. ${NOTHING}`);
+    }
     const p = join(run, who, a.session, a.role);
     if (!p) return no("validation_failed", `You already have ${SEATS} sessions on ${l.ref}'s run, the limit for one person, so a new session cannot join it. Report with a session you already have on the run, or with none.`);
     // a question, a stage or a goodbye alone is no report
-    if (a.state || a.review || a.steps || a.pr || a.summary) run.reported = clock.now;
+    if (a.state || a.steps || a.pr || a.summary || (a.review && !isSame)) run.reported = clock.now;
     if (a.questions || a.stages) run.heard = clock.now;
     for (const s of a.steps ?? []) {
       run.steps.push(s.kind);
@@ -149,16 +170,23 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     let review;
     if (a.review) {
       const bad = a.review.verdict === "changes_requested";
-      milestone(l, "reviewed", `${l.ref} was reviewed by claude (${NAMES[who]}), round ${run.round}: ${bad ? "changes requested" : "passed"}.`);
-      review = { round: run.round, verdict: a.review.verdict, recorded: "new" };
-      const noted = (text) => (run.steps.push("review"), p.steps.push({ kind: "review", text, at: clock.now }));
-      noted(`Review of round ${run.round}: ${bad ? "changes requested" : "pass"}.`);
-      if (bad && run.round < 3) {
-        noted(`Round ${run.round + 1} opened: changes requested on round ${run.round}.`);
-        run.steps.pop(); // nextRound counts it
-        nextRound(run, "review", { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), reviews: [{ from: "agent", agent: `claude (${NAMES[who]})`, verdict: "changes_requested", summary: a.review.summary, required_changes: a.review.required_changes ?? [], advice: [], reported_at: iso(), changed_at: null }] });
-        review.opened = run.round;
-      } else if (bad) review.to_person = true;
+      review = { round: a.review.round, verdict: a.review.verdict, recorded: isSame ? "unchanged" : run.told && JSON.parse(run.told)[0] === a.review.round ? "replaced" : "new", ...(a.review.commit && { commit: a.review.commit }) };
+      if (!isSame) {
+        const asked = { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), reviews: [{ from: "agent", agent: `claude (${NAMES[who]})`, verdict: "changes_requested", summary: a.review.summary, required_changes: a.review.required_changes ?? [], advice: [], reported_at: iso(), changed_at: null }] };
+        Object.assign(run, { told, refused: bad });
+        milestone(l, "reviewed", `${l.ref} was reviewed by claude (${NAMES[who]}), round ${run.round}: ${bad ? "changes requested" : "passed"}.`);
+        const noted = (text) => (run.steps.push("review"), p.steps.push({ kind: "review", text, at: clock.now }));
+        noted(`Review of round ${run.round}: ${bad ? "changes requested" : "pass"}.`);
+        if (bad && (run.round - run.from < 2 || a.state === "working")) {
+          noted(`Round ${run.round + 1} opened: changes requested on round ${run.round}.`);
+          run.steps.pop(); // nextRound counts it
+          nextRound(run, "review", asked);
+          review.opened = run.round;
+        } else {
+          Object.assign(run, { state: "ready_for_review", ready: clock.now });
+          if (bad) (Object.assign(run, { source: "review", asks: asked }), (review.to_person = true));
+        }
+      }
     }
     if (a.session_ended) p.ended = clock.now;
     settle();
@@ -195,12 +223,12 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
     } else if (action === "move") q.at = after ? byRef(after).queue.at + 0.5 : 0;
     else if (q.state === "waiting" || ["blocked", "teammate"].includes(q.code)) return fail("waiting", q.state === "waiting" ? `${log} is waiting for its turn already.` : `${q.message ?? `${log} waits for the logs that block it.`} It goes on by itself once nobody is.`);
     else if (q.code === "driver") Object.assign(q, { state: "waiting", code: null });
-    else if (q.state === "paused" || !["quiet", undefined, null].includes(q.code)) return fail("a_persons", `A person decides about ${log}.`);
+    else if (q.state === "paused" || !["quiet", "review_failed", undefined, null].includes(q.code)) return fail("a_persons", `A person decides about ${log}.`);
     else if (l.backs >= 3) return fail("needs_person", `${log} was sent back 3 times in this build, which is as often as an agent may. It needs a person now: say in the project what is wrong with it, and go on with the rest.`);
     else if (atWork(l.run) && q.state !== "failed") return fail("agent_at_work", `Somebody is at work on ${log}. Try again once their session has ended, or an hour after they were last heard from.`);
     else {
       l.backs += 1;
-      if (l.run && !l.run.closed && l.run.state === "ready_for_review") nextRound(l.run, "driver", { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), text: reason });
+      if (l.run && !l.run.closed && (l.run.state === "ready_for_review" || refusal(l.run))) nextRound(l.run, "driver", { from: "agent", by: `claude (${NAMES[who]})`, at: iso(), text: reason });
       Object.assign(q, { state: "waiting", code: null });
     }
     spent.queue.set(key, what);
@@ -321,8 +349,9 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
       spent.queue = new Map();
       // what was merged before isn't in the new build, and what is built already is not built again
       for (const l of items) {
-        const built = l.run && !l.run.closed && l.run.state === "ready_for_review";
-        Object.assign(l, { before: l.status === "done", queue: l.status === "done" ? null : { state: built ? "done" : "waiting", at: ++ids }, backs: 0 });
+        const failed = refusal(l.run);
+        const built = !failed && l.run && !l.run.closed && l.run.state === "ready_for_review";
+        Object.assign(l, { before: l.status === "done", queue: l.status === "done" ? null : { state: failed ? "held" : built ? "done" : "waiting", at: ++ids, ...(failed && { code: "review_failed", message: refusedWords(l.run) }) }, backs: 0 });
         l.run?.people.forEach((x) => (x.over = true));
       }
       settle();
@@ -358,11 +387,12 @@ export function fakeProject({ logs, done = "- People can rent a plot.\n- They ca
         "queue again": () => (["done", "removed", "failed"].includes(q.state) && l.status !== "done" ? lies("waiting") : { ok: true }),
         "take out": () => (q.state === "done" ? { ok: true } : lies("removed")),
         "send back"() {
-          if (!run || run.closed || run.state !== "ready_for_review") return no("not_ready_for_review", `Only a run that is ready for review can be sent back. ${NOTHING}`);
+          if (!run || run.closed || (run.state !== "ready_for_review" && !refusal(run))) return no("not_ready_for_review", `Only a run that is ready for review, or that its last review left to a person, can be sent back. ${NOTHING}`);
           wrote(l, "send_back", who, { text: note });
+          const left = leftBy(l);
           nextRound(run, "person", { from: "person", by: NAMES[who], at: iso(), text: note });
           // started again already: whoever has it goes on, in the new round
-          if (q.state !== "running") l.queue = who === build.owner ? { state: "waiting", at: ++ids } : { state: "held", code: "sent_back", at: ++ids, message: `${NAMES[who]} sent ${log} back for round ${run.round} (round ${run.round - 1} was ready for review). Resume it to start the build again, or remove it.` };
+          if (q.state !== "running" || left) l.queue = who === build.owner ? { state: "waiting", at: ++ids } : { state: "held", code: "sent_back", at: ++ids, message: `${NAMES[who]} sent ${log} back for round ${run.round} (round ${run.round - 1} was ready for review). Resume it to start the build again, or remove it.` };
           return { ok: true };
         },
         answer() {

@@ -18,6 +18,8 @@ const says = (session, more, who, log = "LOG-1") => tool("report_run", { ref: lo
 const back = (key, log = "LOG-1") => tool("update_project", { project: "PRJ-4", queue: { action: "send_back", log, reason: "Show the empty page.", key } });
 const queue = (action, key) => tool("update_project", { project: "PRJ-4", queue: { action, log: "LOG-1", reason: "Asked for in the project.", key } });
 const verdict = (round, to) => says("rev", { role: "reviewer", review: { round, verdict: to, summary: "Read.", ...(to !== "pass" && { required_changes: ["Show the empty page."] }) } });
+/** The same as whoever dispatched the reviewer records it, with the commit that was read. */
+const found = (round, to) => ({ review: { round, verdict: to, summary: "From the reviewer of PR #34: read.", ...(to !== "pass" && { required_changes: ["Show the empty page."] }), commit: "0123456789abcdef0123456789abcdef01234567" } });
 const note = (text, key) => ({ steps: [{ kind: "note", text, key }] });
 /** What the app does to start the next builder, and that builder's own claim. */
 const starts = (session, log = "LOG-1") => [
@@ -58,10 +60,18 @@ export const STORIES = [
   ] },
   { name: "verdicts, up to the cap", logs: 1, steps: [
     ["Go", act("go")], ...begins("b1"), ready("b1"), ["round 1 asks for changes", verdict(1, "changes_requested")], ["sent back, 1", back("k1")],
-    ...begins("b2"), ready("b2"), ["round 2 asks for changes", verdict(2, "changes_requested")], ["sent back, 2", back("k2")],
+    ...begins("b2"), ready("b2"), ["round 2 asks for changes", verdict(2, "changes_requested")], ["sent back at once", back("k2")], later, ["sent back, 2", back("k2b")],
     ...begins("b3"), ready("b3"), ["round 3 asks for changes", verdict(3, "changes_requested")],
     ["a person sends it back", act("sendBack", { log: "LOG-1", round: 3, note: "Once more." })], ...begins("b4"), ready("b4"), ["round 4 passes", verdict(4, "pass")],
     ["sent back by an agent, although it is ready", back("k3")], ...starts("b5"), ready("b5"), ["a person queues it again", act("queueAgain", { log: "LOG-1" })], ...begins("b6"),
+  ] },
+  { name: "verdicts on a log that nobody has called ready", logs: 1, steps: [
+    ["Go", act("go")], ...begins("b1"), ...[1, 2, 3].map((n) => [`round ${n} asks for changes`, says("b1", found(n, "changes_requested"))]), ["the third is sent again", says("b1", found(3, "changes_requested"))],
+    ["sent back at once", back("k1")], ["its session ends", says("b1", { session_ended: true })], ["sent back, and the driver itself is on the run", back("k2")], later, ["sent back", back("k3")],
+    ...begins("b2"), ["round 4 asks for changes", says("b2", found(4, "changes_requested"))], givesUp("b2", "Stuck."), ["a person sends it back", act("sendBack", { log: "LOG-1", round: 5, note: "Once more." })],
+    ...begins("b3"), ["a verdict on the round before", says("b3", found(5, "pass"))], ["round 6 asks for changes", says("b3", found(6, "changes_requested"))], givesUp("b3", "Stuck."), ["pause", act("pause")], ["stop", act("stop")], ["Go again", act("go")],
+    ["a person resumes it", act("resume", { log: "LOG-1" })], ...starts("b4"), ["its first report is a step, and no state", says("b4", note("Reads the brief.", "LOG-1:note:b4"))], ["and then its state", says("b4", { state: "working" })],
+    ["round 7 passes", says("b4", found(7, "pass"))], ["its session ends", says("b4", { session_ended: true })],
   ] },
   { name: "it asks, and is gone", logs: 1, steps: [
     ["Go", act("go")], ...begins("b1"), asks("b1", "cur"), ["its session ends", says("b1", { session_ended: true })], later,

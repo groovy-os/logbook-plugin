@@ -131,6 +131,12 @@
    "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: passed.", "LOG-1 was reviewed by claude (Ana), round 1: changes requested."
    ]
   },
+  "a pass told as a step, after a refusal that was recorded": {
+   "rows": [ { "round": 2, "review": { "round": 1, "verdict": "changes_requested", "recorded": "new", "opened": 2 }, "commit": "0123456789abcdef0123456789abcdef01234567", "run": [ "working", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "run": [ "ready_for_review", 2 ], "queue": "running", "mac": "2 none" }, { "round": 2, "run": [ "ready_for_review", 2 ], "queue": "held review_failed", "mac": "2 none" }
+   ],
+   "lines": [ "LOG-1 was reviewed by claude (Ana), round 1: changes requested.", "LOG-1 was reviewed, round 2. Reported by claude (Ana)."
+   ]
+  },
   "waiting on a person, beside the verdict": {
    "rows": [ { "error": "validation_failed", "message": "state \"waiting_on_person\" disagrees with the verdict: changes requested on round 1 opens round 2, so the run is \"working\"; send no state, or that one. Nothing was written.", "run": [ "working", 1 ], "queue": "running", "mac": "1 none" }, { "error": "validation_failed", "message": "state \"waiting_on_person\" disagrees with the verdict: a pass report takes no state, or \"ready_for_review\". Nothing was written.", "run": [ "working", 1 ], "queue": "running", "mac": "1 none" }
    ],

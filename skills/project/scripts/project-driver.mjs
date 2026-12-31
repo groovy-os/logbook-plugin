@@ -14,7 +14,7 @@
 
 import { NoAnswer, Refused, call, readLogs, readPosts, readProject } from "../../_shared/scripts/logbook-call.mjs";
 import { cleanBody, cleanLine, digest } from "../../_shared/scripts/text.mjs";
-import { LIMITS, SAFE, SIGNED, STATE_SPEC, TIMES, answered, broughtUp, builtAgain, closingPost, endId, heardOf, judged, lastBack, learn, messagesIn, knownUntil, newBuild, newState, nextAction, peopleIn, readAsBuilt, readReviews, readState, roundFrom, roundInBuild, standing, stateText, stillSo, takeIn, takeQuestions, takenUp, unanswered, undecided, unheard, withParts } from "./project-rules.mjs";
+import { LIMITS, SAFE, SIGNED, STATE_SPEC, TIMES, answered, broughtUp, builtAgain, closingPost, endId, heardOf, judged, lastBack, learn, messagesIn, knownUntil, newBuild, newState, nextAction, peopleIn, readAsBuilt, readReviews, readState, reviewsOf, roundFrom, roundInBuild, standing, stateText, stillSo, takeIn, takeQuestions, takenUp, unanswered, undecided, unheard, withParts } from "./project-rules.mjs";
 
 /** Logbook moved while this was at work, or nobody knows what became of a save: read it again and go on. */
 class Again extends Error {}
@@ -92,7 +92,6 @@ export class Driver {
     if (p.status !== "open") return;
     // before what is new is heard: it can have failed again since it was taken up
     if (broughtUp(this.w, this.st, this.iso())) this.dirty = true;
-    await this.goesOn();
     await this.listen();
     await this.answers();
     this.replied();
@@ -113,17 +112,22 @@ export class Driver {
     }
   }
 
-  /** A log that stood as stuck on the board, by the driver's hand or its builder's, and is built again by now, is in progress: neither its builder nor Logbook says so by itself. */
+  /**
+   * A log that stood as stuck on the board, by the driver's hand or its builder's, and is
+   * built again by now, is in progress: neither its builder nor Logbook says so by itself.
+   * Asked only once its run was read since: a new builder can have given up by then, and
+   * have marked it stuck itself.
+   */
   async goesOn() {
     for (const d of this.st.decisions.filter((x) => x.marked && (x.kind !== "aside" || x.lifted))) {
-      for (const ref of d.marked) {
+      for (const ref of list(d.marked)) {
         const l = this.w.build.logs.find((x) => x.ref === ref);
-        if (l?.status === "stuck" && !["running", "review", "left"].includes(standing(this.w, this.st, l).is)) continue;
+        if (l?.status === "stuck" && !(this.runs[ref]?.close && ["running", "review", "left"].includes(standing(this.w, this.st, l).is))) continue;
         if (l?.status === "stuck") (await this.acts.status({ log: ref, to: "in_progress" }).catch(letBe), (l.status = "in_progress"));
         d.marked = d.marked.filter((x) => x !== ref);
         this.dirty = true;
       }
-      if (!d.marked.length) delete d.marked;
+      if (!list(d.marked).length) delete d.marked;
     }
   }
 
@@ -255,6 +259,8 @@ export class Driver {
       opened.push(...list(said?.events).filter((e) => e.kind === "send_back").map((e) => ms(e.at)));
       if ((ended || run.unread) && said?.run_id) Object.assign(run, { id: said.run_id, open: ended || l.waiting_on_person ? leftOpen(said.events) : [] });
     }
+    // an agent's send back of a log that its last review turned down opens a round as well, and there the count goes on
+    if (source === "driver" && ![undefined, "ready"].includes(reviewsOf(this.st, ref).findLast((r) => ms(r.at) <= opened[0])?.said)) opened[0] = 0;
     if (roundFrom(this.st, ref, Math.max(...opened))) this.dirty = true;
     if (silent) run.state = null;
     else if (v || run.unread) {
@@ -419,16 +425,23 @@ export class Driver {
       if (d.kind === "stuck" && (later || !["waiting", "started", "not_open", "finished"].includes(e.code))) this.st.refused[a.log] = WONT_TAKE[e.code] ?? `Logbook won't take it back (${e.message.replace(/ Nothing was written\.$/, "").replace(/\.$/, "")})`;
       if (d.kind === "stuck") return "done";
     }
+    if (a.do === "withdraw") this.keeps(a.log, a.questions, e);
     d.refused = [...list(d.refused), `${a.do}: ${e.message}`];
     this.tell("refused", { d, message: e.message });
     return ["queue", "file", "blockers"].includes(a.do) && ["post", "find", "stuck"].includes(d.kind) ? "again" : "done";
+  }
+
+  /** Logbook didn't let the driver take a log's questions back: they are open, and keep the log, until a person answers. That is told next. */
+  keeps(ref, ids, e) {
+    for (const x of this.st.decisions) if (x.kind === "question" && x.log === ref && ids.includes(x.question.id) && !x.answer && !x.over) x.kept = e.message;
   }
 
   /**
    * When Logbook lets go of a log that it has as being built although nobody builds it:
    * an hour after its builder was last heard, or after a question there was closed. Null
    * when somebody does build it. A question that was left open would keep it for ever, so
-   * it is taken back; when, is saved first, for Logbook doesn't show it afterwards.
+   * it is taken back; when, is saved first, for Logbook doesn't show it afterwards. Where
+   * Logbook won't have that, nobody is waited for: a person has to answer first.
    */
   async letGo(ref, d) {
     await this.readRun(ref, "close");
@@ -438,7 +451,9 @@ export class Driver {
     if (open.length) {
       d.closed = this.iso();
       await this.save();
-      await this.acts.withdraw({ log: ref, questions: open.map((q) => q.id) });
+      const ids = open.map((q) => q.id);
+      const isBack = await this.acts.withdraw({ log: ref, questions: ids }).catch(none((e) => (this.keeps(ref, ids, e), (this.st.refused[ref] = "its question is still open, and Logbook doesn't let me take that back"))));
+      if (!isBack) return null;
     }
     const settled = this.st.decisions.findLast((x) => x.kind === "settle" && x.log === ref)?.at;
     return Math.max(heard + TIMES.atWork + TIMES.look, ms(d.closed) + TIMES.atWork + TIMES.look, ms(settled) + TIMES.atWork + TIMES.look, this.now() + TIMES.reread);
@@ -574,6 +589,7 @@ export class Driver {
       if (looked) await this.look();
       else if (broughtUp(this.w, this.st, this.iso())) this.dirty = true;
       read = false;
+      if (this.w.build && this.w.mine && this.w.status === "open") await this.goesOn();
       this.w.asked = asked;
       const a = nextAction(this.w, this.st, this.now());
       if (a.do === "end" && (looked || !a.tell)) return this.end(a);

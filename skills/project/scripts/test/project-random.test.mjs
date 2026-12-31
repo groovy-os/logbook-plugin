@@ -33,10 +33,11 @@ function dice(seed) {
 const STAGES = ["plan", "build", "review", "package"];
 /** How a builder's work can go: each letter one thing it does, one a turn. */
 const WAYS = {
-  // reviews: c asked for changes, r said READY; then: R ready, L a part is left, S gives up, D dies, Q asks, N nobody reviews it
-  autopilot: ["rR", "crR", "ccrR", "cccrR", "rL", "crL", "ccccS", "ccccS", "S", "cS", "cD", "D", "QrR", "cQrR", "QcL", "QD", "cQS", "QS"],
-  build: ["RcrR", "RrR", "RccccS", "RcD", "D", "QRrR"],
-  loop: ["RcrR", "RccccS", "RcrR", "cD"],
+  // reviews told as steps: c asked for changes, r said READY; recorded as verdicts: f, g;
+  // then: R ready, L a part is left, S gives up, D dies, E is done and gone, Q asks, N nobody reviews it
+  autopilot: ["rR", "crR", "ccrR", "cccrR", "rL", "crL", "cccS", "ccccS", "S", "cS", "cD", "D", "QrR", "cQrR", "QcL", "QD", "cQS", "QS", "ffgR", "fffS", "fgL", "fS", "ffD"],
+  build: ["RcrR", "RrR", "RcccS", "RcD", "D", "QRrR", "ffgE", "gE", "fffS", "fD", "fffD", "QfgE"],
+  loop: ["RcrR", "RcccS", "RcrR", "cD", "fgE", "fffS", "ffD"],
   // a reviewer's own verdict: p passed, x asked for changes
   verdict: ["Vp", "Vp", "VxVp", "VxVxVx", "VxD", "Vx"],
 };
@@ -53,7 +54,7 @@ function world(seed) {
   p.later(MINUTE);
   p.plansWait({ on: d.chance(0.2) });
   p.go();
-  const w = { p, d, builders: [], events: [], calm: false, posts: 0, finds: 0, asked: 0, person: null, ledger: new Map(), dark: new Set(), alone: false, alones: [], queued: new Map(), then: new Map(), questions: [] };
+  const w = { p, d, words: 0, went: 0, builders: [], events: [], calm: false, posts: 0, finds: 0, asked: 0, person: null, ledger: new Map(), dark: new Set(), alone: false, alones: [], queued: new Map(), then: new Map(), questions: [] };
   const note = (...x) => w.events.push([p.iso().slice(11, 19), ...x]);
   /**
    * What happened to one log, the oldest first, as somebody writes it down who only
@@ -66,30 +67,35 @@ function world(seed) {
    * `told(log, at)`, what counts since the last round before that, is what a driver can know.
    */
   const write = (log, x) => w.ledger.set(log, [...(w.ledger.get(log) ?? []), { at: p.clock.now, ...x }]);
+  // a verdict that is recorded again for the same round takes the first one's place
+  const last = (all) => all.filter((x, i) => !(x.recorded && all.slice(i + 1).some((y) => y.recorded && y.round === x.round)));
   w.since = (log, at = Infinity) => {
     const all = (w.ledger.get(log) ?? []).filter((x) => (x.over ? x.at < at : x.at <= at));
-    return all.slice(all.findLastIndex((x) => x.over) + 1);
+    return last(all.slice(all.findLastIndex((x) => x.over) + 1));
   };
   w.told = (log, at) => {
     const all = (w.ledger.get(log) ?? []).filter((x) => (x.over ? x.at < at && !x.untold : x.at <= at));
-    return all.slice(all.findLastIndex((x) => x.over) + 1);
+    return last(all.slice(all.findLastIndex((x) => x.over) + 1));
   };
   w.untold = (log) => Boolean((w.ledger.get(log) ?? []).findLast((x) => x.over)?.untold);
   /** `dark`: a build that began while nobody drove. Which of its reviews came after Go, or before a person had it built again, Logbook doesn't tell, so there a driver may count less, never more. */
   const anew = (log, untold = false) => (write(log, { over: true, untold }), w.alone ? w.dark.add(log) : w.dark.delete(log));
-  const heard = (log, said, round) => write(log, { said, round, post: p.posts.findLast((x) => x.milestone === "reviewed" && x.log === log).id });
+  const heard = (log, said, round, recorded = false) => write(log, { said, round, recorded, post: p.posts.findLast((x) => x.milestone === "reviewed" && x.log === log).id });
   const opened = new Map();
+  /** Whether people were told, before Go was pressed again, that a log set aside at `at` is built once more. If not, the build before ended with it set aside, and an agent who sends it back in this one goes on with its count. */
+  const takenUp = (log, at) => p.posts.some((x) => x.from_session && [`${log} should be built again`, `${log} was too much for one log`, `I made ${log} wait for`].some((t) => x.text.startsWith(t)) && Date.parse(x.at) >= at && Date.parse(x.at) < w.went);
   const report = (log, session, more, who) => p.tool("report_run", { ref: log, session, ...more }, who);
   const alive = () => w.builders.filter((b) => !b.over && ["claimed", "running", "done"].includes(p.log(b.log).queue?.state) && p.log(b.log).status !== "done" && !b.passed);
   /** Go, pressed again after a stop: everything is tried anew, but for what is built already. */
   w.again = () => {
     p.later(1000);
     p.go();
+    w.went = p.clock.now; // what an earlier build set aside is that build's: this one starts it, or holds it for its last review
     w.person = null;
     w.builders = w.builders.filter((b) => b.passed && p.log(b.log).queue?.state === "done");
     // somebody queued it again while nobody drove, no builder said a word, and this build has it as built: nothing shows that anybody did
-    if (w.alone) for (const l of p.items) if (l.queue?.state === "done") for (const x of (w.ledger.get(l.ref) ?? []).toReversed()) if (x.over) x.untold = true; else break;
-    for (const l of p.items) if (l.queue && !(l.queue.state === "done" && w.told(l.ref, p.clock.now).findLast((x) => x.said)?.said === "changes" && l.run.round >= 3)) anew(l.ref);
+    if (w.alone) for (const l of p.items) if (l.queue?.state === "done" || l.queue?.code === "review_failed") for (const x of (w.ledger.get(l.ref) ?? []).toReversed()) if (x.over) x.untold = true; else break;
+    for (const l of p.items) if (l.queue && l.queue.code !== "review_failed") anew(l.ref);
     if (w.alone) for (const l of p.items) w.dark.add(l.ref);
     note("go again");
   };
@@ -124,12 +130,23 @@ function world(seed) {
       if (cap) ((b.does = ""), (b.over = true), by !== "autopilot" && p.tool("update_item", { number: Number(log.slice(4)), status: "stuck" }));
       return null;
     }
+    if (does === "f" || does === "g") {
+      const n = run.round;
+      const review = { review: { round: n, verdict: does === "g" ? "pass" : "changes_requested", summary: d.one(FINDINGS), ...(does === "f" && { required_changes: [`Show the empty page, ${++w.words}.`] }), commit: "0123456789abcdef0123456789abcdef01234567" } };
+      const { review: said } = (by === "loop" ? report(log, `lead-${log}`, { role: "lead", ...review }) : say(review)).reported;
+      if (said.to_person) b.does = b.does.endsWith("D") ? "D" : "S"; // Logbook's count decides: there is no further round
+      // whoever leads the loop writes what is unresolved, and the builder has been gone for as long as it was silent
+      if (said.to_person && by === "loop") b.gone = true;
+      heard(log, does === "g" ? "ready" : "changes", n, true);
+      return null;
+    }
+    if (does === "E") return (say({ session_ended: true }), (b.passed = true));
     if (does === "V") return say({ state: "ready_for_review" });
     if (does === "p" || does === "x") {
       const n = run.round;
-      const { review } = report(log, `rev-${log}`, { role: "reviewer", review: { round: n, verdict: does === "p" ? "pass" : "changes_requested", summary: "Read." } }).reported;
+      const { review } = report(log, `rev-${log}`, { role: "reviewer", review: { round: n, verdict: does === "p" ? "pass" : "changes_requested", summary: "Read.", ...(does === "x" && { required_changes: [`Show the empty page, ${++w.words}.`] }) } }).reported;
       if (review.to_person) b.does = ""; // no round is opened after that one
-      heard(log, does === "p" ? "ready" : "changes", n);
+      heard(log, does === "p" ? "ready" : "changes", n, true);
       if (does === "p") b.passed = true;
       else if (!b.does) b.over = true;
       return null;
@@ -144,7 +161,9 @@ function world(seed) {
       write(log, { words: text, how: b.keeps ? "left, with an earlier plan" : run.plan && by === "autopilot" ? "left" : "gave up" });
       return ([b.over, b.left] = [true, true]);
     }
-    say({ state: "waiting_on_person", ...stage("build", "failed"), steps: [{ kind: "note", text }], session_ended: true }); // S
+    // S: no state where the third verdict has given it to a person already
+    say({ ...(run.refused && run.state === "ready_for_review" ? {} : { state: "waiting_on_person" }), ...stage("build", "failed"), steps: [{ kind: "note", text }], session_ended: true });
+    if (by === "loop" && run.refused) report(log, `lead-${log}`, { role: "lead", session_ended: true });
     write(log, { words: text, how: "gave up" });
     return (b.over = true);
   }
@@ -180,8 +199,10 @@ function world(seed) {
       const { run } = p.log(b.log);
       // a round that a person or the driver opened, or somebody queued it after it was built, or after people were told that it is set aside, or left to them
       const since = (w.ledger.get(b.log) ?? []).findLast((x) => x.over)?.at ?? 0;
-      const aside = p.posts.some((x) => x.from_session && (ASIDE.exec(x.text) ?? LEFT.exec(x.text))?.[1] === b.log && Date.parse(x.at) > since);
-      const known = aside || (run && opened.get(b.log) !== `${run.id} ${run.round}` && ["person", "driver"].includes(run.source));
+      const aside = p.posts.some((x) => x.from_session && (ASIDE.exec(x.text) ?? LEFT.exec(x.text))?.[1] === b.log && Date.parse(x.at) > since && (Date.parse(x.at) >= w.went || takenUp(b.log, Date.parse(x.at))));
+      // the driver's own, of a log that its last review turned down, begins nothing: what failed counts on
+      const goesOn = run?.source === "driver" && ![undefined, "ready"].includes(w.told(b.log, p.clock.now).findLast((x) => x.said)?.said);
+      const known = aside || (run && opened.get(b.log) !== `${run.id} ${run.round}` && ["person", "driver"].includes(run.source) && !goesOn);
       const again = w.queued.get(b.log);
       if (known || again) anew(b.log, !known && again === "untold");
       w.queued.delete(b.log);
@@ -309,7 +330,7 @@ function waitsForSomething(w) {
   const tells = (l, start) => told.some((t) => t.startsWith(`${l.ref} ${start}`));
   // Logbook has a log as being built for an hour after its builder stopped, and takes it back then
   const recent = (l) => l.run?.people.some((x) => !x.ended && p.clock.now - x.active <= HOUR + 5 * MINUTE);
-  const live = (l) => ["waiting", "claimed"].includes(l.queue.state) || (l.queue.state === "running" && (l.status !== "stuck" || p.clock.now - Math.max(l.queue.started, l.run.reported, l.run.waited ?? 0) <= HOUR + 20 * MINUTE)) || l.queue.code === "quiet" || (l.queue.state === "done" && (l.run.state === "ready_for_review" || recent(l)));
+  const live = (l) => ["waiting", "claimed"].includes(l.queue.state) || (l.queue.state === "running" && (l.status !== "stuck" || p.clock.now - Math.max(l.queue.started, l.run.reported, l.run.waited ?? 0) <= HOUR + 20 * MINUTE)) || ["quiet", "review_failed"].includes(l.queue.code) || (l.queue.state === "done" && (l.run.state === "ready_for_review" || recent(l)));
   const needs = (l) => (l.queue.state === "held" && ((l.queue.code !== "driver" && tells(l, "needed a person")) || (l.queue.code === "teammate" && recent(l)))) || (l.run?.plan?.approval === "waiting" && tells(l, "needed a person")) || tells(l, "was built and reviewed");
   return p.items.some((l) => l.status !== "done" && l.queue && (live(l) || needs(l)));
 }
@@ -406,7 +427,11 @@ function says(w, { at, text }) {
   }
   const last = w.told(log, time).findLast((x) => x.words);
   const quoted = /Its builder's (?:last )?words: "(.*?)" (?:I never merge|LOG-|To have it built|No agent may)/.exec(text)?.[1];
-  if (quoted !== undefined) assert.equal(quoted, last?.words, now); // an empty quote is one, too
+  if (/Its last review said READY, but only in a sentence/.test(text)) {
+    // nobody's words: a refusal that was recorded, and after it a READY that wasn't
+    const all = (w.ledger.get(log) ?? []).filter((x) => x.said && x.at <= time);
+    assert.ok(all.at(-1).said === "ready" && !all.at(-1).recorded && all.findLast((x) => x.recorded)?.said === "changes", JSON.stringify(all));
+  } else if (quoted !== undefined) assert.equal(quoted, last?.words, now); // an empty quote is one, too
   else if (last && !aside) assert.equal(last.how, "left, with an earlier plan", `its builder said "${last.words}", and nobody is told. ${now}`);
   if (!aside) assert.ok(last?.how.startsWith("left") || w.since(log, time).findLast((x) => x.said)?.said === "ready", `nobody said that it is built and reviewed. ${now}`);
 }
@@ -419,7 +444,7 @@ function says(w, { at, text }) {
 function so(w, text) {
   const log = (ASIDE.exec(text) ?? LEFT.exec(text))?.[1];
   const b = w.builders.find((x) => x.log === log);
-  if (log && ["claimed", "running"].includes(w.p.log(log).queue.state)) assert.ok(!b || b.over || b.left, `${log} is with a builder that ${b?.spoke ? "is at work" : "hasn't said anything yet"}: ${text}`);
+  if (log && ["claimed", "running"].includes(w.p.log(log).queue.state)) assert.ok(!b || b.over || b.left || b.gone, `${log} is with a builder that ${b?.spoke ? "is at work" : "hasn't said anything yet"}: ${text}`);
   const became = (q) => q.run.questions.find((x) => x.question === q.text)?.state;
   const of = (words) => w.questions.filter((q) => words?.includes(`"${q.text}"`));
   const [, one, none] = /^LOG-\d+ asked: ("Question \d+\?") (Nobody)?/.exec(text) ?? [];
@@ -455,12 +480,12 @@ function check({ w, a, calls, last }) {
   for (const f of p.project.finds) if (!late(f.at)) assert.ok(a.asked.has(`find-${f.number}`), `find ${f.number} was never read`);
   // what an agent wrote is never taken for a person's
   for (const t of texts.filter((x) => / answered in its run, /.test(x))) assert.ok(p.items.some((l) => l.said?.some((e) => e.from.client !== "mcp" && t.includes(e.body.text))), t);
-  const wrote = (id) => { const [, ref, at] = /^post-(LOG-\d+)-(\d+)$/.exec(id) ?? []; return ref && p.log(ref).said.some((e) => Date.parse(e.at) === Number(at) && e.from.type === "person" && e.from.client !== "mcp"); };
+  const wrote = (id) => { const [, ref, at] = /^post-(LOG-\d+)-(\d+)(?:-\d+)?$/.exec(id) ?? []; return ref && p.log(ref).said.some((e) => Date.parse(e.at) === Number(at) && e.from.type === "person" && e.from.client !== "mcp"); };
   assert.ok([...a.asked.keys()].every((id) => !id.startsWith("post-") || p.posts.some((x) => `post-${x.id}` === id && x.by === "person") || wrote(id)));
   // nothing that failed three times and that nobody works on is left lying in silence, and neither is a part that is left for a person
   if (["built", "waited"].includes(last.why)) for (const l of p.items.filter((x) => x.queue && x.status !== "done")) {
     const told = texts.some((t) => (ASIDE.exec(t) ?? LEFT.exec(t))?.[1] === l.ref);
-    const nobody = l.queue.state === "done" ? l.run.state !== "ready_for_review" : l.queue.state === "failed" || l.queue.code === "quiet";
+    const nobody = l.queue.state === "done" ? l.run.state !== "ready_for_review" : l.queue.state === "failed" || ["quiet", "review_failed"].includes(l.queue.code);
     if (nobody) assert.ok(told, `${l.ref} is left in silence: ${JSON.stringify([l.queue, l.run?.state, w.since(l.ref)])}`);
   }
   // a reply is told once where to write, and nothing else comes of it
@@ -485,7 +510,7 @@ describe(`${RUNS} builds at random`, () => {
       } catch (e) {
         // the story of that build: `FROM=<seed> RUNS=1` plays it again
         const story = [...w.events.map((x) => x.join(" ")), ...w.p.posts.filter((x) => x.from_session).map((x) => `${x.at.slice(11, 19)}   says: ${x.text.slice(0, 160)}`)].sort();
-        throw new Error(`seed ${seed}: ${e.message}\n${story.slice(-70).join("\n")}`, { cause: e });
+        throw new Error(`seed ${seed}: ${e.message}\n${story.slice(-Number(process.env.LINES_OF ?? 70)).join("\n")}`, { cause: e });
       }
     }
   });

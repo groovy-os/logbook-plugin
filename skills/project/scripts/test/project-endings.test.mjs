@@ -44,7 +44,7 @@ async function world(e, after = () => {}, past = () => {}) {
     p.later(1000);
     return r;
   };
-  await play(e, 1, { tool: async (name, args, who) => { const v = p.tool(name, args, who); p.later(1000); if (name === "report_run") await after(p); return v; }, later: async (_n, minutes) => (p.later(minutes * MIN), await meanwhile(p)), press }, first.session);
+  await play(e, 1, { round: p.log("LOG-1").run?.round, tool: async (name, args, who) => { const v = p.tool(name, args, who); p.later(1000); if (name === "report_run") await after(p); return v; }, later: async (_n, minutes) => (p.later(minutes * MIN), await meanwhile(p)), press }, first.session);
   p.later(1000);
   return p;
 }
@@ -247,7 +247,7 @@ describe("no post asks for something Logbook refuses there", () => {
   test("each of them was asked for at least once", () => assert.deepEqual(Object.values(WAYS).map(([press]) => press).filter((x) => !used.has(x)), []));
   test("what the reviewer found: Logbook sends no run back that isn't ready, and no post says so", () => {
     const refused = rows.filter((r) => r.presses["send back"][0] === "not_ready_for_review").map((r) => r.name);
-    assert.ok(refused.length > 20 && says["not_ready_for_review, asked by a person"].startsWith("Only a run that is ready for review can be sent back."));
+    assert.ok(refused.length > 20 && says["not_ready_for_review, asked by a person"].startsWith("Only a run that is ready for review, or that its last review left to a person, can be sent back."));
     assert.ok(Object.values(WAYS).every(([press]) => press !== "send back"));
   });
 });
@@ -375,20 +375,29 @@ describe("a person writes what should be different, as the post says, and the lo
 
 describe("the table's words are the skills' words", () => {
   const loop = skill("loop/SKILL.md");
+  const report = skill("_shared/review-report.md");
   test("a review's step", () => {
-    const [, changes, ready] = /`(Review round <n> of PR #<PR number>: CHANGES REQUESTED,[^`]*)`[^]*?`(Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW,[^`]*)`/.exec(loop) ?? [];
-    assert.ok(changes && ready, "the fixed texts stand in the loop's page");
+    const [, changes, ready] = /`(Review round <n> of PR #<PR number>: CHANGES REQUESTED,[^`]*)`[^]*?`(Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW,[^`]*)`/.exec(report) ?? [];
+    assert.ok(changes && ready, "the fixed texts stand in the page about reviews");
     const like = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/<n>|<PR number>|<k>/g, "\\d+").replace("blocking findings", "blocking findings?").replace(/<[^>]*>/g, ".+")}$`);
     assert.match(reviewText(1, "changes"), like(changes));
     assert.match(reviewText(4, "ready"), like(ready));
   });
-  test("giving up at the cap", () => assert.match(loop, /`Stuck at the fix-round cap after <n> rounds on PR #<PR number>: <the recurring objection>` \| `waiting_on_person`/));
+  test("giving up at the cap", () => {
+    assert.match(loop, /`Stuck at the fix-round cap after <n> rounds on PR #<PR number>: <the recurring objection>` \| as the page's "Stopping" says/);
+    assert.match(report, /\*\*after `to_person`: with no `state`\.\*\*/);
+    assert.match(report, /the same call has `state: "waiting_on_person"` in place of `working`, and\s+the stuck `note` last in its `steps`/);
+  });
+  test("a verdict stands alone in its call, by whoever dispatched the reviewer", () => {
+    assert.match(report, /\*\*Nothing else goes in this call:\*\* no `state`, no `review` step, no `risks`\./);
+    for (const e of ENDINGS.filter((x) => / recorded$/.test(x.by))) for (const { report: r } of e.does.filter((d) => d.report?.review)) assert.deepEqual(Object.keys(r).filter((k) => k !== "review" && !(k === "state" && r.state === "working" && r.review.round >= LIMITS.rounds)), [], nameOf(e));
+  });
   test("autopilot: its stages, its last report, and what it stops with", async () => {
-    const { FIX_ROUND_CAP, STAGES } = await import("../../../autopilot/scripts/autopilot-rules.mjs");
+    const { REVIEW_CAP, STAGES } = await import("../../../autopilot/scripts/autopilot-rules.mjs");
     assert.deepEqual(ENDINGS.find((e) => e.name === "at work").does[0].plan, [...STAGES]);
-    assert.equal(FIX_ROUND_CAP, LIMITS.rounds, "a fourth review is the last of a run, and the third that fails ends it here");
+    assert.equal(REVIEW_CAP, LIMITS.rounds, "the third review that fails is a run's last, and ends it here");
     const page = skill("autopilot/SKILL.md");
-    assert.match(page, /the stage you are in `failed` \(none while a plan waits\), `state: "waiting_on_person"`, and the same words as a step `note`/);
+    assert.match(page, /the stage you are in `failed` \(none while a plan waits\), `state: "waiting_on_person"` \(none after `to_person`\), and the same words as a step `note`/);
     assert.match(skill("autopilot/references/code-to-pull-request.md"), /One last report: `summary`,[^]*`package` done, that `state`, `session_ended/);
   });
 });

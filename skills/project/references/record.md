@@ -10,7 +10,7 @@ For questions and surprises. A run doesn't need it.
 | Each decision as people see it | one post in the project's conversation, signed "project driver", true when it was posted |
 | A log that was added, split, held, sent back | the log itself and the build's list, with the reason |
 | Where each log is, its round, its open questions | Logbook. The record keeps no copy |
-| How often a log's reviews asked for changes | nowhere on Logbook. The script reads each review once and keeps how it ended (`reviews`): the only count. It begins anew when a person has the log built again, or a new build does; after the driver's own send back it goes on |
+| How often a log's reviews asked for changes | nowhere on Logbook. The script reads each review once and keeps how it ended (`reviews`): the only count. It begins anew when a person has the log built again, or a new build starts it. It goes on after the driver's own send back, and in a new build that holds the log because its last review asked for changes |
 
 The record holds one entry for each decision: its kind (`post`, `find`, `question`, `asked`, `stuck`, `settle`, `aside`, `left`, `need`, `unread`, `still`, `reply`, `end`), `verdict`, `why`, `at`, the log it is about, `made`, the logs that were added, and `answer`, who answered a question and how. `aside` and `left` (built and reviewed, with a part left for a person) stay until somebody takes the log up again, and are then marked `lifted`. A log that is set aside is marked stuck on the board (`marked`), and in progress once it is built again. `driver.over` says why the last driver ended. A session id is never in it, only a fingerprint.
 
@@ -25,7 +25,7 @@ A decision is saved with all it takes, then carried out one thing after another,
 | words in a log's brief | the script looks first whether its mark is there |
 | what a log waits for, its status, taking a question back, joining a run | saying it twice changes nothing |
 
-**Two drivers never both go on.** The record says who drives. Whoever comes last takes over by saving its name, and the earlier one stops at its next step. A build that was stopped and started again is a new one: what failed before is tried again, and what was half done for the old one's queue isn't done any more.
+**Two drivers never both go on.** The record says who drives. Whoever comes last takes over by saving its name, and the earlier one stops at its next step. A build that was stopped and started again is a new one: what failed before is tried again, but for a log whose last review asked for changes, which Logbook holds, and what was half done for the old one's queue isn't done any more.
 
 **Anyone on the team can overwrite the record, so only the newest version saved by this person's own agent counts.** Where another person drove a build in between, what their driver finished is known, and nothing else in theirs is believed. People's posts are read from the conversation, where Logbook says who wrote them.
 
