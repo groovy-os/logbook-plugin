@@ -82,8 +82,14 @@ function world(seed) {
   const anew = (log, untold = false) => (write(log, { over: true, untold }), w.alone ? w.dark.add(log) : w.dark.delete(log));
   const heard = (log, said, round, recorded = false) => write(log, { said, round, recorded, post: p.posts.findLast((x) => x.milestone === "reviewed" && x.log === log).id });
   const opened = new Map();
-  /** Whether people were told, before Go was pressed again, that a log set aside at `at` is built once more. If not, the build before ended with it set aside, and an agent who sends it back in this one goes on with its count. */
-  const takenUp = (log, at) => p.posts.some((x) => x.from_session && [`${log} should be built again`, `${log} was too much for one log`, `I made ${log} wait for`].some((t) => x.text.startsWith(t)) && Date.parse(x.at) >= at && Date.parse(x.at) < w.went);
+  /**
+   * Whether a log set aside at `at` was taken up before Go was pressed again: people were told so, or
+   * a person pressed a button and a driver saw that. If not, the build before ended with it set
+   * aside, and an agent who sends it back in this one goes on with its count.
+   */
+  const pressed = new Map();
+  const seen = (log, at) => pressed.get(log) >= at && pressed.get(log) < w.went && state(p).decisions.some((d) => d.log === log && Date.parse(d.lifted) >= pressed.get(log) && Date.parse(d.lifted) < w.went);
+  const takenUp = (log, at) => seen(log, at) || p.posts.some((x) => x.from_session && [`${log} should be built again`, `${log} was too much for one log`, `I made ${log} wait for`].some((t) => x.text.startsWith(t)) && Date.parse(x.at) >= at && Date.parse(x.at) < w.went);
   const report = (log, session, more, who) => p.tool("report_run", { ref: log, session, ...more }, who);
   const alive = () => w.builders.filter((b) => !b.over && ["claimed", "running", "done"].includes(p.log(b.log).queue?.state) && p.log(b.log).status !== "done" && !b.passed);
   /** Go, pressed again after a stop: everything is tried anew, but for what is built already. */
@@ -240,7 +246,7 @@ function world(seed) {
     else if (kind === "reply") p.reply({ from: d.one(["Bo", "claude (Bo)"]), text: `Reply ${++w.posts}: hold ${l.ref}, says Ana.` });
     else if (["send back", "resume", "queue again", "start anyway", "answer"].includes(kind) && l.queue && l.status !== "done") {
       if (kind === "queue again" && l.queue.state === "done") w.queued.set(l.ref, state(p)?.built[l.ref] ? "told" : "untold");
-      press(kind, l, d.one(["ana", "ana", "bo"]));
+      if (press(kind, l, d.one(["ana", "ana", "bo"])).ok) pressed.set(l.ref, p.clock.now);
     }
     else if (kind === "open again" && l.status === "done" && l.queue) {
       // it was merged, and has to be done over: its next run is another one
