@@ -17,7 +17,7 @@
 
 const STAGES = ["readiness", "research", "plan", "build", "verify", "review", "package"];
 const PR = "https://github.com/acme/plots/pull/34";
-/** The text of a review's step, word for word as skills/_shared/review-report.md fixes it. */
+/** The text of a review's step, word for word as skills/_shared/review-step.md fixes it. */
 export const reviewText = (n, said, first = "The empty page is missing.") =>
   said === "ready" ? `Review round ${n} of PR #34: READY FOR HUMAN REVIEW, 0 blocking findings.` : `Review round ${n} of PR #34: CHANGES REQUESTED, 1 blocking finding. First: ${first}`;
 const step = (kind, text, key) => ({ kind, text, key: `LOG:${kind}:${key}` });
@@ -36,7 +36,7 @@ const packed = (state, summary) => says({ state, summary, pr: PR, stages: [{ key
 const stopped = (stage, words) => says({ state: "waiting_on_person", ...(stage && { stages: [{ key: stage, state: "failed" }] }), steps: [step("note", words, "stopped")], session_ended: true });
 const asks = says({ questions: [{ id: "cur", question: "Which currency do prices show?", context: "Only euros are stored.", options: ["Euro", "The visitor's own"], recommended: "Euro" }] });
 const LEFT = "Put the mail service's key into the settings. Then it can be merged.";
-const STUCK = "Stuck at the fix-round cap after 3 rounds on PR #34: the empty page is still missing.";
+const STUCK = "Stuck after 3 failed reviews of PR #34: the empty page is still missing.";
 const review = (round, verdict) => ({ review: { round, verdict, summary: "From the reviewer of PR #34: read.", ...(verdict !== "pass" && { required_changes: ["Show the empty page."] }), commit: "0123456789abcdef0123456789abcdef01234567" } });
 const verdict = (round, said) => says(review(round, said), "reviewer");
 /** Reviews recorded as verdicts, one a round from `first` on, by whoever dispatched the reviewer; `state` only where a watched batch goes on after the third. */

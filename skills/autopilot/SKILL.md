@@ -29,7 +29,7 @@ This is about being hands-off, not about speed. A person reads the plan and the 
 |---|---|
 | `../build/SKILL.md`, whole | claiming, building, testing, pushing, reporting |
 | `../loop/SKILL.md`: "Step 1.5", "Reporting the review into the run", steps 2 to 4 of "Step 3 — The per-unit loop" | sizes, and how a reviewer is dispatched |
-| `../_shared/run-session.md`, `../_shared/review-report.md`, `../_shared/board.md` | your session id; how a review is reported; the board, and its hard rule |
+| `../_shared/run-session.md`, `../_shared/board.md` | session id; how a review is told; the board's rule |
 
 **Then check the tools** ("Without plan tools"), and go round this until the script says `finish` or `stop`. Nothing in this skill goes round without a limit: `references/waiting.md` lists what ends each loop.
 
@@ -104,7 +104,7 @@ The keys, in order: `readiness`, `research`, `plan`, `build`, `verify`, `review`
 - **Nothing is reported before the claim:** a report could open a run on a log you may still refuse.
 - **Before this run has a version to go by,** there is nowhere to put a stage: send a step `note`, key `<ref>:note:<stage>-<state>-<time>`.
 - **After that:** `stages: [{key, state, evidence}]` with `plan_version`. A new version starts blank: send again what is done. A done stage stays done; a fix round belongs to `review`.
-- **`state: "ready_for_review"` is said in package alone,** and only when the review was READY and nothing is left for a person. Where another page sends it earlier, send `working`: a queue takes it as done. So does the pass: record it in package too.
+- **`state: "ready_for_review"` is said in package alone,** only when the review was READY and nothing is left for a person. Where another page sends it earlier, send `working`: a queue takes it as done. The pass says it too: send it in package.
 - **A refused stage** is in `reported.stages.refused`, with why. Ask the script again before anything else; refused three times, stop.
 - **A report that fails never fails the work.** Try once more, carry on, and send it with the next. Only build doesn't start without its reply.
 
@@ -136,7 +136,7 @@ The build skill's "Others on the run" decides: work from their pushed branch, or
 
 ## Ending
 
-**Every way out ends the same: one last report with `session_ended: true`, and no report or claim after it.** Another would take the mark back, and the next session would take you for one still at work. Only a person's direction in its reply takes you back to work; then you end again, the same way.
+**Every way out ends the same: one last report with `session_ended: true`, and no report or claim after it.** Another would take the mark back, and the next session would take you for one still at work. No session id: no `session_ended`, or the report is refused. Only a person's direction in its reply takes you back to work; then you end again, the same way.
 
 - **Done:** it is package's last report. Ask the script with its reply, unless there are no plan tools, and end.
 - **Stopping before that:**

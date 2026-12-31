@@ -276,7 +276,7 @@ describe("the one reader of reviews", () => {
   test("the skills report in the words that are read here", () => {
     const page = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
     const texts = (path, start) => [...page(path).matchAll(new RegExp(`\`(${start} round <n>[^\`]*)\``, "g"))].map(([, text]) => text.replaceAll("<n>", "2").replaceAll("<PR number>", "9").replaceAll("<k>", "3").replace(/<[^>]*>/g, "It pays twice."));
-    const said = texts("_shared/review-report.md", "Review").filter((t) => / of PR #9: /.test(t)).map(stepSays);
+    const said = texts("_shared/review-step.md", "Review").filter((t) => / of PR #9: /.test(t)).map(stepSays);
     assert.deepEqual(said, [{ round: 2, said: "changes" }, { round: 2, said: "ready" }]);
     const st = state();
     takeIn(st, [told("a", 60, "LOG-1 was reviewed, round 2. Reported by claude (Ana).")], { own: () => false });

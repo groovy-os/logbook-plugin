@@ -448,7 +448,7 @@ test("what the plugin's hooks report and deliver, in build and in the shared fil
 test("a build that dispatches its own reviewer reports the verdict; under the loop it reports none", () => {
   const text = section("Handoff");
   assert.match(text, /dispatch that reviewer yourself, handing it the ref\(s\), the PR number and the round number/);
-  assert.match(text, /→ report_run: a reviewer you dispatched yourself returns its verdict to you and writes nothing to the log, so you report it: a step `subagent` when you start it, then as `\.\.\/_shared\/review-report\.md` \(from this skill's directory\) says, which also has what follows: a fix and a new reviewer, or the stop after three failed reviews\./);
+  assert.match(text, /→ report_run: a reviewer you dispatched yourself returns its verdict to you and writes nothing to the log, so you report it: a step `subagent` when you start it, then as the page says that `\.\.\/_shared\/run-session\.md` \("How a review is told, and who calls the run ready"\) names, which also has what follows: a fix and a new reviewer, or the stop after three failed reviews\./);
   assert.match(text, /Under `logbook:loop` the orchestrator dispatches the reviewer and reports its verdict: you report none of it, so nothing is reported twice\./);
 });
 
@@ -475,7 +475,7 @@ test("a builder whose session already joined the run in a role says it is a cont
 test("every place a role is sent names both conditions: the schema has `role`, and a session id", () => {
   const sent = [
     ["build", build, /send `role: "contributor"` in your first report|join the run instead of claiming the log/],
-    ["loop", readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8"), /add `role: "lead"`|and `role: "lead"` when/],
+    ["loop", readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8"), /`role: "lead"` goes on|and `role: "lead"` when/],
     ["review", readFileSync(join(SKILLS, "review", "SKILL.md"), "utf8"), /send `role: "reviewer"`/],
   ];
   for (const [name, text, where] of sent) {
@@ -534,7 +534,7 @@ test("the shared file says anyone who dispatches a builder or a reviewer joins t
   assert.doesNotMatch(text, /send no role, hand no subagent an id/);
   // The loop's case differs because it claimed, and both texts say so.
   assert.match(text, /`logbook:loop` differs in this one case, because it claimed the batch itself: it is on each log's run already through its claim, so it still sends its own reports, without a role\. That is for an agent that claimed the log, never for one that only dispatches\./);
-  assert.ok(flat(readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8")).includes("send the same calls without a role, and mention roles nowhere: not in a step, a dispatch, a note or the summary. (You claimed the set, so you are on each log's run already; that is the one difference from an agent that dispatches without having claimed, which then makes no call at all, as the shared file says.)"));
+  assert.ok(flat(readFileSync(join(SKILLS, "loop", "SKILL.md"), "utf8")).includes("Else send the same calls without a role, and mention roles nowhere: you claimed the set, so you are on each log's run already, which an agent that only dispatches is not."));
   // A builder's id hangs on `session`, never on `role`.
   assert.match(text, /Whether a builder is handed an id does not depend on `role`: the next paragraph decides it\./);
   // The builder's own id: distinct, derived, never left to be found.
@@ -625,8 +625,8 @@ test("the dispatch rule is never tested by calling the tool, and is one rule, no
   const review = readFileSync(join(SKILLS, "review", "SKILL.md"), "utf8");
   const name = '"Dispatching a builder or a reviewer"';
   // The loop keeps its own join and says where the general rule lives.
-  assert.match(loop, /add `role: "lead"` to that first call on each log/);
-  assert.ok(flat(loop).includes(`the shared file's rule for anyone who dispatches (${name}), applied to a batch you claimed: outside this skill the same rule holds, and that section is where it lives.`));
+  assert.match(loop, /`role: "lead"` goes on that first call on each log/);
+  assert.ok(flat(loop).includes('`../_shared/run-session.md` has the rule for anyone who dispatches ("Roles", and "Dispatching a builder or a reviewer"): read it before the batch claim. Applied to a batch you claimed:'));
   // Build and review point at it and do not restate the call.
   assert.ok(flat(build).includes(`\`../_shared/run-session.md\` (${name}) says what anyone who hands a log to a subagent does`));
   assert.match(flat(build), /You claimed the log and build it, so you are on its run already and join it in no other part/);

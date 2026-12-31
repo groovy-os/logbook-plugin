@@ -1,5 +1,6 @@
-// How a review reaches the log's run: skills/_shared/review-report.md, the one page that
-// loop, build, autopilot, review and dispatch point to. verdicts.mjs is what each verdict
+// How a review reaches the log's run: skills/_shared/review-report.md as a verdict, and
+// review-step.md as a step. run-session.md says which; loop, build, autopilot, review and
+// dispatch point there. verdicts.mjs is what each verdict
 // does, by hand; recorded-verdicts.json is the same on a real Logbook, with the schema of
 // the tool that answered.
 
@@ -13,6 +14,8 @@ import { LIMITS } from "../../../project/scripts/project-rules.mjs";
 const skill = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 const flat = (text) => text.replace(/\s+/g, " ");
 const page = skill("_shared/review-report.md");
+const step = skill("_shared/review-step.md");
+const form = skill("_shared/run-session.md");
 const { schema, cases } = JSON.parse(readFileSync(new URL("./recorded-verdicts.json", import.meta.url), "utf8"));
 const section = (heading) => {
   const at = page.indexOf(`\n## ${heading}\n`);
@@ -49,8 +52,8 @@ describe("each verdict, and what follows: the table, a real Logbook and the page
     const rows = [...section("What follows").matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(1).map((m) => [m[1], /^(fix it|\*\*stop:\*\*|done|it had arrived before)/.exec(m[2])?.[0]]);
     assert.deepEqual(rows, [["`opened`", "fix it"], ["`to_person: true`", "**stop:**"], ["neither, after a pass", "done"], ['`recorded: "unchanged"`, for changes requested', "it had arrived before"]]);
     says("What follows", "a `round` in the reply above the one you reviewed means `opened`, the same one means `to_person`");
-    for (const code of ["round_closed", "no_such_round"]) assert.ok(section("What follows").includes(`**\`${code}\`:**`) && CASES.some((c) => JSON.stringify(c.does).includes(`refused ${code}`)), code);
-    says("What follows", "**No answer, or a timeout:** send the same call again, word for word. It is kept once.");
+    for (const code of ["round_closed", "no_such_round"]) assert.ok(section("The verdict").includes(`**\`${code}\`:**`) && CASES.some((c) => JSON.stringify(c.does).includes(`refused ${code}`)), code);
+    says("The verdict", "**No answer, or a timeout:** send the same call again, word for word. It is kept once.");
   });
 });
 
@@ -92,7 +95,7 @@ describe("what must hold wherever the page is followed", () => {
     says("What follows", "**Going on after the third** is only for a batch started with `--max-rounds` above 3: from the third failed review on, each one that you will fix carries `state: \"working\"` in the same call.");
   });
   test("each trap is one that the page forbids, in these words", () => {
-    for (const t of TRAPS) assert.ok(flat(page).includes(t.says), t.name);
+    for (const t of TRAPS) assert.ok(flat(page + form).includes(t.says), t.name);
     // what comes of them, so that a sentence is not taken out for being strict
     const last = (name) => cases[name].rows.at(-1);
     for (const name of [TRAPS[0].name, TRAPS[1].name]) assert.deepEqual([last(name).queue, last(name).wont_build], ["done", "not_ready"], name);
@@ -124,27 +127,25 @@ describe("the call the page shows", () => {
   });
 });
 
-describe("which form", () => {
-  test("a verdict only where the server keeps the commit too, and only from an agent with a session id", () => {
-    says("Which form", "**As a verdict:** `report_run`'s schema has `review`, with `commit` among its fields, **and** you have a session id (`run-session.md`).");
-    says("Which form", "**As a step** (the last section): in every other case, on an older server or without a session id. Then nothing about verdicts below applies, and you mention them nowhere.");
-    says("Which form", "Read the schema; never test by calling. Each review is told in one form, once.");
-    assert.ok("commit" in schema.properties);
-  });
-  test("as a step it is told as it always was", () => {
-    const text = section("As a step");
-    const rows = [...text.matchAll(/^\| (CHANGES REQUESTED|READY FOR HUMAN REVIEW) \| (.+?) \| (.+?) \|$/gm)].map((m) => m.slice(1));
-    assert.deepEqual(rows, [
-      ["CHANGES REQUESTED", "`Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>`", "`working`"],
-      ["READY FOR HUMAN REVIEW", "`Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW, 0 blocking findings.`", "`ready_for_review`"],
-    ]);
-    says("As a step", "**The key** is `<ref>:review:pr<PR number>:round<n>`.");
-    says("As a step", "one reads `1 blocking finding`");
-    says("As a step", "at most 300 characters: cut the quoted finding, never the verdict, the round or the count.");
-    says("As a step", "the same call has `state: \"waiting_on_person\"` in place of `working`, and the stuck `note` last in its `steps`, so what is unresolved is the run's newest step.");
-    says("As a step", "opening `Review: `, cut to 500 characters. `risks` replaces the stored list and the builder's own are in it, so read them just before: call `report_run` with that log's `ref` alone, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50; the builder's come first. If the read did not land, leave `risks` out: never send a list that would drop the builder's.");
-    says("As a step", "one shared run gets the step, the risks and the state once, on the first log's `ref`: a second list would replace the first.");
-  });
+test("as a step it is told as it always was", () => {
+  // when it is, and who then calls the run ready: skills-ready.test.mjs
+  const rows = [...step.matchAll(/^\| (CHANGES REQUESTED|READY FOR HUMAN REVIEW) \| (.+?) \| (.+?) \|$/gm)].map((m) => m.slice(1));
+  assert.deepEqual(rows, [
+    ["CHANGES REQUESTED", "`Review round <n> of PR #<PR number>: CHANGES REQUESTED, <k> blocking findings. First: <the first Must fix line>`", "`working`"],
+    ["READY FOR HUMAN REVIEW", "`Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW, 0 blocking findings.`", "`ready_for_review` (`logbook:autopilot`: `working`)"],
+  ]);
+  for (const words of [
+    "One call, when the reviewer returns: a step of kind `review`, the `state`, the criteria (as the section \"Criteria\" of `review-report.md` says) and the risks.",
+    "**The key** is `<ref>:review:pr<PR number>:round<n>`.",
+    "one reads `1 blocking finding`",
+    "at most 300 characters: cut the quoted finding, never the verdict, the round or the count.",
+    "**Stop after three failed reviews,** or at the limit you were given. The same call then has `state: \"waiting_on_person\"` in place of `working`, and a step `note` last in its `steps` that says what is unresolved (key `<ref>:note:pr<PR number>:stuck`), so it is the run's newest step. That one call is the whole stop: no second note, and no `session_ended`.",
+    "opening `Review: `, cut to 500 characters. `risks` replaces the stored list and the builder's own are in it, so read them just before: call `report_run` with that log's `ref` alone, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50; the builder's come first. If the read did not land, leave `risks` out: never send a list that would drop the builder's.",
+    "one shared run gets the step, the risks and the state once, on the first log's `ref`: a second list would replace the first.",
+  ]) assert.ok(flat(step).includes(words), words);
+  // a session reads one of the two pages, so neither tells the other's form
+  assert.doesNotMatch(step, /required_changes|to_person|`opened`/);
+  assert.doesNotMatch(page, /Review round <n> of PR|\| `ready_for_review` \|/);
 });
 
 test("the criteria go the same way in both forms", () => {
@@ -155,7 +156,7 @@ test("the criteria go the same way in both forms", () => {
 });
 
 test("the round is the run's own from when the reviewer started, and the commit is the reviewer's word", () => {
-  says("The verdict", "keep the `round` in the reply to your step `subagent` (1 when it has none). That is the run's round, and the verdict is about it, whatever number the reviewer's comment carries.");
+  says("The verdict", "keep the `round` in the reply to what you report then, your step `subagent` or your join (1 when it has none). That is the run's round, and the verdict is about it, whatever number the reviewer's comment carries.");
   says("The verdict", "`commit`: the block's `COMMIT:` line. Without one, leave it out; never put in one you looked up yourself.");
   const block = skill("review/SKILL.md").match(/```\nVERDICT:[\s\S]*?```/)[0].split("\n");
   assert.ok(block.includes("COMMIT: <the full id of the commit you read>"));
@@ -178,12 +179,14 @@ test("the number of failed reviews is one: Logbook's, the loop's, autopilot's an
   for (const file of ["loop/SKILL.md", "build/SKILL.md", "autopilot/SKILL.md", "autopilot/references/waiting.md", "autopilot/references/plan-format.md", "autopilot/references/code-to-pull-request.md", "../README.md"]) assert.doesNotMatch(skill(file), /three fix rounds|3 fix rounds|four reviews|3-round cap/i, file);
 });
 
-test("one page has the rule, and the others send there", () => {
-  const POINTS = { "loop/SKILL.md": "../_shared/review-report.md", "build/SKILL.md": "../_shared/review-report.md", "review/SKILL.md": "../_shared/review-report.md", "autopilot/SKILL.md": "../_shared/review-report.md", "autopilot/references/code-to-pull-request.md": "../../_shared/review-report.md", "_shared/run-session.md": "review-report.md" };
-  for (const [file, path] of Object.entries(POINTS)) {
+test("one page says which form it is, and the others send there", () => {
+  const HOW = "How a review is told, and who calls the run ready";
+  assert.ok(form.includes(`\n## ${HOW}\n`));
+  for (const name of ["review-report.md", "review-step.md"]) assert.ok(flat(form).includes(`(\`${name}\``) && existsSync(new URL(`../../../_shared/${name}`, import.meta.url)), name);
+  for (const text of [page, step]) assert.ok(flat(text).includes(`only where \`run-session.md\` ("${HOW}") sends you here`));
+  for (const file of ["loop/SKILL.md", "build/SKILL.md", "review/SKILL.md", "dispatch/SKILL.md", "autopilot/references/code-to-pull-request.md"]) {
     const text = skill(file);
-    assert.ok(text.includes(`\`${path}\``), file);
-    assert.ok(existsSync(new URL(path, new URL(`../../../${file}`, import.meta.url))), `${file}: ${path}`);
+    assert.ok(flat(text).includes(`"${HOW}"`), file);
     // none of them says a second time what a verdict's fields or a step's text are
     assert.doesNotMatch(text, /required_changes|Review round <n> of PR|opening `Review: `/, file);
     // nor sends anybody to the loop for what is not there any more
@@ -193,6 +196,7 @@ test("one page has the rule, and the others send there", () => {
 
 test("nothing calls a verdict proof, and a dispatched reviewer still reports nothing", () => {
   assert.match(flat(page), /What you send is your word about what a reviewer found\. Never call it proof, here or anywhere\./);
-  assert.match(flat(page), /A dispatched reviewer reports nothing\./);
+  assert.match(flat(step), /What you send is your word about what a reviewer found: never call it proof\./);
+  for (const text of [page, step]) assert.match(flat(text), /A dispatched reviewer reports nothing\./);
   assert.match(skill("loop/SKILL.md"), /What a reviewer said is your word about it, never proof that the work is right\./);
 });

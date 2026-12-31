@@ -84,7 +84,7 @@ test("every stage is reported at its start and end; ready_for_review once, and o
   assert.match(text, /Report each when it starts and when it ends/);
   assert.match(text, /`stages: \[\{key, state, evidence\}\]` with `plan_version`/);
   assert.match(text, /\*\*Nothing is reported before the claim:\*\*/);
-  assert.match(text, /\*\*`state: "ready_for_review"` is said in package alone,\*\* and only when the review was READY and nothing is left for a person\./);
+  assert.match(text, /\*\*`state: "ready_for_review"` is said in package alone,\*\* only when the review was READY and nothing is left for a person\./);
   assert.match(stage("verify"), /The run's state stays `working`/);
   assert.match(stage("package"), /`package` done, that `state`, `session_ended: true`/);
 });
@@ -357,13 +357,13 @@ test("a fresh reviewer, at most three reviews, and the cap leaves the pull reque
 
 test("changes requested is recorded at once, and a pass only once nothing is left to fix", () => {
   const text = stage("review");
-  assert.match(text, /\*\*What it returns is reported as `\.\.\/\.\.\/_shared\/review-report\.md` says:\*\* CHANGES REQUESTED at once, before 2; READY only in package\./);
-  assert.ok(existsSync(resolve(SKILL_DIR, "references", "../../_shared/review-report.md")));
+  assert.match(text, /\*\*What it returns is reported by the page that `\.\.\/\.\.\/_shared\/run-session\.md` names\*\* \("How a review is told, and who calls the run ready"\)\. As a verdict: CHANGES REQUESTED at once, before 2; READY only in package\. As a step: either one at once/);
+  assert.ok(existsSync(resolve(SKILL_DIR, "references", "../../_shared/run-session.md")));
   assert.match(text, /`do=fix`: after a READY, say in a step `note` which check is red\./);
   const last = stage("package");
-  const pass = last.indexOf("**After a READY, record the pass now,** in a call of its own, when verdicts are recorded here.");
+  const pass = last.indexOf("**After a READY that you record as a verdict, send the pass now,** in a call of its own.");
   assert.ok(pass > 0 && pass < last.indexOf("One last report:"), "the pass comes before the last report");
-  assert.match(section("Reporting a stage"), /So does the pass: record it in package too\./);
+  assert.match(section("Reporting a stage"), /The pass says it too: send it in package\./);
 });
 
 test("a review that only asks for what is left to a person goes on to package, and only for what is really left", () => {
@@ -400,7 +400,7 @@ test("a brief that forbids pushing holds in the fix rounds too", () => {
 test("the build, review and loop rules are named by file and heading, and each is there", () => {
   const table = page.slice(page.indexOf("| File |"), page.indexOf("**Then check the tools**"));
   const files = [...table.matchAll(/`(\.\.\/[^`]+\.md)`/g)].map((m) => m[1]);
-  assert.deepEqual(files, ["../build/SKILL.md", "../loop/SKILL.md", "../_shared/run-session.md", "../_shared/review-report.md", "../_shared/board.md"]);
+  assert.deepEqual(files, ["../build/SKILL.md", "../loop/SKILL.md", "../_shared/run-session.md", "../_shared/board.md"]);
   for (const f of files) assert.ok(existsSync(resolve(SKILL_DIR, f)), f);
   for (const text of [before, code, waiting, format]) for (const m of text.matchAll(/\]\(([a-z-]+\.md)\)/g)) assert.ok(existsSync(join(SKILL_DIR, "references", m[1])), m[1]);
 

@@ -91,10 +91,17 @@ Every item of the comment's Must fix and Should consider sections is in the bloc
 
 Once the PR comment is posted, report the same verdict into the log's run, so a person who reads the run sees the review without opening GitHub:
 
+- **Read only what is yours** of the two shared pages. The rest is for agents that build or dispatch:
+
+  ```bash
+  sed -n '/^## Send only/,/^## What the plugin/p' "<skill dir>/../_shared/run-session.md"
+  sed '/^## What follows/,$d' "<skill dir>/../_shared/review-report.md"
+  ```
+
 - **Who is reporting.** `../_shared/run-session.md` (from this skill's directory) says which session id is yours and which of `session`, `client` and `machine` you send: only those the tool's schema has. This session's Claude session id, which that file's order names third: `${CLAUDE_SESSION_ID}`. Pass the same `session` on every call below. Never write the session id anywhere but that argument.
 - **Your role, when the schema has `role`.** Only when `report_run`'s schema has `role` and you have a session id: send `role: "reviewer"` on every call below. It joins the run without claiming the log, and a reviewer is not counted as working on it. When the schema has no `role`, or you have no session id, send none and mention roles nowhere: a report without a session id is recorded on the same participant as a builder that claimed without one, and a role sent there would mark that builder as a reviewer.
 - **Never claim the log.** You read it with `pull_item` without `claim`. A `no_open_run` refusal means nobody has claimed the log, so there is no run to report into: carry on.
-- **Then as `../_shared/review-report.md` says** (from this skill's directory), from your own block: as a verdict where the server keeps them, else as a step. The run's round is in the reply to a `report_run` with the log's `ref`, who is reporting and your role alone: ask for it before you read the diff.
+- **Then tell the verdict,** from your own block, in the form that `run-session.md` gives ("How a review is told, and who calls the run ready"): by `../_shared/review-report.md`, or by `../_shared/review-step.md`. The run's round is in the reply to a `report_run` with the log's `ref`, who is reporting and your role alone: ask for it before you read the diff. Tell the person what the reply to a verdict says, and do none of it: `opened` is the next round, `to_person` that three reviews in a row failed and a person has the log now.
 - **On another board:** pass `board` when `list_boards`' `accepts_board` lists `report_run`. When it doesn't, make no run report, and tell the person the verdict is on the PR only.
 - **A failed `report_run` never fails the review.** The PR comment is the verdict; the run is a copy. On `validation_failed`, fix what the message names and send it once more. On anything else, try once more at most, then tell the person in your reply that the verdict did not reach the run, and why.
 

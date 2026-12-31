@@ -36,7 +36,7 @@ Load the harness's `build` stage. Then build steps 3 to 5, following the plan's 
 
 **In:** the open pull request. **You never review your own work.**
 
-1. Start a **new** agent with `logbook:review`, handing it only the ref, the board with its rule, the pull request's number and the round. Dispatch it as the loop skill lays out. You claimed the log, so you send no role. **What it returns is reported as `../../_shared/review-report.md` says:** CHANGES REQUESTED at once, before 2; READY only in package.
+1. Start a **new** agent with `logbook:review`, handing it only the ref, the board with its rule, the pull request's number and the round. Dispatch it as the loop skill lays out. You claimed the log, so you send no role. **What it returns is reported by the page that `../../_shared/run-session.md` names** ("How a review is told, and who calls the run ready"). As a verdict: CHANGES REQUESTED at once, before 2; READY only in package. As a step: either one at once, before 2, with `state: "working"`; package says ready.
 2. **Sort what it asks for** under Must fix:
    - something wrong or missing that you may do: fix it;
    - a mistaken point: answer it on the pull request, with the reason;
@@ -50,7 +50,7 @@ Load the harness's `build` stage. Then build steps 3 to 5, following the plan's 
 
    - `do=package`: report `review` done, and keep the `state=` it printed for package.
    - `do=fix`: after a READY, say in a step `note` which check is red. Fix what the review and the checks show, run what verify ran for what you touched, push, and start again at 1 with a **new** reviewer.
-   - `do=stop`, **or `to_person` in the reply to a verdict, whatever the script says:** the cap. **At most three reviews,** whether a reviewer or a red check asked for the fix between them. Do what the loop skill's step 4 says: report what is unresolved, red checks too, write it at the top of the pull request, **leave it open**, and stop. No third fix.
+   - `do=stop`, **or `to_person` in the reply to a verdict, whatever the script says:** the cap. **At most three reviews,** whether a reviewer or a red check asked for the fix between them. Do what the loop skill's step 4 says for your form: report what is unresolved, red checks too, write it at the top of the pull request, **leave it open**, and stop. No third fix.
 
 **Out:** a verdict from someone who did not write the code. **Done when** the script said `do=package`.
 **If it fails:** no verdict came back: start one new reviewer. Still none, or no way to start an agent: report `review` failed, say in the pull request that nobody reviewed it, and stop.
@@ -60,8 +60,8 @@ Load the harness's `build` stage. Then build steps 3 to 5, following the plan's 
 **In:** the review's `state=`: `ready_for_review`, or `waiting_on_person` when parts were left for a person.
 
 1. Bring the pull request's text up to date, so it stands alone: what changed for the person using it, the criteria, **Assumed**, **Not done**, **Red before this started**, and how the checks stand (passed, failed, still running).
-2. **After a READY, record the pass now,** in a call of its own, when verdicts are recorded here. It lets go of the log, so nothing may be left to fix.
-3. One last report: `summary`, any criterion that changed since the review, `risks` (the stored list, read first as `review-report.md` says, and each assumption), `touches`, `pr`, `package` done, that `state`, `session_ended: true`. With `waiting_on_person`, the summary's first words say what the person has to do. Never put the verdict in this call: with a pass, Logbook takes no state but `ready_for_review`. **When the plan has no package stage,** do all of this the same, leave the stage out, and add `--packaged` when you ask with the reply. This is the run's end: ask the script with its reply, and send no other ("Ending").
+2. **After a READY that you record as a verdict, send the pass now,** in a call of its own. It lets go of the log, so nothing may be left to fix. One told as a step was sent in review: send nothing here.
+3. One last report: `summary`, any criterion that changed since the review, `risks` (the stored list, read first with a `report_run` of the `ref` alone, and each assumption), `touches`, `pr`, `package` done, that `state`, `session_ended: true`. With `waiting_on_person`, the summary's first words say what the person has to do. Never put the verdict in this call: with a pass, Logbook takes no state but `ready_for_review`. **When the plan has no package stage,** do all of this the same, leave the stage out, and add `--packaged` when you ask with the reply. This is the run's end: ask the script with its reply, and send no other ("Ending").
 4. Leave the log open and the pull request unmerged. Both are a person's to finish.
 
 **Out and done when:** the run has that state, and the pull request can be judged without asking you anything.

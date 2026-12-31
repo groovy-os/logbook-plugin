@@ -376,17 +376,18 @@ describe("a person writes what should be different, as the post says, and the lo
 describe("the table's words are the skills' words", () => {
   const loop = skill("loop/SKILL.md");
   const report = skill("_shared/review-report.md");
+  const step = skill("_shared/review-step.md");
   test("a review's step", () => {
-    const [, changes, ready] = /`(Review round <n> of PR #<PR number>: CHANGES REQUESTED,[^`]*)`[^]*?`(Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW,[^`]*)`/.exec(report) ?? [];
+    const [, changes, ready] = /`(Review round <n> of PR #<PR number>: CHANGES REQUESTED,[^`]*)`[^]*?`(Review round <n> of PR #<PR number>: READY FOR HUMAN REVIEW,[^`]*)`/.exec(step) ?? [];
     assert.ok(changes && ready, "the fixed texts stand in the page about reviews");
     const like = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/<n>|<PR number>|<k>/g, "\\d+").replace("blocking findings", "blocking findings?").replace(/<[^>]*>/g, ".+")}$`);
     assert.match(reviewText(1, "changes"), like(changes));
     assert.match(reviewText(4, "ready"), like(ready));
   });
   test("giving up at the cap", () => {
-    assert.match(loop, /`Stuck at the fix-round cap after <n> rounds on PR #<PR number>: <the recurring objection>` \| as the page's "Stopping" says/);
+    assert.match(loop, /`Stuck after <n> failed reviews of PR #<PR number>: <the recurring objection>` \| as your page says/);
     assert.match(report, /\*\*after `to_person`: with no `state`\.\*\*/);
-    assert.match(report, /the same call has `state: "waiting_on_person"` in place of `working`, and\s+the stuck `note` last in its `steps`/);
+    assert.match(step, /The same call then has\s+`state: "waiting_on_person"` in place of `working`, and a step `note` last in its `steps`/);
   });
   test("a verdict stands alone in its call, by whoever dispatched the reviewer", () => {
     assert.match(report, /\*\*Nothing else goes in this call:\*\* no `state`, no `review` step, no `risks`\./);

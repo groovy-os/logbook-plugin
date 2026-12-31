@@ -1,0 +1,226 @@
+{
+ "ways": {
+  "loop: all there, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: all there, join lost": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: all there, join refused": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: no `role`, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: no `review`, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: no session id, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: all there, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: all there, join lost": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: all there, join refused": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "error": "validation_failed", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `role`, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `review`, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "lead", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `review`, join lost": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `review`, no `role`, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no session id, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "own reviewer: all there": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "own reviewer: no `review`": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "own reviewer: no session id": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "autopilot: all there": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "waiting_on_person", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "autopilot: no `review`": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "waiting_on_person", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "autopilot: no session id": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "waiting_on_person", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "own reviewer, a project's driver watching: all there": {
+   "READY at once": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "own reviewer, a project's driver watching: no `review`": {
+   "READY at once": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "working", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "autopilot, a project's driver watching: all there": {
+   "READY at once": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "waiting_on_person", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "autopilot, a project's driver watching: no `review`": {
+   "READY at once": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "one fix, then READY": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   },
+   "no reviewer could be started": { "rows": [ { "who": "driver", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "builder", "state": "waiting_on_person", "queue": "running" } ], "later": "held quiet"
+   }
+  }
+ },
+ "wrong": {
+  "loop: no `review`, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "loop: no session id, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `role`, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "by hand: no `review`, join lands": {
+   "READY at once": { "rows": [ { "who": "lead", "state": "working", "queue": "running" }, { "who": "builder", "state": "working", "queue": "running" }, { "who": "lead", "state": "ready_for_review", "queue": "done" } ], "later": "done"
+   }
+  },
+  "by hand: no `review`, join lost": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "by hand: no `review`, no `role`, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" } ], "later": "held quiet"
+   }
+  },
+  "by hand: no session id, join none": {
+   "READY at once": { "rows": [ { "who": "builder", "state": "working", "queue": "running" } ], "later": "held quiet"
+   }
+  }
+ }
+}

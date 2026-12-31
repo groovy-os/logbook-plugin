@@ -13,7 +13,7 @@ const review = (round, verdict, summary, more) => ({ review: { round, verdict, s
 const fail = (round, more) => ({ ...review(round, "changes_requested", "nothing shows when the list is empty.", { required_changes: ["No empty state."], advice: ["The two loops can be one."] }), ...more });
 const pass = (round, more) => ({ ...review(round, "pass", "every criterion is met."), ...more });
 const ON = { state: "working" };
-const stuck = (more) => ({ steps: [{ kind: "note", key: "LOG-1:note:pr34:stuck", text: "Stuck at the fix-round cap after 3 rounds on PR #34: no empty state." }], ...more, session_ended: true });
+const stuck = (more) => ({ steps: [{ kind: "note", key: "LOG-1:note:pr34:stuck", text: "Stuck after 3 failed reviews of PR #34: no empty state." }], ...more, session_ended: true });
 const fixed = (n) => ({ steps: [{ kind: "note", key: `LOG-1:note:pr34:fix${n}`, text: `Fix round ${n} pushed to PR #34: the empty state.` }] });
 const WAITS = { state: "waiting_on_person" };
 const HELD = "held review_failed";
@@ -46,9 +46,9 @@ export const CASES = [
 
 /** What the page forbids, and what comes of it: { says } is its sentence. */
 export const TRAPS = [
-  { name: "ready for review while the review is still to come", says: "**Never say `ready_for_review` while a review is still to come.** A queue takes it as finished, for good.", does: [["b1", { state: "ready_for_review" }, ["", "ready_for_review", 1, "done", "1 none"]], ["b1", fail(1), ["fix", "working", 2, "done", "2 none"]]] },
+  { name: "ready for review while the review is still to come", says: "**Never say `ready_for_review` while a review is still to come.** The pass says it.", does: [["b1", { state: "ready_for_review" }, ["", "ready_for_review", 1, "done", "1 none"]], ["b1", fail(1), ["fix", "working", 2, "done", "2 none"]]] },
   { name: "two reviewers in one round, each sent by itself", says: "**Two reviewers in one round** are one verdict: both lists together, and `changes_requested` if either asked for changes. A second one from your session would replace the first.", does: [["b1", pass(1), ["done", "ready_for_review", 1, "done", "1 pass"]], ["b1", fail(1), ["fix", "working", 2, "done", "2 none"]]] },
-  { name: "a pass told as a step, after a refusal that was recorded", says: "Each review is told in one form, once.", does: [once, ["b1", { state: "ready_for_review", steps: [{ kind: "review", key: "LOG-1:review:pr34:round2", text: "Review round 2 of PR #34: READY FOR HUMAN REVIEW, 0 blocking findings." }] }, ["", "ready_for_review", 2, "running", "2 none"]], ["b1", { session_ended: true }, ["", "ready_for_review", 2, HELD, "2 none"]]] },
+  { name: "a pass told as a step, after a refusal that was recorded", says: "Each review is told once, in one form", does: [once, ["b1", { state: "ready_for_review", steps: [{ kind: "review", key: "LOG-1:review:pr34:round2", text: "Review round 2 of PR #34: READY FOR HUMAN REVIEW, 0 blocking findings." }] }, ["", "ready_for_review", 2, "running", "2 none"]], ["b1", { session_ended: true }, ["", "ready_for_review", 2, HELD, "2 none"]]] },
   { name: "waiting on a person, beside the verdict", says: "**Nothing else goes in this call:** no `state`, no `review` step, no `risks`.", does: [["b1", fail(1, WAITS), ["refused validation_failed", "working", 1, "running", "1 none"]], ["b1", pass(1, WAITS), ["refused validation_failed", "working", 1, "running", "1 none"]]] },
   { name: "working, in a report after the third", says: "Never send `working` in a later report to get past `to_person`.", does: [...twice, third, ["b1", ON, ["", "working", 3, "running", "3 changes_requested"]], ["b1", { session_ended: true }, ["", "working", 3, "running", "3 changes_requested"]]] },
 ];

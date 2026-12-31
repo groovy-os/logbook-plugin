@@ -128,11 +128,11 @@ function world(seed) {
       const words = { steps: [{ kind: "review", text: reviewText(n, does === "c" ? "changes" : "ready", d.one(FINDINGS)), key: `${log}:review:pr${log.slice(4)}:round${n}:${++w.words}` }], ...(does === "c" ? { state: "working" } : by === "autopilot" ? {} : { state: "ready_for_review" }) };
       // the cap: the last review and the words about it come in one call
       const cap = does === "c" && b.does === "S";
-      if (cap) Object.assign(words, { state: "waiting_on_person", ...stage("review", "failed"), steps: [...words.steps, { kind: "note", text: `Stuck at the fix-round cap after 3 rounds on PR #34: ${text}` }], ...(by === "autopilot" && { session_ended: true }) });
+      if (cap) Object.assign(words, { state: "waiting_on_person", ...stage("review", "failed"), steps: [...words.steps, { kind: "note", text: `Stuck after 3 failed reviews of PR #34: ${text}` }], ...(by === "autopilot" && { session_ended: true }) });
       if (by === "loop") report(log, `lead-${log}`, { role: "lead", ...words });
       else say(words);
       heard(log, does === "c" ? "changes" : "ready", n);
-      if (cap) write(log, { words: `Stuck at the fix-round cap after 3 rounds on PR #34: ${text}`, how: "gave up" });
+      if (cap) write(log, { words: `Stuck after 3 failed reviews of PR #34: ${text}`, how: "gave up" });
       if (cap) ((b.does = ""), (b.over = true), by !== "autopilot" && p.tool("update_item", { number: Number(log.slice(4)), status: "stuck" }));
       return null;
     }
