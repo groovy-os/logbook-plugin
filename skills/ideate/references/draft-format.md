@@ -422,7 +422,8 @@ place, its one log's ref is the source's ref.
   and `filed` holds `epics` (`[{ "key", "ref" }]`) beside `logs`; `epic` is `null`.
 - Beside `draft.json`: `project-spec.md`, `briefs/<key>.md`, `codebase-research.md` (what the
   code says; `research.mjs` writes it, and `research/`, which it makes again from that), and
-  `before-<time>/`, this Mac's copy from before something newer took its place.
+  `before-<time>…`, this Mac's copy from before something newer took its place, made only where
+  something would have been lost. Nothing reads one again: a person may delete it.
 
 ## For viewers
 

@@ -210,7 +210,7 @@ Give the person `say=`, let them choose, never choose for them:
 | `stopped=` | Then |
 |---|---|
 | `not_enabled`, `no-tool`, `no-key`, `no-access`, `not_found` | End here. Save nothing elsewhere: no draft, no logs |
-| `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where). Yours: `save … --over`. Neither: stop |
+| `someone-planning`, `newer-session`, `newer-plan` | Theirs: `open PRJ-4 … --take-over` (this Mac's copy is set aside; `set_aside=` says where. Nothing reads it again: they may delete it). Yours: `save … --over`. Neither: stop |
 | `newer-spec` | Theirs: read it (`get_project` with `spec`), bring `project-spec.md` in line, then `put-forward … --over`. Ours: the same command with `--over` |
 | `news` | Tell what came in first. "Change it": back to the round or the plan it touches. "As it is", or their own words in `set`: the same command again |
 | `closed` | As `closed=`, above |

@@ -44,6 +44,10 @@ async function warm(job) {
   }
 }
 
+let foundGit;
+/** On a Mac /usr/bin/git only looks for git, and takes longer than git does: a generated test asks it hundreds of times. */
+export const realGit = () => (foundGit ??= process.platform === "darwin" ? execFileSync("/usr/bin/xcrun", ["-f", "git"], { encoding: "utf8" }).trim() : "/usr/bin/git");
+
 /**
  * A Mac with a person's own Logbook entry and a checkout of an invented repo.
  * `quick`: its commands run in a process that is there already (warm.mjs).
@@ -73,7 +77,7 @@ export function mac(t, url, who = "ana", { quick = false } = {}) {
   };
   const path = join(HOME, ".logbook", "ideate", "plots", "plots-prj-4", "draft.json");
   const self = {
-    HOME, repo, cwd: repo, path, env: {}, base: { TZ: "UTC", PATH: "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME }, node, entry, connect,
+    HOME, repo, cwd: repo, path, env: {}, base: { TZ: "UTC", PATH: quick ? `${dirname(realGit())}:/usr/bin:/bin` : "/usr/bin:/bin", HOME, CLAUDE_CONFIG_DIR: HOME }, node, entry, connect,
     run: (cmd, args = [], input) => node(SCRIPT, [cmd, ...(["open", "list"].includes(cmd) ? [] : ["--draft", path]), ...args], input),
     open: (...args) => self.run("open", ["PRJ-4", ...args]),
     draft: () => JSON.parse(readFileSync(path, "utf8")),

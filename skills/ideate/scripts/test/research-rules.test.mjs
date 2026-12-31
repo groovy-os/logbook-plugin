@@ -96,7 +96,7 @@ const source = () => own(["lib/a.ts"]);
 const state = (n, over = {}) => {
   const facts = Array.from({ length: n }, (_, i) => ({ id: `${(i * 7919 + 13).toString(16).padStart(8, "0")}`, text: `Statement ${i + 1} ${"about the plots ".repeat(12)}`, at: `lib/a.ts:${i + 1}`, ...(i === n - 1 && { must: true }) }));
   const part = { id: "a", title: "Plots", kind: "paths", repo: null, paths: ["lib/"], digest: "d", gap: "", files: 1, closed: [], modules: [], dirty: [], loose: [] };
-  return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", commit: "c".repeat(40), tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [], part: { paths: ["lib/"], files: 1, closed: [], modules: [] } } }, started: {}, checked: {}, skipped: {}, lost: [], outside: [{ repo: null, gap: "", hit: [], other: [] }], summary: "Short.", ...over };
+  return { given: { words: ["plot"], titles: ["garden"], nodes: [], parts: [] }, words: [], repo: "acme/plots", at: { "": "c".repeat(40) }, goOn: [], tier: "small", each: 15, found: 1, parts: [part], reports: { a: { digest: "d", commit: "c".repeat(40), read: [], facts, open: [], not_opened: [], over: [] } }, started: {}, checked: {}, skipped: {}, lost: [], outside: [{ repo: null, gap: "", hit: [], other: [] }], summary: "Short.", ...over };
 };
 
 test("the sample: one in eight, at least one and at most three, the same whatever the order they came in", () => {

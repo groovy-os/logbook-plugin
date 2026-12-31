@@ -53,7 +53,8 @@ import {
   isSaved, merge, nameOf, planDigest, planSays, planTable, projectRef, projectSlug, readSession, sessionText, withLines,
 } from "./project-rules.mjs";
 import { looksSecret, peopleRead, readResearch } from "./research-rules.mjs";
-import { advice, bearing, factsOf, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, saying, when, who } from "./project-news.mjs";
+import { allIn, mayReplace } from "./research-state.mjs";
+import { advice, bearing, beginning, changedHere, isFact, isMe, logLine, logsOf, newsOf, passedOver, planKnown, savedFor, saying, weighed, when, who } from "./project-news.mjs";
 
 const USAGE = `usage:
   node project-plan.mjs list [--board <slug>]
@@ -193,6 +194,9 @@ const made = ({ version, mode, slug, status, updated_at, map, filed, project, re
 function replace(s, next, files, { kept = false, landed = true } = {}) {
   if (files !== s.files) files = { ...files, briefs: Object.fromEntries(Object.entries(files.briefs).map(([key, text]) => [key, `${text.trimEnd()}\n`])) };
   if (kept && landed) next = { ...next, project: { ...next.project, saved: contentDigest(next, files) } };
+  // The research here stays, and so does what this Mac knows of it on the project.
+  const known = ["specs", "sent", "landed"].filter((k) => s.d?.project[k]?.[RESEARCH_SPEC] !== undefined).map((k) => [k, { ...next.project[k], [RESEARCH_SPEC]: s.d.project[k][RESEARCH_SPEC] }]);
+  next = { ...next, project: { ...next.project, ...Object.fromEntries(known) } };
   const [wrong] = checkDraft(JSON.stringify(next)).errors;
   if (wrong) throw new CannotRun(`what ${s.ref} holds on Logbook can't be worked on from this Mac (${wrong.key}: ${wrong.message}). Nothing on this Mac was changed`);
   const all = { ...files, spec: files.spec ?? s.files.spec, research: s.files.research }; // a spec only this Mac has stays, and the research
@@ -226,7 +230,7 @@ async function bringResearch(conn, s, project) {
   const begun = existsSync(join(folder(s.path), "research")); // read here, also when no text was made of it yet
   if (s.files.research !== null || begun) {
     if (!readResearch(text)) return say("note", `${who(saved_by)} rewrote ${RESEARCH_SPEC} on the project, ${when(saved_at)}, and a session can't go on from that text. This Mac's stays as it is; save with --over puts it there again`);
-    setAside(s);
+    if (digest(s.files.research ?? "") !== s.d.project.landed?.[RESEARCH_SPEC] || !allIn(s.files.research, folder(s.path))) setAside(s); // else an earlier version on the project holds all of it
     say("note", `the research is now the one ${who(saved_by)} saved, ${when(saved_at)}`);
   }
   rmSync(join(folder(s.path), "research"), { recursive: true, force: true });
@@ -363,7 +367,7 @@ async function readAll(conn, s, anew = false) {
   now.talk = await readTalk(conn, s.ref, [s.d?.project.channel, placeOf(now.stored, conn)].reduce(later, (!anew && s.d.project.shown?.channel) || null));
   now.logs = logsOf(now.project, rows, now.plan.filed);
   // The project as the session was last saved for: this Mac's, or the newer one it may go on with.
-  now.facts = (now.stored && (!s.d || now.session) ? now.stored.draft.project : s.d?.project)?.facts ?? null;
+  now.facts = savedFor(now.stored && (!s.d || now.session) ? now.stored.draft.project : s.d?.project);
   return Object.assign(now, newsOf(s.d, now, { anew }));
 }
 
@@ -551,7 +555,7 @@ async function open(args) {
       return {
         version: 1, mode: MODE_PROJECT, depth: local?.depth ?? "standard", slug, repo: local?.repo ?? repoFullName(),
         title: project.title, pitch: local?.pitch ?? "", said: local?.said ?? [], status: "understanding", updated_at: new Date().toISOString(), map: false,
-        project: { ref, board: conn.board, server: conn.server, specs: versions(), heard: 0, facts: now.shown.facts, shown: now.shown },
+        project: { ref, board: conn.board, server: conn.server, specs: versions(), ...beginning(now.shown) },
         touches: [], proposed: { nodes: [], edges: [] }, questions: [], readiness: settled(pageItems(), project), assumptions: [], risks: [], plan: null, filed: null,
       };
     }
@@ -609,9 +613,7 @@ async function save(args, forward) {
   for (const q of open) for (const k of ["read", "open_because"]) if (looksSecret(q[k])) merged.errors.push(`Question "${q.key}": its ${k} holds what looks like a secret. Name its file and its variable, never its value`);
   if (merged.errors.length) throw new Problems(`${merged.errors.map((e) => `error    ${e}`).join("\n")}\nNothing was saved\n`);
   // Going on after something was shown is having weighed it: a session that stops before this hears it again.
-  const { shown } = before.project;
-  const weighed = { heard: Math.max(before.project.heard ?? 0, shown?.said ?? 0), facts: shown?.facts ?? before.project.facts, channel: shown?.channel ?? before.project.channel };
-  s.d = { ...merged.draft, project: { ...before.project, ...weighed } };
+  s.d = { ...merged.draft, project: { ...before.project, ...weighed(before) } };
   if (["ready", "filed"].includes(s.d.status)) s.d.status = "drafting"; // only the plan on Logbook says it is more than that
   if (contentDigest(s.d, s.files) !== contentDigest(before, s.files)) s.d.updated_at = new Date().toISOString();
   const warnings = writeDraft(s.path, s.d).map((w) => {
@@ -738,6 +740,7 @@ async function deliver(conn, s, now, { over, forward, again }) {
         landed(s, RESEARCH_SPEC, version, now.text);
         if (now.text.trim() === text.trim()) return true;
       } else if (!over) return not(`${who(now.saved_by)} saved another one, ${when(now.saved_at)}. Open the project again to go on from that one, or save with --over`);
+      else if (!mayReplace(s.d, folder(s.path), text, now.text)) return not(`the one ${who(now.saved_by)} saved, ${when(now.saved_at)}, was looked up at a commit that this one wasn't read on, so this one would be the older. Open the project again (what is here is set aside), and run research.mjs status: it says how to go on`);
       else theirs = `; the one ${who(now.saved_by)} saved ${when(now.saved_at)} is kept under it`;
     }
     await sendSpec(RESEARCH_SPEC, text, version, { for_agents: true, summary: peopleRead(text) || "What the code says, for agents." });
@@ -797,10 +800,8 @@ async function set(args) {
       }
       remember({ sent: { ...s.d.project.sent, facts: given } }); // before it goes: a lost answer is then known for ours
       const v = await call(conn, "update_project", { board: conn.board, project: s.ref, ...given });
-      const { shown, facts, sent: { facts: _, ...sent } } = s.d.project;
-      const ours = factsOf(v, fields);
       s.d = { ...s.d, readiness: settled(s.d.readiness, v) };
-      remember({ sent, shown: { ...shown, facts: { ...shown.facts, ...ours } }, facts: { ...facts, ...ours } });
+      remember(changedHere(s.d.project, v, fields));
       say("saved", `${s.ref}: ${fields.join(", ")}`);
       if ("status" in given) say("status", v.status);
       say("launch_on", v.launch_on ?? "missing");
