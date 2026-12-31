@@ -191,7 +191,7 @@ For each build unit (one item, or one fused cluster), run this loop. In sequenti
 3. **Decide on the verdict:**
    - **CHANGES REQUESTED** → hand the comment back to the builder agent. It addresses the feedback (verify, don't blindly comply), pushes, and replies on the PR. Then go back to step 2 with a **fresh** reviewer. Increment the round number.
 
-     → report_run: report the review, before the builder has it. When the reply says to stop, or this verdict puts the unit at the cap, go to step 4. (Told as a step, the review that reaches the cap goes out in step 4's one call, and not here.)
+     → report_run: report the review, before the builder has it. When the reply says to stop, or this verdict puts the unit at the cap, go to step 4. (Told as a step, the review that reaches the cap goes out in step 4, not here.)
 
      → report_run: once the builder has pushed the fix round, a step `note` saying the round, the pull request and what changed. Read `run_messages` in the reply, as in every reply.
    - **READY FOR HUMAN REVIEW** → the loop terminates for this unit.
@@ -199,7 +199,7 @@ For each build unit (one item, or one fused cluster), run this loop. In sequenti
      → report_run: report the review.
    - **No verdict** (no reviewer can be started, or two didn't come back) → say in the summary what nobody reviewed, and move on.
 
-     → report_run: `../_shared/run-session.md`, "A verdict was to come, and none does": after a refusal or a send back you stop the unit.
+     → report_run: only for a verdict, `../_shared/run-session.md`, "A verdict was to come, and none does": after a refusal or a send back you stop the unit.
 
 4. **Hard fix-loop cap (anti-infinite-loop — non-negotiable for unattended runs).** Count the reviews that asked for changes, per unit. The cap is **3 failed reviews** by default, so at most two fix rounds; `--max-rounds N` makes it N, and more than 3 is for a batch somebody watches. When a unit reaches the cap without a READY verdict, **STOP looping it immediately** — do not attempt another fix. Set `status=stuck`, `add_note` summarizing what kept bouncing (the recurring review objection + what was tried), leave the PR open for a human, and move to the next unit. This is the safety stop that keeps an overnight run from burning the whole session — and your token budget — on one item that two agents can't converge. **A build/review pair that hasn't converged after three reviews is a signal the spec or the change is wrong, which is a human decision, not more agent cycles.** Surface every capped item prominently in the final summary.
 

@@ -121,7 +121,7 @@ test("at the cap: a note saying why, and the state the shared page gives", () =>
   assert.equal(r.text, "`Stuck after <n> failed reviews of PR #<PR number>: <the recurring objection>`");
   assert.equal(r.state, "as your page says");
   // one stop each: a verdict and then its stop, or one call with the step
-  assert.match(step(3), /\(Told as a step, the review that reaches the cap goes out in step 4's one call, and not here\.\)/);
+  assert.match(step(3), /\(Told as a step, the review that reaches the cap goes out in step 4, not here\.\)/);
   assert.match(step(4), /→ report_run: stop the unit as your page says, with the stuck `note` above\./);
   // The only time format the section gives is the key's, which the server refuses as `at`.
   assert.doesNotMatch(section(loop, RUN), /`at`/);
