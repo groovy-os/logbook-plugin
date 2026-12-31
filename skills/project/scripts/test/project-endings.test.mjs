@@ -387,7 +387,7 @@ describe("the table's words are the skills' words", () => {
   test("giving up at the cap", () => {
     assert.match(loop, /`Stuck after <n> failed reviews of PR #<PR number>: <the recurring objection>` \| as your page says/);
     assert.match(report, /\*\*after `to_person`: with no `state`\.\*\*/);
-    assert.match(step, /The same call then has\s+`state: "waiting_on_person"` in place of `working`, and a step `note` last in its `steps`/);
+    assert.match(step, /The\s+same\s+call\s+then\s+has\s+`state:\s+"waiting_on_person"`\s+in\s+place\s+of\s+`working`,\s+and\s+a\s+step\s+`note`\s+last\s+in\s+its\s+`steps`/);
   });
   test("a verdict stands alone in its call, by whoever dispatched the reviewer", () => {
     assert.match(report, /\*\*Nothing else goes in this call:\*\* no `state`, no `review` step, no `risks`\./);

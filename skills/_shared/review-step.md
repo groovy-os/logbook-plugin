@@ -24,9 +24,9 @@ section "Criteria" of `review-report.md` says) and the risks.
 - **Risks:** each Should consider line and each Must fix that names no criterion, one string each,
   opening `Review: `, cut to 500 characters. `risks` replaces the stored list and the builder's own are
   in it, so read them just before: call `report_run` with that log's `ref` and who is reporting, and
-  nothing else, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50;
-  the builder's come first. If the read did not land, leave `risks` out: never send a list that would
-  drop the builder's. Say then which log and round it was.
+  nothing else, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's),
+  and add this round's. At most 50; the builder's come first. If the read did not land, leave `risks`
+  out: never send a list that would drop the builder's. Say then which log and round it was.
 - **In a fused cluster** one shared run gets the step, the risks and the state once, on the first log's
   `ref`: a second list would replace the first. Where each log has its own run, every one gets the step
   (its own ref in the key), the state, and the round's whole list after its own stored risks.
