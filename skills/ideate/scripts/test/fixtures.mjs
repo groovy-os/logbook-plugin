@@ -279,8 +279,8 @@ export function projectDraft() {
       { ...touch("app/"), change: "new", why: "the page people rent on" },
     ],
     questions: [
-      { key: "same-plot", round: 1, readiness: "choices", text: "Two people pick one plot at once: who gets it?", options: ["First to pay", "First to click"], recommended: "First to pay", reason: "Clicks that never pay are today's problem.", answer: "First to pay" },
-      { key: "price", round: 2, readiness: "limits", text: "One price, or by size?", options: ["One price", "By size"], recommended: "One price", reason: "Plots have no sizes today.", answer: null },
+      { key: "same-plot", round: 1, readiness: "choices", text: "Two people pick one plot at once: who gets it?", options: ["First to pay", "First to click"], recommended: "First to pay", reason: "Clicks that never pay are today's problem.", read: "how a plot is given away (lib/plots.ts:12)", open_because: "it takes whoever comes last, and nothing says that is meant", answer: "First to pay" },
+      { key: "price", round: 2, readiness: "limits", text: "One price, or by size?", options: ["One price", "By size"], recommended: "One price", reason: "Plots have no sizes today.", read: "the plots table (db/001.sql:3)", open_because: "a price for all and a price by size would both fit it", answer: null },
     ],
     readiness: checklist(PROJECT_PAGE).map((r) => ({
       ...r, state: "code", evidence: `${r.title}: lib/plots.ts:12`,

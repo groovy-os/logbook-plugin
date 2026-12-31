@@ -299,12 +299,14 @@ Read before you ask anything.
    directory) says, and pass it as `board` to every call that takes one, here and at
    filing. On a board that isn't the connection's, that file's hard rule applies: read the
    source log and prior art with `pull_item(board, …)` and `list_backlog(board, …)` only,
-   skip `history_for_files`, and never retry a refused `board` call without `board`. `list_backlog` (filtered by the touched areas' labels, open and recently
-   done) and `pull_items(search: …)` (connection's board only; elsewhere `list_backlog(search: …)`)
-   with the idea's distinctive words: prior art, an open
-   log that already covers part of it, a done one it would undo (the `source` log is none of
-   these). `history_for_files` on the touched nodes' paths, where the server offers it, for
-   why they are the way they are.
+   skip `history_for_files`, and never retry a refused `board` call without `board`.
+   `list_backlog` by the touched areas' labels, and once for each of the idea's distinctive words
+   (`search`), both with `include_done: true` and `include_archived: true`: what was done more
+   than a week ago is archived, and neither `pull_items(search: …)` nor a call without both flags
+   finds it. You look for prior art: an open log that already covers part of it, a done one it
+   would undo, one that was turned down (the `source` log is none of these).
+   `history_for_files` on the touched nodes' paths, where the server offers it, for why they are
+   the way they are.
    **`list_labels`**, and find the label that marks UI work: `front-end`, `frontend` or
    `ui`, compared case-insensitively. Save its name as `ui_label`, or `null` when there is
    none; `logbook:loop` requires a UX spec only on logs carrying that label.
@@ -794,8 +796,8 @@ Then, in this order:
 10. Save with `status: "filed"`.
 
 **If a call fails**: fix what it names and retry the same call. With `external_id`, a retry
-is safe as it is. Without it, first search the board for the titles (`pull_items(search: …)`;
-on a board that isn't the connection's, `list_backlog(board, search: …)`, so a retry can't file a twin)
+is safe as it is. Without it, first search the board for the titles (`list_backlog(board,
+search: …, include_done: true, include_archived: true)`: a twin may be done and archived by now)
 and the refs already in `filed`; never file a title twice.
 
 **Steps 3 to 9 are safe to run again**, which is what a resume does. `create_items` with

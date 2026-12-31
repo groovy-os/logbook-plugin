@@ -10,7 +10,7 @@ let input = "";
 let out = "";
 let err = "";
 Object.defineProperty(process, "stdin", { get: () => input });
-process.stdout.write = (x) => ((out += x), true);
+process.stdout.write = (x, done) => ((out += x), done?.(), true);
 process.stderr.write = (x) => ((err += x), true);
 
 let n = 0;

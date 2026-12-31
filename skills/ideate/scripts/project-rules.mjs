@@ -11,6 +11,8 @@ import { HOWS, PLAN_KEY_RE, SLUG_MAX, SUMMARY_MAX } from "./draft-rules.mjs";
 export const SESSION_SPEC = "planning-session.md";
 /** What is built and why, for every agent that builds a part of it. */
 export const PROJECT_SPEC = "project-spec.md";
+/** What the readers found in the code before the first question (research.mjs): for agents; people are shown its summary. */
+export const RESEARCH_SPEC = "codebase-research.md";
 
 /** What Logbook takes (write_project_plan, update_project). */
 export const LIMITS = {
@@ -377,7 +379,7 @@ function planOf(d, files = {}) {
   });
   return {
     questions: list(d.questions).filter((q) => q.answer === null).map((q) => ({
-      key: q.key, text: cleanBody(q.text), options: list(q.options).map(cleanLine), recommendation: cleanBody(q.recommended), reason: cleanBody(q.reason),
+      key: q.key, text: cleanBody(q.text), options: list(q.options).map(cleanLine), recommendation: cleanBody(q.recommended), reason: fullReason(q),
     })),
     assumptions: list(d.assumptions).map((a) => cleanBody(a.text)).filter(Boolean),
     risks: list(d.risks).map((r) => ({ level: r.level ?? null, repo: cleanRepo(r.repo), node: r.node ?? null, risk: r.risk ?? null, note: cleanBody(r.note) })),
@@ -399,6 +401,26 @@ function planOf(d, files = {}) {
     map: { nodes: list(d.proposed?.nodes).map(mapNode), edges: list(d.proposed?.edges).map((e) => mapPart(pick(e, ["from", "to", "how", "at", "contract", "note"]))) },
   };
 }
+
+// A question's two lines, what was read and why the code can't settle it, are part of its reason on Logbook, where the team answers it.
+const NOT_SAID = "Not written down";
+const TWO_LINES = /^([^]+?)\n\nRead: ([^\n]+)\n\nWhy the code can't settle it: ([^\n]+)$/;
+const fullReason = (q) =>
+  [cleanBody(q.reason), ...[["Read", q.read], ["Why the code can't settle it", q.open_because]].flatMap(([label, x]) => (some(x) && x !== NOT_SAID ? [`${label}: ${cleanLine(x)}`] : []))].join("\n\n");
+const eachQuestion = (d, fn) => (Array.isArray(d?.questions) ? { ...d, questions: d.questions.map((q) => (isObject(q) ? fn(q) : q)) } : d);
+/** A project's draft whose questions have both lines, taken out of their reasons where they stand there; also those from before there were any, and those of a plan another agent wrote. */
+export const withLines = (d) => (isObject(d?.project) ? eachQuestion(d, (q) => {
+  const [, reason = q.reason, read = q.read ?? NOT_SAID, open_because = q.open_because ?? NOT_SAID] = TWO_LINES.exec(q.reason) ?? [];
+  return { ...q, reason, read, open_because };
+}) : d);
+/** The same with them in the reasons, as the plan has them: the plugin before 0.25.5 knows no other place, and would take the plan for someone else's. */
+const inReasons = (d) => eachQuestion(d, (q) => {
+  const { read, open_because, ...rest } = q;
+  const reason = fullReason(q);
+  return TWO_LINES.test(reason) ? { ...rest, reason } : q;
+});
+/** The same as it was before there were any. */
+const asWritten = (d) => eachQuestion(d, (q) => Object.fromEntries(Object.entries(q).filter(([k, x]) => !(["read", "open_because"].includes(k) && x === NOT_SAID))));
 
 /** Whether a draft plan would say anything yet. */
 export const planSays = (p) => ["questions", "assumptions", "risks", "epics", "logs"].some((k) => p[k].length > 0) || p.map.nodes.length > 0;
@@ -666,7 +688,7 @@ export function merge(draft, patch) {
 /** What a session holds that would be lost with this Mac: one fingerprint for all of it. */
 export function contentDigest(d, files) {
   const { project, updated_at, ...rest } = d;
-  return digest([rest, project?.heard ?? 0, project?.channel?.at ?? null, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
+  return digest([asWritten(rest), project?.heard ?? 0, project?.channel?.at ?? null, project?.facts ?? null, project?.as_read ?? null, Object.entries(files.briefs).sort(([a], [b]) => (a < b ? -1 : 1)), files.spec ?? ""]);
 }
 
 /** Whether Logbook has all of it. The plan there moves the status between these three; that is nothing of this Mac's. */
@@ -680,12 +702,12 @@ export const isSaved = (d, files) => [d.status, "drafting", "ready", "filed"].so
  * saved last. `by`: a fingerprint of who saved it, never their address.
  */
 export function sessionText(d, files, { by, facts = {}, stored = null }) {
-  const { server, specs, shown, sent, saved, version, written_at, state, ...project } = d.project;
+  const { server, specs, shown, sent, landed, saved, version, written_at, state, ...project } = d.project;
   const plan = buildPlan(d, files);
   const kept = new Map([...list(stored?.epics), ...list(stored?.logs)].map((x) => [x.key, x.description]));
   const built = new Map([...plan.epics, ...plan.logs].map((x) => [x.key, x.description]));
   const briefs = Object.fromEntries(Object.entries(files.briefs ?? {}).filter(([key]) => !kept.has(key) || kept.get(key) !== built.get(key)));
-  const line = `${MARK}${JSON.stringify({ by, draft: { ...d, project }, briefs, spec: { version: specs?.[PROJECT_SPEC] ?? 0, text: files.spec ?? null }, plan: { version: version ?? null, written_at: written_at ?? null } }).slice(1)}`
+  const line = `${MARK}${JSON.stringify({ by, draft: inReasons({ ...d, project }), briefs, spec: { version: specs?.[PROJECT_SPEC] ?? 0, text: files.spec ?? null }, plan: { version: version ?? null, written_at: written_at ?? null } }).slice(1)}`
     .replace(HALF, "\ufffd")
     .replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const block = (title, lines, none) => `## ${title}\n${lines.length ? lines.map((x) => `- ${x}`).join("\n") : none}`;
@@ -805,5 +827,5 @@ export function draftFromPlan(d, plan) {
   };
   const { as_read, ...project } = d.project;
   const kept = unlike(planOf({ ...next, project }, { briefs: briefsOf({ ...next, project }, plan) }), plan);
-  return { ...next, project: { ...project, ...(kept.length && { as_read: kept }) } };
+  return withLines({ ...next, project: { ...project, ...(kept.length && { as_read: kept }) } });
 }

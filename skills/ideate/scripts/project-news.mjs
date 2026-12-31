@@ -5,7 +5,7 @@
 // recorded from Logbook, so a field or a tool nobody thought of fails there by name.
 // No dependencies.
 
-import { PROJECT_SPEC, SESSION_SPEC, cleanBody, cleanLine, planDigest } from "./project-rules.mjs";
+import { PROJECT_SPEC, RESEARCH_SPEC, SESSION_SPEC, cleanBody, cleanLine, planDigest } from "./project-rules.mjs";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -281,14 +281,36 @@ const FACTS = Object.entries(ANSWERS.get_project).filter(([, how]) => how.told?.
   const [field, part] = path.split(/\[\]\.?/);
   return { ...how, field, of: (project) => (part === undefined ? cleanBody(project[field] ?? "") : list(project[field]).map((x) => (part ? x?.[part] : x)).join(", ")) };
 });
-/** Those two are told by what is in them. */
-const documents = (project) => list(project.specs).filter((x) => ![SESSION_SPEC, PROJECT_SPEC].includes(x.name));
+/** The session and the project's spec are told by what is in them; the research is no news but a file that comes along (project-plan.mjs `bringResearch`). */
+const documents = (project) => list(project.specs).filter((x) => ![SESSION_SPEC, PROJECT_SPEC, RESEARCH_SPEC].includes(x.name));
 
 /** Whether `value` is what the project was last known to have there. */
 export const isFact = (value, known) => cleanBody(value ?? "") === known;
 
 /** What the project has in these fields, as newsOf remembers it. */
-export const factsOf = (project, fields) => Object.fromEntries(FACTS.filter((f) => fields.includes(f.field)).map((f) => [f.field, f.of(project)]));
+const factsOf = (project, fields) => Object.fromEntries(FACTS.filter((f) => fields.includes(f.field)).map((f) => [f.field, f.of(project)]));
+
+/**
+ * The project as Logbook last answered it, for whoever works from it: { title, goal,
+ * done_statement, repos }. What was shown last is newer than what the session was saved
+ * for, also when nobody has saved since. Which of the two a command has to take is
+ * settled here and nowhere else: no other script reads either.
+ */
+export function projectNow({ project }) {
+  const { title = "", goal = "", done_statement = "", repos = "" } = { ...project?.facts, ...project?.shown?.facts };
+  return { title, goal, done_statement, repos: repos.split(", ").filter(Boolean) };
+}
+/** The project as a session was last saved for, for newsOf; null without one. */
+export const savedFor = (project) => project?.facts ?? null;
+/** What a session that begins knows of it. */
+export const beginning = (shown) => ({ heard: 0, facts: shown.facts, shown });
+/** Going on after something was shown is having weighed it. */
+export const weighed = ({ project: { shown, ...p } }) => ({ heard: Math.max(p.heard ?? 0, shown?.said ?? 0), facts: shown?.facts ?? p.facts, channel: shown?.channel ?? p.channel });
+/** The record after these fields were changed from here: `v` is Logbook's answer. */
+export function changedHere({ shown, facts, sent: { facts: _, ...sent } }, v, fields) {
+  const ours = factsOf(v, fields);
+  return { sent, shown: { ...shown, facts: { ...shown.facts, ...ours } }, facts: { ...facts, ...ours } };
+}
 
 /** Whether the plan on Logbook is the one this session last read or sent there. A copy a send-back opened holds the same plan. */
 export function planKnown(d, plan) {
@@ -320,7 +342,8 @@ export const passedOver = (was, is) => (is > (was ?? 0) + 1 ? is - 1 : null);
 export function newsOf(d, { project, logs, plan, session = null, spec = null, stored = null, facts = null, unread = null, talk = null }, { anew = false } = {}) {
   const before = d?.project?.shown ?? {};
   const events = [];
-  const shown = { ...before, facts: {} };
+  const research = list(project.specs).find((x) => x.name === RESEARCH_SPEC)?.version;
+  const shown = { ...before, facts: {}, ...(research && { research }) }; // no news, but research.mjs says when there is a newer one
   const tell = (kind, id, event, counts = true) => {
     if ((anew && counts) || before[kind] !== id) events.push({ ...event, kind });
     shown[kind] = id;
