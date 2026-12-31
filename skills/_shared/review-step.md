@@ -23,8 +23,8 @@ section "Criteria" of `review-report.md` says) and the risks.
   call is the whole stop: no second note, and no `session_ended`.
 - **Risks:** each Should consider line and each Must fix that names no criterion, one string each,
   opening `Review: `, cut to 500 characters. `risks` replaces the stored list and the builder's own are
-  in it, so read them just before: call `report_run` with that log's `ref` alone, take the `risks` in
-  the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50;
+  in it, so read them just before: call `report_run` with that log's `ref` and who is reporting, and
+  nothing else, take the `risks` in the reply, drop those that open `Review: ` (an earlier round's), and add this round's. At most 50;
   the builder's come first. If the read did not land, leave `risks` out: never send a list that would
   drop the builder's. Say then which log and round it was.
 - **In a fused cluster** one shared run gets the step, the risks and the state once, on the first log's

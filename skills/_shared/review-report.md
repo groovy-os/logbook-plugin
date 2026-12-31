@@ -106,5 +106,5 @@ once it has returned.
 
 Logs that share one run (`run.id` in a reply says so) get the verdict once, on the first log's `ref`;
 on each other log's `ref` send only its criteria. Where each log has its own run, every log's `ref`
-gets the verdict, the stop and its own criteria, each with that run's own round: read it with the
-`ref` alone when you start the reviewer.
+gets the verdict, the stop and its own criteria, each with that run's own round: read it, with the
+`ref`, who is reporting and nothing else, when you start the reviewer.
